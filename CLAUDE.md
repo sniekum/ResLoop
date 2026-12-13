@@ -36,6 +36,7 @@ Three kinds of processes, each independent of the others:
   - `agent attach` is interactive (one writer, `--takeover`), asks the terminal the usual startup questions, and logs typed bytes to `$FAKE_DIR/typed-<agent>.log`.
   - `herdr server` just binds `$XDG_CONFIG_HOME/herdr/herdr.sock`.
 - Give tests their own `XDG_STATE_HOME` / `XDG_CONFIG_HOME`, and an `APP_PORT` in a test config, so they don't touch real loops or the app.
+  - Also set `HERDR_SOCKET_PATH` to `$XDG_CONFIG_HOME/herdr/herdr.sock`. Without it the app also checks the real `~/.config/herdr/herdr.sock`, finds the real herdr running, and never starts the stand-in's server.
 - The UI has been driven with Playwright in Chrome. The real pywebview window was tested on Linux (Qt under Xvfb) through its DevTools port (`QTWEBENGINE_REMOTE_DEBUGGING`).
 - Before committing: `python3.9 -m py_compile herdr_loop.py herdr_app.py`, `pyflakes`, and check that app.html's script parses.
 

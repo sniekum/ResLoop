@@ -1035,8 +1035,9 @@ class Loop:
             self.replies[qid] = queue.Queue()
             self.save()
         flagged = time.time()
-        self.alert(f"{a.label} needs you ({qid}): {reason}. Type your answer in the panel or run pane, or talk to "
-                   f"'{a.name}' directly.")
+        end = "" if reason.rstrip().endswith((".", "?", "!")) else "."
+        self.alert(f"{a.label} needs you ({qid}): {reason.rstrip()}{end} Answer it in the {APP_TITLE} app, or talk "
+                   f"to '{a.name}' directly.")
         self.say_convo(a.label, f"Question {qid}:\n\n{question}")
         a.set("waiting for you")
         try:
@@ -1791,7 +1792,8 @@ class Loop:
         for tid in sorted(self.st["teams"]):
             ld = self.loop_dir(tid)
             try:
-                steps = sorted(int(x.name) for x in (ld / "steps").iterdir() if x.is_dir() and x.name.isdigit())
+                steps = sorted(int(x.name) for x in (ld / "steps").iterdir()
+                               if x.is_dir() and x.name.isdigit()) if (ld / "steps").exists() else []
                 old = steps[:-keep] if len(steps) > keep else []
                 if old:
                     pack([ld / "steps" / f"{n:04d}" for n in old], ld / "archive" / f"steps-{old[0]:04d}-{old[-1]:04d}.tar.gz", ld)
