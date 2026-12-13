@@ -13,7 +13,7 @@ An app for running automated research with coding agents on [herdr](https://herd
   - a **science reviewer** (Claude Code) that checks methodology, validity, and whether the results support the claims.
 - **Checkpoints** happen every N steps (default 5), or earlier when something looks off: a reviewer says the work is drifting, the coder says its directive is done, a team stops committing or keeps getting asked for changes, or you ask. The reviewers assess progress, then the planner updates the notebook and writes the next plan. The planner owns direction: it takes the reviewers seriously on correctness, but it's told to be ambitious and to steer away from minutiae.
 
-Everything written for you (step summaries, questions, replies) opens with a short Context section, which says where the project is among its milestones and what this step is for. After that come plain conceptual bullets: no run names, file paths or strings of numbers, and any technical term is defined.
+Everything written for you (step summaries, questions, replies) opens with a short Context section, which says where the project is among its milestones and what this step is for. After that come plain conceptual bullets: no run names, file paths or strings of numbers, and any technical term is defined. These rules, like the rest of the agents' judgment, are plain text you can change (see [Customizing the agents](#customizing-the-agents)).
 
 ## Requirements
 
@@ -37,6 +37,20 @@ sh install_app.sh
 Without the installer, `python3 herdr_loop.py app` works too. It opens in your browser if pywebview isn't installed.
 
 **Settings** live in `herdr_loop_config.py`, which git ignores. The example turns off the agents' approval prompts, because an agent waiting for an approval stalls its team. Read what each flag allows before you use it.
+
+## Customizing the agents
+
+The agents' rules are Markdown files in `rules/`:
+
+| File | What it covers |
+|---|---|
+| `writing.md` | How the agents write anything you read |
+| `planner.md` | How the planner weighs its reviewers, how ambitious it is, when it runs work in parallel |
+| `coder.md` | How the coder handles reviews and experiments |
+| `bug-reviewer.md`, `science-reviewer.md` | What each reviewer looks for |
+| `everyone.md` | Evidence standards, and when an agent should stop and ask you |
+
+Edit them freely: each agent picks up the change with its next task, even mid-run. The mechanics the loop depends on (marker lines, file formats, report sections) stay in `herdr_loop.py`. `rules/README.md` has the details. For one project only, add to its `.herdr-loop/NOTES.md`, or tell the planner "from now on, …"; notes override the rules where the two conflict.
 
 ## The app
 

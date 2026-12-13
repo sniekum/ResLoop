@@ -34,5 +34,9 @@ TYPING_HOLD_SEC = 60
 # The app's port on 127.0.0.1 (it takes a nearby free port if this one is busy).
 APP_PORT = 8765
 
+# The agents' rules (how they write for you, the planner's stance, what reviewers look for) are Markdown files in
+# rules/. To keep your own versions somewhere else, point this at a folder with the same file names.
+# RULES_DIR = "~/my-resloop-rules"
+
 # More settings (early-checkpoint triggers, context resets, background-job waits, notifications, archiving)
 # are listed with their defaults at the top of herdr_loop.py; any of them can be set here too.
