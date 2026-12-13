@@ -1,0 +1,116 @@
+# ResLoop
+
+An app for running automated research with coding agents on [herdr](https://herdr.dev). A planner and teams of agents (a coder and two reviewers) work toward goals you set. You watch, steer and step in from one window, with a live terminal into every agent.
+
+> **Unofficial and early.** This isn't part of herdr. It has been tested against a simulated herdr with fake agents, in Chrome and in a real app window on Linux, but not yet in long runs with real agents or on macOS's own web view. Expect rough edges, and please report them.
+
+## How it works
+
+- **Planner** (Antigravity by default, in its own herdr workspace): owns the goals, the milestones, a running notebook and the plan. It decides when to split the work into parallel workstreams, and it's who you talk to.
+- **Teams**, one per workstream (up to `MAX_TEAMS`, default 3), each in its own herdr workspace:
+  - a **coder** (Antigravity) that works one step at a time and chooses its own steps;
+  - a **bug reviewer** (Codex) that checks correctness, tests and reproducibility;
+  - a **science reviewer** (Claude Code) that checks methodology, validity, and whether the results support the claims.
+- **Checkpoints** happen every N steps (default 5), or earlier when something looks off: a reviewer says the work is drifting, the coder says its directive is done, a team stops committing or keeps getting asked for changes, or you ask. The reviewers assess progress, then the planner updates the notebook and writes the next plan. The planner owns direction: it takes the reviewers seriously on correctness, but it's told to be ambitious and to steer away from minutiae.
+
+Everything written for you (step summaries, questions, replies) opens with a short Context section, which says where the project is among its milestones and what this step is for. After that come plain conceptual bullets: no run names, file paths or strings of numbers, and any technical term is defined.
+
+## Requirements
+
+- macOS (the main target) or Linux
+- Python 3.9 or newer
+- [herdr](https://herdr.dev) 0.9 or newer
+- The agent command-line tools for the roles you use, installed and signed in. By default these are `agy` (Antigravity), `codex` (Codex CLI) and `claude` (Claude Code); you can change roles in the settings.
+- git, for parallel teams, checkpoints and rollback (a non-git folder works with one team and no rollback)
+
+## Install
+
+```
+git clone <this repository> ~/tools/ResLoop
+cd ~/tools/ResLoop
+cp herdr_loop_config.example.py herdr_loop_config.py    # then read and edit it
+sh install_app.sh
+```
+
+`install_app.sh` creates a private Python environment with [pywebview](https://pywebview.flowrl.com) (which gives the app its own window), a `resloop` command in `~/.local/bin`, and on a Mac **ResLoop.app** in `~/Applications` (the one in your home folder). Open it from Spotlight, or drag it to your Dock. Run the installer again if you move the folder or your PATH changes: the app keeps the PATH your terminal had at install time, so it can find herdr and the agent tools.
+
+Without the installer, `python3 herdr_loop.py app` works too. It opens in your browser if pywebview isn't installed.
+
+**Settings** live in `herdr_loop_config.py`, which git ignores. The example turns off the agents' approval prompts, because an agent waiting for an approval stalls its team. Read what each flag allows before you use it.
+
+## The app
+
+**Projects** are in the sidebar. Add a folder (usually a git repo) with *Add a project*. Each one shows whether its loop is running, paused, stopped, or waiting for you.
+
+**Starting and resuming.** For a project with no loop running, the Overview shows either *Resume this run* (with where it got to) or *Start a run*. The form asks what the run should achieve (optional), which goal files to read, whether to work on a new branch, and how often to checkpoint. A new run begins with **checkpoint c00**: the reviewers assess what already exists (README and milestone files, your description, the code, `git log`, earlier runs), then the planner writes the notebook and the first plan. That's how it picks up a project that's partway done.
+
+**The loop doesn't live in the window.** Each loop runs as its own background process, so closing the app never stops a run, and reopening it reconnects. The app also starts herdr's background server if it isn't running. If the computer sleeps, everything pauses until it wakes. After a restart, open the app and press *Resume run*.
+
+**Overview** (while a run is going):
+- **Needs you**, at the top, highlighted: each question an agent has for you, with a box to answer it. If you talk it through in the agent's terminal instead, the question disappears by itself once it's resolved.
+- **Conversation**: everything between you and the agents. The **planner** can act on what you ask ("stop once the new model beats the baseline", "pause after the next checkpoint", "try approach B in parallel"); other agents just reply.
+- **Teams**: what every agent is doing. Hover over one to open its terminal, message it, or reset its context.
+- **Pause / Resume**, **Re-plan now** (a checkpoint after the teams' current steps) and **Stop** (after the current turns, or right now) at the top.
+- **Standing orders** (with Cancel), **latest summaries**, **checkpoints** (with Roll back), and an **activity log**.
+
+**Agents** tab: a live terminal into every agent, the same terminal herdr shows. You can watch, answer an approval prompt, or type to an agent directly.
+- **Typing holds the agent.** As soon as you type into an agent's terminal, the loop won't send it its next task until 60 seconds after your last key (`TYPING_HOLD_SEC`). Then the loop waits for the agent to finish answering you before it continues. The bar above the terminal shows when an agent is held. *Keep holding* keeps it held until you press *Hand back*.
+- **Selecting text:** the agents' terminals use the mouse, so a plain drag goes to the agent. Hold **Option** and drag to select. ⌘C copies, ⌘V pastes, and ⌘A selects everything. (On Linux: Shift-drag, Ctrl+Shift+C.) When an agent copies something itself, it lands on your clipboard too.
+- Terminals keep working while the loop is stopped, since the agents keep running in herdr.
+- Only one window can type into an agent's terminal at a time. If it's open elsewhere, you get a *Take over* button.
+
+The app follows your system's light or dark mode. Its server listens on your machine only (127.0.0.1) and needs a secret token, kept in `~/.local/state/herdr-loop/app.json`.
+
+## From a terminal (optional)
+
+Everything in the app also works from a terminal, for example from scripts:
+
+```
+python3 herdr_loop.py run [--prompt "..."] [--fresh]    start or resume in the current repo (prints its own log)
+python3 herdr_loop.py say "stop once the new model beats the baseline"
+python3 herdr_loop.py msg t2-coder "why did you switch optimizers?"
+python3 herdr_loop.py status | brief | pause | resume | stop [--now] | checkpoint | rollback c03
+python3 herdr_loop.py panel                                a text version of the dashboard
+```
+
+Loops started this way show up in the app too. `gui.sh` opens the app and can be bound to a herdr key; `herdr-plugin.toml` is an optional herdr plugin with the same actions.
+
+## Parallel teams and git
+
+- Team t1 works in your checkout, on the loop's branch.
+- Each parallel team works in its own clone under `.herdr-loop/teams/tN/`, on branch `loop/<run>-tN`. Clones link to your untracked data folders (`SHARE_INTO_TEAMS`) instead of copying them.
+- At every checkpoint, each parallel team's work is merged into your branch and the team's clone is brought up to date. If a merge conflicts, team t1's coder resolves it as part of its next step.
+- Each checkpoint is tagged `hl-<run>-cNN`, and *Roll back* resets everything to one. The abandoned work is kept under tags, and rollback refuses to run while you have uncommitted changes.
+
+## Files
+
+In each project, `.herdr-loop/` (excluded from git):
+
+```
+state.json, STATUS.md    the loop's record, and a status snapshot the planner reads
+PROTOCOL.md              the agents' rules (regenerated each run; your own rules go in NOTES.md)
+NOTES.md, KICKOFF.md     your standing instructions and your description of the run
+NOTEBOOK.md, PLAN.md     the planner's summary and plan; directives/ has each team's directive history
+results.jsonl            experiment registry (parallel teams' results are copied in, tagged by team)
+steps/NNNN/              t1's step reports, reviews and the task card each agent got
+checkpoints/cNN/         reviewer assessments and the planner's report
+inbox/                   your messages and the agents' replies
+teams/tN/                parallel teams' clones (each with its own .herdr-loop/)
+archive/, logs/          older material, rotated logs
+```
+
+In `~/.local/state/herdr-loop/`: the app's settings and token (`app.json`), the project list, each loop's output (`runs/`), and logs (`app.log`, `herdr-server.log`).
+
+## Development
+
+See `CLAUDE.md` for how the pieces fit together. `dev/fake-herdr/herdr` is a stand-in for the herdr command line, with fake agents, for testing without real ones. Keep `herdr_loop.py` and `herdr_app.py` compatible with Python 3.9 and free of third-party dependencies (pywebview is optional).
+
+## Known gaps
+
+- How `herdr agent attach` inside the app's terminals behaves with real herdr: colors, resizing, and whether an open herdr window counts as the terminal's one writer (you'd see *Take over* more often).
+- On macOS, the Dock may show "Python" instead of the app's name and icon; the window itself is unaffected.
+- How the agents cope with being told to work inside a team's clone, and whether 4 seconds after `/clear` is long enough for each tool.
+
+## License
+
+MIT; see `LICENSE`. The bundled xterm.js is also MIT (`vendor/LICENSE-xterm.txt`).

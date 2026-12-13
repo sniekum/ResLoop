@@ -1,0 +1,3121 @@
+#!/usr/bin/env python3
+"""
+herdr_loop.py (v4): an automated research loop on Herdr.
+
+  PLANNER (agy, own herdr workspace): owns the goals, milestones, NOTEBOOK.md and the plan;
+      decides when to split the work into parallel workstreams; is your point of contact.
+  TEAMS, one per workstream (up to MAX_TEAMS), each in its own herdr workspace:
+      CODER (agy) works one step at a time; BUG REVIEWER (Codex) and SCIENCE REVIEWER
+      (Claude Code) review every step. Team t1 works in your checkout; parallel teams work
+      in their own git clones and are merged into your branch at every checkpoint.
+  Every N steps (or earlier when something looks off) the reviewers assess progress and
+  the planner re-plans.
+
+The app (one window for everything: projects, starting and resuming runs, the dashboard, and live
+terminals into every agent):   python3 herdr_loop.py app      (install_app.sh gives it an icon)
+
+Or from a terminal:
+    python3 herdr_loop.py run [--prompt "..."] [--yes] [--fresh]     start or resume in this repo
+    <plain text>         answers a waiting question if there is one, otherwise goes to the planner,
+                         which can act on it ("stop once the new model beats the baseline")
+    @<agent> <text>      talk to one agent, e.g. @t2-coder why did you switch optimizers?
+    /status /brief /pause /resume /stop [now] /checkpoint [reason] /orders /cancel O2
+    /restart <agent> /wake <team> /rollback cNN /log /help
+  From another terminal:  python3 herdr_loop.py say "..." | msg <agent> "..." | status | pause | ...
+  The text panel:         python3 herdr_loop.py panel
+
+Settings: herdr_loop_config.py next to this script overrides the defaults below
+(start from herdr_loop_config.example.py).
+"""
+from __future__ import annotations
+
+import argparse
+import concurrent.futures as cf
+import hashlib
+import json
+import logging
+import logging.handlers
+import os
+import queue
+import re
+import secrets
+import shlex
+import shutil
+import signal
+import socket
+import socketserver
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+import traceback
+import webbrowser
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+# ═══════════════ DEFAULTS (override them in herdr_loop_config.py) ═══════════════
+PLANNER = {"kind": "agy", "args": []}
+TEAM_ROLES = {                     # every team has these three agents
+    "coder": {"kind": "agy", "args": []},
+    "bugs": {"kind": "codex", "args": []},       # bug reviewer: correctness, tests, reproducibility
+    "science": {"kind": "claude", "args": []},   # science reviewer: methodology, validity, claims
+}
+AGENT_ARGS: dict = {}              # shortcut: {"planner": [...], "coder": [...], "bugs": [...], "science": [...]}
+MAX_TEAMS = 3                      # most workstreams the planner may run in parallel
+CHECKPOINT_EVERY = 5               # steps (per team) between scheduled checkpoints
+TRIGGER_NO_COMMIT_STEPS = 3        # early checkpoint: a team's coder made no commit this many steps in a row
+TRIGGER_BOTH_CHANGES_STEPS = 3     # early checkpoint: both reviewers asked for changes this many steps in a row
+TRIGGER_MALFORMED_STREAK = 3       # early checkpoint: an agent wrote unusable files this many turns in a row
+RESET_AT_CHECKPOINT = True         # coder and reviewers start each new directive with a fresh context
+PLANNER_RESET_EVERY = 3            # reset the planner's context every N checkpoints (0 = never)
+CLEAR_COMMAND = {"agy": "/clear", "codex": "/clear", "claude": "/clear"}
+CLEAR_WAIT_SEC = 4
+GOAL_FILE_PREFIXES = ("README", "MILESTONE", "ROADMAP", "GOAL")
+SHARE_INTO_TEAMS = ["data", "datasets", ".venv", "venv"]  # untracked folders linked into parallel teams' clones
+WAIT_POLL_SEC = 60
+WAIT_MAX_HOURS = 24
+ALLOW_WAIT_COMMANDS = False        # also allow `WAIT_FOR: cmd <shell command>` (runs outside any agent sandbox)
+RESULTS_FILE = ".herdr-loop/results.jsonl"
+KEEP_STEPS_LIVE = 10
+KEEP_CHECKPOINTS_LIVE = 3
+ARCHIVE_INBOX_AFTER_DAYS = 7
+TURN_NOTIFY_MIN = 90
+NOTIFY_MACOS = True
+GUI_PORT = 0                       # each loop's own dashboard port on 127.0.0.1 (0 = a stable port per repo)
+APP_PORT = 8765                    # the app's port on 127.0.0.1 (a nearby free one if it's taken)
+TYPING_HOLD_SEC = 60               # an agent you type to gets no loop tasks until this long after your last key
+APP_TITLE = "ResLoop"
+# ═════════════════════════════════════════════════════════════════════════════════
+
+
+def _load_user_config() -> None:
+    cfg = Path(__file__).resolve().parent / "herdr_loop_config.py"
+    if not cfg.exists():
+        return
+    ns: dict = {}
+    exec(compile(cfg.read_text(), str(cfg), "exec"), ns)
+    g = globals()
+    for k, v in ns.items():
+        if k.isupper() and k in g:
+            g[k] = v
+    legacy = {"codex": "bugs", "claude": "science"}  # v2 AGENT_ARGS keys
+    for k, args in (g["AGENT_ARGS"] or {}).items():
+        k = legacy.get(k, k) if legacy.get(k) not in g["AGENT_ARGS"] else k
+        if k == "planner":
+            g["PLANNER"] = {**g["PLANNER"], "args": list(args)}
+        elif k in g["TEAM_ROLES"]:
+            g["TEAM_ROLES"][k] = {**g["TEAM_ROLES"][k], "args": list(args)}
+
+
+_load_user_config()
+
+LOOP = ".herdr-loop"
+LEAD = "t1"
+REVIEW_ROLES = ("bugs", "science")
+ROLE_TITLE = {"planner": "PLANNER", "coder": "CODER", "bugs": "BUG REVIEWER", "science": "SCIENCE REVIEWER"}
+SHARED_FILES = ("PROTOCOL.md", "NOTEBOOK.md", "NOTES.md", "KICKOFF.md", "PLAN.md")
+CHUNK_MS = 120_000
+MARKERS = {
+    "STATUS": ["STEP_DONE", "DIRECTIVE_DONE", "WAITING", "NEEDS_HUMAN"],
+    "VERDICT": ["OK", "CHANGES", "OFF_TRACK", "NEEDS_HUMAN"],
+    "ASSESSMENT": ["ON_TRACK", "DRIFTING", "STUCK", "NEEDS_HUMAN"],
+    "PLAN": ["CONTINUE", "COMPLETE", "NEEDS_HUMAN"],
+}
+MARKER_HINTS = {
+    "DIRECTIVE_DONE": "your directive's 'Done when' criteria are met; cite the evidence",
+    "WAITING": "a long job is running; put a WAIT_FOR line just above this one",
+    "OK": "no MUST FIX", "CHANGES": "at least one MUST FIX",
+    "OFF_TRACK": "drifting from the directive or goals, or going in circles: calls an early checkpoint",
+    "COMPLETE": "all goals are met: ends the loop",
+    "NEEDS_HUMAN": "only if you critically need the human; write a 'Question for the human' section",
+}
+WRITING_REMINDER = ('Follow "Writing for the human" in PROTOCOL.md: open with a short Context (where the project '
+                    'is among its milestones and what this is for), then plain conceptual bullets. No run names, '
+                    'file paths or strings of numbers; define any technical term you need.')
+ORDER_ACTIONS = ("stop", "pause", "notify", "checkpoint")
+ORDER_EVENTS = ("next_checkpoint", "directive_done", "step_done")
+
+log = logging.getLogger("herdr_loop")
+
+
+# ─────────────────────────────── small helpers ───────────────────────────────
+class HerdrError(RuntimeError):
+    def __init__(self, args: tuple, payload: dict, elapsed: float):
+        self.cmd, self.payload, self.elapsed = args, payload, elapsed
+        self.code = _find(payload, "code")
+        super().__init__(f"herdr {' '.join(args[:2])}: {self.code or payload}")
+
+
+class StopLoop(Exception):
+    pass
+
+
+class AgentGone(Exception):
+    pass
+
+
+def _find(obj, key):
+    """First string value for `key` anywhere in nested JSON."""
+    if isinstance(obj, dict):
+        if isinstance(obj.get(key), str):
+            return obj[key]
+        obj = list(obj.values())
+    if isinstance(obj, list):
+        for v in obj:
+            r = _find(v, key)
+            if r is not None:
+                return r
+    return None
+
+
+def herdr(*args: str) -> dict:
+    t0 = time.time()
+    proc = subprocess.run(["herdr", *args], capture_output=True, text=True)
+    if proc.returncode != 0:
+        try:
+            payload = json.loads(proc.stderr)
+        except json.JSONDecodeError:
+            payload = {"message": (proc.stderr or proc.stdout).strip()}
+        raise HerdrError(args, payload, time.time() - t0)
+    out = proc.stdout.strip()
+    try:
+        return json.loads(out) if out else {}
+    except json.JSONDecodeError:
+        return {"raw": out}
+
+
+def agent_status(resp: dict):
+    agent = (resp.get("result") or {}).get("agent") or {}
+    s = agent.get("agent_status") or agent.get("status") or agent.get("state")
+    return s if isinstance(s, str) else None
+
+
+def git(cwd: Path, *args: str) -> str:
+    p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    if p.returncode:
+        raise RuntimeError(p.stderr.strip() or p.stdout.strip() or f"git {' '.join(args)} failed")
+    return p.stdout.strip()
+
+
+def git_ok(cwd: Path, *args: str) -> bool:
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True).returncode == 0
+
+
+def git_head(cwd: Path):
+    try:
+        return git(cwd, "rev-parse", "HEAD")
+    except (RuntimeError, FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def is_git(cwd: Path) -> bool:
+    try:
+        return git_ok(cwd, "rev-parse", "--git-dir")
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
+def dirty(cwd: Path) -> bool:
+    try:
+        out = git(cwd, "status", "--porcelain")
+    except RuntimeError:
+        return False
+    return any(LOOP not in line for line in out.splitlines())
+
+
+def add_git_exclude(cwd: Path, entries) -> None:
+    try:
+        rp = git(cwd, "rev-parse", "--git-path", "info/exclude")
+    except RuntimeError:
+        return
+    excl = Path(rp) if Path(rp).is_absolute() else cwd / rp
+    excl.parent.mkdir(parents=True, exist_ok=True)
+    have = excl.read_text().splitlines() if excl.exists() else []
+    new = [e for e in entries if e not in have]
+    if new:
+        with excl.open("a") as f:
+            f.write("\n" + "\n".join(new) + "\n")
+
+
+def notify_os(msg: str) -> None:
+    print("\a", end="", flush=True)
+    if NOTIFY_MACOS and shutil.which("osascript"):
+        subprocess.run(["osascript", "-e", "on run argv", "-e",
+                        'display notification (item 1 of argv) with title "herdr loop"',
+                        "-e", "end run", msg[:250]], capture_output=True)
+
+
+def mtime(p: Path) -> float:
+    try:
+        return p.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def read_text(p: Path) -> str:
+    try:
+        return p.read_text(errors="replace")
+    except OSError:
+        return ""
+
+
+def read_marker(path: Path, key: str, since=None):
+    """(VALUE, detail) from the last `KEY: VALUE[: detail]` line, or None if missing, stale or invalid."""
+    if since is not None and mtime(path) < since - 1:
+        return None
+    lines = read_text(path).strip().splitlines()
+    pat = re.compile(rf"{key}\s*:\s*([A-Z_]+)\s*(?::\s*(.*))?")
+    for line in reversed(lines[-8:]):
+        m = pat.search(line.replace("*", "").replace("`", ""))
+        if m and m.group(1) in MARKERS[key]:
+            return m.group(1), (m.group(2) or "").strip()
+    return None
+
+
+def strip_markers(text: str) -> str:
+    return "\n".join(l for l in text.splitlines() if not re.match(
+        r"^\W*(STATUS|VERDICT|ASSESSMENT|PLAN|ORDER_MET|WAIT_FOR)\s*:", l)).strip()
+
+
+def section(text: str, title: str) -> str:
+    """The body of a `## <title>` section (case-insensitive prefix match), or ''."""
+    out, on = [], False
+    for line in text.splitlines():
+        m = re.match(r"^#{1,3}\s+(.*)$", line)
+        if m:
+            if on and line.startswith("## "):
+                break
+            if line.startswith("## ") and m.group(1).strip().lower().startswith(title.lower()):
+                on = True
+                continue
+        if on:
+            out.append(line)
+    return "\n".join(out).strip()
+
+
+def parse_wait_for(text: str):
+    found = re.findall(r"^\W*WAIT_FOR\s*:\s*(file|cmd)\s+(.+?)\s*$", text.replace("`", ""), re.M | re.I)
+    if not found:
+        return None
+    kind, target = found[-1]
+    return {"kind": kind.lower(), "target": target.strip()}
+
+
+def slugify(name: str) -> str:
+    return (re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:28]) or "work"
+
+
+def parse_plan(text: str) -> list:
+    """[(slug, name, body)] for each `## Workstream: <name>` section."""
+    ws, cur = [], None
+    for line in text.splitlines():
+        m = re.match(r"^##\s+Workstream\s*:\s*(.+?)\s*$", line, re.I)
+        if m:
+            cur = {"name": m.group(1).strip().strip("`*"), "lines": []}
+            ws.append(cur)
+            continue
+        if re.match(r"^#{1,2}\s", line):
+            cur = None
+            continue
+        if cur is not None:
+            cur["lines"].append(line)
+    out, seen = [], set()
+    for w in ws:
+        s = slugify(w["name"])
+        while s in seen:
+            s += "-2"
+        seen.add(s)
+        out.append((s, w["name"], "\n".join(w["lines"]).strip()))
+    return out
+
+
+def first_line_of(body: str, heading: str) -> str:
+    on = False
+    for line in body.splitlines():
+        if re.match(rf"^#+\s*{heading}", line, re.I):
+            on = True
+            continue
+        if on:
+            if line.startswith("#"):
+                break
+            if line.strip():
+                return line.strip().lstrip("-* ")
+    return ""
+
+
+def marker_lines(key: str) -> list:
+    out = []
+    for v in MARKERS[key]:
+        line = f"    {key}: {v}" + (": <one-line reason>" if v == "NEEDS_HUMAN" else "")
+        if v in MARKER_HINTS:
+            line += f"      ({MARKER_HINTS[v]})"
+        out.append(line)
+    return out
+
+
+def marker_options(key: str) -> str:
+    return " | ".join(f"{key}: {v}" + (": <reason>" if v == "NEEDS_HUMAN" else "") for v in MARKERS[key])
+
+
+def state_dir() -> Path:
+    d = Path(os.environ.get("XDG_STATE_HOME") or "~/.local/state").expanduser() / "herdr-loop"
+    d.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return d
+
+
+def loop_key(repo: Path) -> str:
+    return hashlib.sha1(str(repo).encode()).hexdigest()[:12]
+
+
+def sock_path(repo: Path) -> Path:
+    return state_dir() / f"{loop_key(repo)}.sock"
+
+
+def find_repo(arg) -> Path:
+    base = Path(arg).expanduser().resolve() if arg else Path.cwd()
+    try:
+        return Path(git(base, "rev-parse", "--show-toplevel")).resolve()
+    except (RuntimeError, FileNotFoundError, NotADirectoryError):
+        return base
+
+
+def save_json(path: Path, data: dict) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2))
+    tmp.replace(path)
+
+
+def rel(path: Path, base: Path) -> str:
+    try:
+        return str(Path(path).relative_to(base))
+    except ValueError:
+        return os.path.relpath(str(path), str(base))
+
+
+def new_health() -> dict:
+    return {"no_commit_streak": 0, "both_changes_streak": 0, "malformed_streak": {}, "malformed_since_cp": {}}
+
+
+class Paths:
+    def __init__(self, repo: Path):
+        self.repo = repo
+        self.root = repo / LOOP
+        self.state = self.root / "state.json"
+        self.protocol = self.root / "PROTOCOL.md"
+        self.notes = self.root / "NOTES.md"
+        self.notebook = self.root / "NOTEBOOK.md"
+        self.plan = self.root / "PLAN.md"
+        self.kickoff = self.root / "KICKOFF.md"
+        self.status_md = self.root / "STATUS.md"
+        self.results = repo / RESULTS_FILE
+        self.cps = self.root / "checkpoints"
+        self.directives = self.root / "directives"
+        self.archive = self.root / "archive"
+        self.logs = self.root / "logs"
+
+    def cp(self, k: int) -> Path:
+        return self.cps / f"c{k:02d}"
+
+
+class Agent:
+    def __init__(self, aid: str, kind: str, role: str, team, name: str, cwd: Path):
+        self.id, self.kind, self.role, self.team, self.name, self.cwd = aid, kind, role, team, name, cwd
+        self.lock = threading.Lock()
+        self.activity = "idle"
+        self.since = time.time()
+
+    def set(self, activity: str) -> None:
+        self.activity, self.since = activity, time.time()
+
+    @property
+    def label(self) -> str:
+        return "planner" if self.team is None else f"{self.team}-{self.role}"
+
+
+# ─────────────────────────────── protocol ───────────────────────────────
+def protocol_text(L: "Loop") -> str:
+    goals = ", ".join(f"`{g}`" for g in L.st["goal_files"]) or "(none listed)"
+    res = RESULTS_FILE
+    wait_cmd = " (or `WAIT_FOR: cmd <shell command that exits 0 when done>`)" if ALLOW_WAIT_COMMANDS else ""
+    k = TEAM_ROLES
+    return f"""\
+# Research loop protocol
+_Generated by herdr_loop.py on every run; don't edit. The human's standing instructions are in `{LOOP}/NOTES.md`._
+_Paths below are relative to your working directory._
+
+## Who's who
+- **PLANNER** ({PLANNER['kind']}): owns the goals, the milestones, `NOTEBOOK.md` and the plan (`PLAN.md`). Decides when work runs in parallel, and is the human's point of contact.
+- Work happens in **teams**, one per workstream (up to {MAX_TEAMS} at once). Each team has:
+  - a **CODER** ({k['coder']['kind']}): does the work one step per turn inside its team's directive, choosing its own steps;
+  - a **BUG REVIEWER** ({k['bugs']['kind']}): checks that the code is correct and the results are reproducible;
+  - a **SCIENCE REVIEWER** ({k['science']['kind']}): checks that the science is sound and that the work advances the goals.
+- Team t1 works in the main checkout. Parallel teams work in their own clones of the repository on their own branches; the script merges their work into the main branch at every checkpoint.
+
+A script runs the loop and hands out work as **task cards** (`*.task.md`): each says what to read and which file to write.
+You never message the other agents; everything goes through files in `{LOOP}/`. Don't commit anything in `{LOOP}/`.
+
+## Shared files (in `{LOOP}/`)
+- Goal files: {goals}; plus `KICKOFF.md`, the human's kickoff prompt, if present.
+- `NOTEBOOK.md`: the planner's living summary: goals, milestones and their status, findings with evidence, decisions, open questions. Only the planner edits it.
+- `PLAN.md`: the planner's current plan, one section per workstream. `DIRECTIVE.md`: your team's part of it.
+- `NOTES.md`: standing instructions from the human. **They override this protocol where the two conflict.**
+- `{res}` (relative to the repository root): the experiment registry, one JSON object per line.
+- `steps/NNNN/`, `checkpoints/cNN/`, `inbox/` (messages with the human), `archive/` (older material, compressed).
+
+## Rules for everyone
+- **Evidence over assertion.** Every claim about progress or results cites a commit, a command and its output, a file, or a results entry.
+- The **last line** of the file you write must be exactly one of the marker lines your task card lists.
+- Use **NEEDS_HUMAN** only when you critically need the human: the goals are ambiguous or contradictory in a way that changes the plan; an action would be destructive, irreversible or expensive; credentials, data or access are missing; or you have disagreed with another agent on the same point twice. Otherwise make a reasonable call, write it down, and continue. When you do use it, write a `## Question for the human` section (see below).
+- **Standing orders.** Task cards may list standing orders from the human (e.g. "stop when ..."). If your evidence shows an order's condition is now met, add a line `ORDER_MET: O<n>: <one-line evidence>` just above your marker line. Only when you're confident.
+- The human may also message you directly. Handle it, and still finish your current task card.
+
+## Writing for the human
+Whenever you write something the human will read (a `For the human` section, a `Question for the human`, a reply to a message, a summary, a document or slides), write for a smart reader who hasn't followed the details:
+1. **Context first.** Open every step summary and every question with a short **Context**: where the project stands among its milestones, what the current directive is, and what this step or question is for. Two to four bullets.
+2. **Concepts, not clutter.** Short conceptual bullets that explain the main ideas: what was tried, what was learned, what it means. Leave out run and experiment names, file paths, commit hashes, configuration details and strings of numbers. Give a number only when it is the point, and round it.
+3. **Explain technical terms.** If a technical term is needed, define it in plain words the first time, and say why it matters here.
+4. **Questions** also say what needs deciding, the options and their trade-offs, and what you recommend.
+5. **Replies** to a message lead with the direct answer; add context only when it helps.
+Evidence for the other agents (paths, hashes, exact numbers) goes in the `For the team` part instead.
+
+## CODER
+- **One step per turn**: a coherent, reviewable piece of progress toward your directive. Then stop; the reviewers look at every step.
+- First handle every MUST FIX from both reviewers, or explain in your report why you disagree. Reviewers rule on correctness and validity; direction and scope come from your directive. If a reviewer pushes beyond your directive's scope, say so in your report instead of following it.
+- Stay inside your workstream: don't change areas another workstream owns (your directive lists them).
+- Commit your work with clear messages.
+- **Experiments.** Before running one, write a *pre-registration* in your report: the hypothesis, what you will run, and the result you expect. After it finishes, append one line to `{res}`:
+  `{{"id": "...", "team": "...", "step": N, "commit": "...", "command": "...", "config": {{...}}, "hypothesis": "...", "expected": "...", "metrics": {{...}}, "artifacts": ["..."], "notes": "..."}}`
+- **Long jobs** (more than a few minutes): start them in the background with output logged to a file, make them create a done-marker file when they finish (for example `... && touch runs/exp7/DONE`), and end the step with `STATUS: WAITING` plus a `WAIT_FOR: file <path>` line{wait_cmd}. Don't sit in a turn waiting; the loop wakes you when the job finishes.
+- Report: `## For the human` (see Writing for the human: Context first, then what you did and learned) · `## For the team` (Did · Commits · Ran · Pre-registration / Results · Decisions · Next) · and only if needed `## Question for the human`.
+- Marker: `STATUS: STEP_DONE | DIRECTIVE_DONE | WAITING | NEEDS_HUMAN: <reason>`.
+
+## BUG REVIEWER, every step
+- Your lens: does the code do what the report claims? Bugs, edge cases that matter, tests (present, meaningful, passing), reproducibility (seeds, configs, recorded commands, the results entry), and code-health problems that will slow the team down.
+- Verify for yourself: inspect the commits (`git show`), run the tests and cheap checks.
+
+## SCIENCE REVIEWER, every step
+- Your lens: is the science sound? Methodology, data leakage, baselines, evaluation design, statistics and uncertainty, whether the results support the claims, and whether the step moves the directive's scientific goal forward.
+- Verify claims against `{res}` and the artifacts; question conclusions the evidence doesn't support.
+
+## Both reviewers
+- Review independently: don't read the other reviewer's review of the same step. Don't edit code or commit.
+- Sections: **MUST FIX** (blocking) · **SHOULD FIX** · **Notes** · optionally **Suggested next**. MUST FIX is for correctness and validity problems, not for scope, ambition or taste.
+- Add a `## For the human` section only if something in your review changes the big picture for the human.
+- Marker: `VERDICT: OK | CHANGES | OFF_TRACK | NEEDS_HUMAN: <reason>`. OK = no MUST FIX; CHANGES = at least one MUST FIX; OFF_TRACK = the work is drifting from the directive or goals, or going in circles (this calls an early checkpoint).
+
+## Checkpoints (every {L.N} steps per team, or earlier)
+- Each active team's reviewers assess their workstream: the bug reviewer its engineering health, the science reviewer its scientific progress and direction. Marker: `ASSESSMENT: ON_TRACK | DRIFTING | STUCK | NEEDS_HUMAN: <reason>`. The planner owns direction: give it your evidence and your honest read.
+- The **PLANNER** then updates `NOTEBOOK.md`, writes the new `PLAN.md`, and writes its checkpoint report. Marker: `PLAN: CONTINUE | COMPLETE | NEEDS_HUMAN: <reason>`. COMPLETE means all goals are met and ends the loop.
+
+## PLANNER
+- **You own the high-level direction.** The reviewers see individual steps and one workstream each; you see the whole arc and have more context about where the project is going. Treat their checkpoint assessments as evidence, not instructions.
+- **Take reviewers seriously on correctness and validity** (bugs, leakage, invalid evaluations, claims the evidence doesn't support): those must be fixed or explicitly justified.
+- **On direction, scope and ambition, you decide.** Be ambitious and optimistic: back promising directions with real upside even when reviewers are cautious, unless the evidence rules them out. Resist minutiae: polish, exhaustive ablations, edge cases and refactors that don't move the goals. Steer the teams away from them.
+- When you overrule a reviewer, say so and why in the `For the team` part of your report.
+- **Parallelism.** Split the work into parallel workstreams only when they are genuinely independent (different parts of the code; no contention for the same machine resources, such as a GPU; results that don't depend on each other) and each is substantial enough to take several steps. The first workstream always goes to team t1. Keep a workstream's name to let its team continue; drop it to end it (its work is merged).
+- **Messages from the human:** answer them plainly (see Writing for the human) and turn requests into the actions your task card lists.
+
+## PLAN.md format
+```
+# Plan P###
+## Workstream: <short-name>
+### Objective
+### Why (the milestone or scientific goal it serves)
+### Done when (concrete evidence: metrics, tests, figures)
+### Out of scope
+### Guidance (approach, pitfalls, reviewer concerns worth addressing)
+## Workstream: <another-short-name>
+...
+```
+"""
+
+
+# ─────────────────────────────── the loop ───────────────────────────────
+class Loop:
+    def __init__(self, paths: Paths, st: dict, args):
+        self.p, self.repo, self.st, self.args = paths, paths.repo, st, args
+        self.wait_poll = int(getattr(args, "wait_poll_sec", None) or WAIT_POLL_SEC)
+        self.lock = threading.RLock()
+        self.events: deque = deque(maxlen=300)
+        self.stop_req, self.exiting, self.recheck = threading.Event(), threading.Event(), threading.Event()
+        self.wakes: dict = {}
+        self.replies: dict = {}
+        self.parked: dict = {}
+        self.threads: dict = {}
+        self.pool = cf.ThreadPoolExecutor(max_workers=16)
+        self.agents: dict = {}
+        self.server = None
+        self.gui, self.gui_url = None, None
+        self.holds: dict = {}          # agent id -> hold expiry (0 = until released): the human is typing to it
+        self.sock_ino = None
+        self.starting = False
+        self.rebuild_agents()
+
+    # ── basics ──
+    @property
+    def N(self) -> int:
+        return int(self.st.get("checkpoint_every") or CHECKPOINT_EVERY)
+
+    def save(self) -> None:
+        with self.lock:
+            save_json(self.p.state, self.st)
+
+    def ev(self, msg: str) -> None:
+        with self.lock:
+            self.events.append((time.time(), msg))
+        log.info(msg)
+
+    def alert(self, msg: str) -> None:
+        self.ev(">>> " + msg)
+        notify_os(msg)
+
+    def say_convo(self, who: str, text: str) -> None:
+        with self.lock:
+            self.st["convo"].append({"t": time.time(), "who": who, "text": text[:4000]})
+            self.st["convo"] = self.st["convo"][-60:]
+            self.save()
+
+    def team(self, tid: str) -> dict:
+        return self.st["teams"][tid]
+
+    def active_teams(self) -> list:
+        return sorted(t for t, v in self.st["teams"].items() if v.get("active"))
+
+    def team_dir(self, tid: str) -> Path:
+        wd = self.team(tid)["workdir"]
+        return self.repo if wd == "." else self.repo / wd
+
+    def loop_dir(self, tid) -> Path:
+        return self.p.root if tid in (None, LEAD) else self.team_dir(tid) / LOOP
+
+    def step_dir(self, tid: str, n: int) -> Path:
+        return self.loop_dir(tid) / "steps" / f"{n:04d}"
+
+    def cp_dir(self, tid, k: int) -> Path:
+        return self.loop_dir(tid) / "checkpoints" / f"c{k:02d}"
+
+    def R(self, a: Agent, path: Path) -> str:
+        return rel(path, a.cwd)
+
+    def can_parallel(self) -> bool:
+        b = self.st.get("branch")
+        return bool(is_git(self.repo) and git_head(self.repo) and b and b != "HEAD")
+
+    def max_teams(self) -> int:
+        return MAX_TEAMS if self.can_parallel() else 1
+
+    def rebuild_agents(self) -> None:
+        for aid, info in self.st["agents"].items():
+            if aid in self.agents:
+                continue
+            team = info.get("team")
+            cwd = self.repo if team is None else self.team_dir(team)
+            self.agents[aid] = Agent(aid, info["kind"], info["role"], team, info["name"], cwd)
+
+    def agent_of(self, tid: str, role: str) -> Agent:
+        return self.agents[f"{tid}.{role}"]
+
+    def find_agents(self, spec: str) -> list:
+        """Resolve an agent or a group: planner, t2-coder, coder (= t1), all, coders, reviewers, bugs, science, t2."""
+        s = str(spec).strip().lower().lstrip("@").replace(".", "-").replace(" ", "-")
+        live = [a for a in self.agents.values() if a.team is None or self.team(a.team).get("active")]
+        if s in ("all", "everyone"):
+            return live
+        if s in ("coders", "reviewers", "bugs", "science"):
+            roles = {"coders": ("coder",), "reviewers": REVIEW_ROLES}.get(s, (s,))
+            return [a for a in live if a.role in roles]
+        if s in self.st["teams"]:
+            return [a for a in self.agents.values() if a.team == s]
+        alias = {"coder": "coder", "bug": "bugs", "bug-reviewer": "bugs", "bugs-reviewer": "bugs",
+                 "science-reviewer": "science", "scientist": "science"}
+        if s in alias:
+            s = f"{LEAD}-{alias[s]}"
+        for a in self.agents.values():
+            if s in (a.id.replace(".", "-"), a.label, a.name.lower()):
+                return [a]
+        raise ValueError(f"unknown agent '{spec}' (try: planner, " + ", ".join(
+            a.label for a in live if a.team) + ", all, coders, reviewers)")
+
+    def find_agent(self, spec: str) -> Agent:
+        found = self.find_agents(spec)
+        if len(found) != 1:
+            raise ValueError(f"'{spec}' isn't a single agent")
+        return found[0]
+
+    # ── team state ──
+    def new_team_state(self, tid: str) -> dict:
+        lead = tid == LEAD
+        return {"id": tid, "active": False, "workstream": None, "title": "", "directive": None,
+                "workdir": "." if lead else f"{LOOP}/teams/{tid}",
+                "branch": self.st.get("branch") if lead else f"loop/{self.st['run_id']}-{tid}",
+                "phase": "coder", "phase_started": time.time(), "phase_head": None, "step": None,
+                "last_step": None, "steps_since_cp": 0, "cp_steps": [], "health": new_health(),
+                "wait": None, "wait_result": None, "coder_status": None, "new_directive": False,
+                "integrate": [], "results_offset": 0, "error": None}
+
+    def add_team(self, tid: str) -> None:
+        with self.lock:
+            if tid not in self.st["teams"]:
+                self.st["teams"][tid] = self.new_team_state(tid)
+            for role, cfg in TEAM_ROLES.items():
+                aid = f"{tid}.{role}"
+                if aid not in self.st["agents"]:
+                    self.st["agents"][aid] = {"name": f"{self.st['prefix']}-{tid}-{role}", "kind": cfg["kind"],
+                                              "role": role, "team": tid, "fresh": True, "turns": 0, "pane": None}
+            self.save()
+        self.rebuild_agents()
+
+    def set_team_phase(self, tid: str, phase: str, **updates) -> None:
+        with self.lock:
+            t = self.team(tid)
+            t.update(updates)
+            t["phase"] = phase
+            t["phase_started"] = time.time()
+            self.save()
+
+    # ── files, clones, workspaces ──
+    def prepare_files(self) -> None:
+        for d in (self.p.root, self.p.cps, self.p.directives, self.p.archive, self.p.logs, self.p.root / "inbox",
+                  self.p.root / "steps"):
+            d.mkdir(parents=True, exist_ok=True)
+        self.p.results.parent.mkdir(parents=True, exist_ok=True)
+        self.p.protocol.write_text(protocol_text(self))
+        if is_git(self.repo):
+            add_git_exclude(self.repo, [f"{LOOP}/"])
+
+    def mirror_shared(self, tid: str) -> None:
+        if tid == LEAD:
+            return
+        dst = self.loop_dir(tid)
+        dst.mkdir(parents=True, exist_ok=True)
+        for name in SHARED_FILES:
+            s, d = self.p.root / name, dst / name
+            if s.exists() and mtime(s) > mtime(d):
+                shutil.copy2(s, d)
+
+    def ensure_clone(self, tid: str) -> None:
+        """Create a parallel team's clone if it doesn't exist yet. (Updating a clone happens only at checkpoints,
+        while its team is parked.)"""
+        wd, t, lb = self.team_dir(tid), self.team(tid), self.st["branch"]
+        if not (wd / ".git").exists():
+            wd.parent.mkdir(parents=True, exist_ok=True)
+            git(self.repo, "clone", "--quiet", str(self.repo), str(wd))
+            git(wd, "checkout", "--quiet", "-B", t["branch"], f"origin/{lb}")
+            for key in ("user.name", "user.email"):
+                try:
+                    git(wd, "config", key, git(self.repo, "config", key))
+                except RuntimeError:
+                    pass
+            linked = []
+            for name in SHARE_INTO_TEAMS:
+                src, dst = self.repo / name, wd / name
+                if src.exists() and not dst.exists() and not git_ok(self.repo, "ls-files", "--error-unmatch", name):
+                    os.symlink(src, dst)
+                    linked.append(name)
+            add_git_exclude(wd, [f"{LOOP}/"] + linked)
+            self.ev(f"{tid}: created its clone of the repo" + (f" (linked {', '.join(linked)})" if linked else ""))
+        (wd / LOOP).mkdir(exist_ok=True)
+        self.mirror_shared(tid)
+
+    def sync_clone(self, tid: str):
+        """Fast-forward a (parked) clone to the main branch. Returns a note if it couldn't."""
+        wd = self.team_dir(tid)
+        try:
+            git(wd, "fetch", "--quiet", "origin", self.st["branch"])
+            if dirty(wd):
+                return f"team {tid}'s clone has uncommitted changes, so it wasn't updated"
+            git(wd, "merge", "--ff-only", "--quiet", "FETCH_HEAD")
+        except RuntimeError as e:
+            return f"team {tid}'s clone couldn't be updated to the main branch ({str(e)[:120]})"
+        return None
+
+    def agent_alive(self, a: Agent) -> bool:
+        try:
+            herdr("agent", "read", a.name, "--source", "detection", "--lines", "1")
+            return True
+        except HerdrError:
+            return False
+
+    def start_agent(self, a: Agent, pane: str) -> None:
+        args = PLANNER["args"] if a.role == "planner" else TEAM_ROLES.get(a.role, {}).get("args", [])
+        cmd = ["agent", "start", a.name, "--kind", a.kind, "--pane", pane, "--timeout", "120000"]
+        if args:
+            cmd += ["--", *args]
+        try:
+            herdr(*cmd)
+        except HerdrError:
+            if not self.agent_alive(a):
+                raise
+        with self.lock:
+            self.st["agents"][a.id].update(pane=pane, fresh=True, turns=0)
+            self.save()
+        self.ev(f"started {a.label} ({a.kind}) as '{a.name}'")
+
+    @staticmethod
+    def pane_id(x) -> str:
+        pid = x if isinstance(x, str) else (_find(x, "pane_id") or _find(x, "id"))
+        if not pid:
+            raise HerdrError(("pane id",), {"message": f"no pane id in {x}"}, 0)
+        return pid
+
+    def split(self, pane: str, direction: str) -> str:
+        try:
+            r = herdr("pane", "split", pane, "--direction", direction, "--no-focus")
+        except HerdrError:
+            r = herdr("pane", "split", pane, "--direction", "right", "--no-focus")
+        return self.pane_id((r.get("result") or {}).get("pane") or r)
+
+    def new_workspace(self, label: str, cwd: Path) -> str:
+        r = herdr("workspace", "create", "--cwd", str(cwd), "--label", label, "--no-focus")
+        return self.pane_id((r.get("result") or {}).get("root_pane") or r)
+
+    def ensure_group(self, agents: list, label: str, cwd: Path) -> None:
+        """Start whichever of these agents aren't running; a brand-new group gets its own workspace."""
+        missing = [a for a in agents if not self.agent_alive(a)]
+        if not missing:
+            return
+        if len(missing) == len(agents):
+            panes = [self.new_workspace(label, cwd)]
+            if len(agents) > 1:
+                panes.append(self.split(panes[0], "right"))
+            for _ in agents[2:]:
+                panes.append(self.split(panes[-1], "down"))
+            time.sleep(2)
+            for a, pane in zip(agents, panes):
+                self.start_agent(a, pane)
+            return
+        for a in missing:
+            old = self.st["agents"][a.id].get("pane")
+            try:
+                if not old:
+                    raise HerdrError(("no pane",), {}, 0)
+                self.start_agent(a, old)
+            except HerdrError:
+                pane = self.new_workspace(f"{label}:{a.role}", cwd)
+                time.sleep(2)
+                self.start_agent(a, pane)
+
+    def ensure_planner(self) -> None:
+        self.ensure_group([self.agents["planner"]], f"loop:{self.st['prefix']}:planner", self.repo)
+
+    def ensure_team_agents(self, tid: str) -> None:
+        if tid != LEAD:
+            self.ensure_clone(tid)
+        self.ensure_group([self.agent_of(tid, r) for r in TEAM_ROLES], f"loop:{self.st['prefix']}:{tid}",
+                          self.team_dir(tid))
+
+    def ensure_all_agents(self) -> None:
+        self.ensure_planner()
+        for tid in self.active_teams():
+            self.ensure_team_agents(tid)
+
+    # ── talking to agents ──
+    def settle(self, a: Agent) -> None:
+        """Return once the agent is idle/done. Notifies (once) if it's blocked or taking very long."""
+        started = time.time()
+        next_notify = started + TURN_NOTIFY_MIN * 60
+        blocked_told, errors = False, 0
+        while True:
+            try:
+                st = agent_status(herdr("agent", "wait", a.name, "--timeout", str(CHUNK_MS))) or "idle"
+                errors = 0
+            except HerdrError as e:
+                if e.elapsed >= CHUNK_MS / 1000 * 0.9 or "timeout" in (e.code or ""):
+                    st = "working"
+                else:
+                    errors += 1
+                    if errors >= 3:
+                        raise AgentGone(f"{a.label} ({a.name}): {e}")
+                    time.sleep(5)
+                    continue
+            if st in ("idle", "done"):
+                return
+            if st == "blocked":
+                if not blocked_told:
+                    self.alert(f"{a.label} is waiting on an approval or a question in its terminal.")
+                    blocked_told = True
+                try:
+                    herdr("agent", "wait", a.name, "--until", "working", "--until", "idle", "--until", "done",
+                          "--timeout", str(CHUNK_MS))
+                except HerdrError:
+                    pass
+                continue
+            blocked_told = False
+            if time.time() > next_notify:
+                self.alert(f"{a.label} has been on one turn for {int((time.time() - started) / 60)} min.")
+                next_notify += TURN_NOTIFY_MIN * 60
+
+    # ── the human typing in an agent's terminal (the app sends holds) ──
+    def held(self, a: Agent) -> bool:
+        with self.lock:
+            until = self.holds.get(a.id)
+            if until is None:
+                return False
+            if until and time.time() > until:
+                self.holds.pop(a.id, None)
+                return False
+            return True
+
+    def hold_left(self, a: Agent):
+        """None (not held), 'pinned' (until released), or seconds left."""
+        if not self.held(a):
+            return None
+        until = self.holds.get(a.id)
+        return "pinned" if not until else max(0, int(until - time.time()))
+
+    def wait_hold(self, a: Agent) -> None:
+        """Don't type a loop task into an agent while the human is typing to it."""
+        if not self.held(a):
+            return
+        prev = a.activity
+        a.set("held while you type to it")
+        self.ev(f"{a.label}: holding its next task while you type in its terminal")
+        while self.held(a) and not self.exiting.is_set():
+            time.sleep(0.5)
+        self.ev(f"{a.label}: back with the loop")
+        a.set(prev)
+        self.settle(a)  # it may still be answering what the human typed
+
+    def prompt_and_wait(self, a: Agent, text: str) -> None:
+        self.wait_hold(a)
+        for _ in range(20):
+            try:
+                resp = herdr("agent", "prompt", a.name, text, "--wait", "--timeout", str(CHUNK_MS))
+                if agent_status(resp) in ("idle", "done"):
+                    return
+                break
+            except HerdrError as e:
+                if e.code == "agent_blocked":  # not sent: the human clears it, then we resend
+                    self.settle(a)
+                    continue
+                break  # still working (timeout) or stalled: wait it out, then check the output
+        self.settle(a)
+
+    def clear_context(self, a: Agent) -> None:
+        cmd = CLEAR_COMMAND.get(a.kind)
+        if not cmd:
+            return
+        self.wait_hold(a)
+        try:
+            herdr("agent", "prompt", a.name, cmd)
+            time.sleep(CLEAR_WAIT_SEC)
+            self.ev(f"reset {a.label}'s context")
+        except HerdrError as e:
+            self.ev(f"couldn't reset {a.label}'s context ({e.code or e})")
+
+    def turn(self, a: Agent, card: Path, make_card, check, fix_msg: str, label: str, default=None):
+        """Run one task card. `check()` returns the result or None. Returns (result, malformed)."""
+        r = check()
+        if r is not None:
+            return r, False
+        with a.lock:
+            self.settle(a)  # never type into a busy agent
+            r = check()
+            if r is not None:  # it was still finishing this when we (re)started
+                return r, False
+            ast = self.st["agents"][a.id]
+            fresh = ast.get("fresh", True)
+            if fresh and ast.get("turns", 0) > 0:
+                self.clear_context(a)
+            if a.team:
+                self.mirror_shared(a.team)
+            card.parent.mkdir(parents=True, exist_ok=True)
+            with self.lock:
+                card.write_text(make_card(fresh))
+                self.save()
+            a.set(label)
+            self.ev(f"{a.label}: {label}")
+            try:
+                self.prompt_and_wait(a, f"New task: read `{self.R(a, card)}` and do exactly what it says.")
+                r = check()
+                if r is None and fix_msg:
+                    self.ev(f"{a.label}: output missing or malformed; asking it to fix it")
+                    self.prompt_and_wait(a, fix_msg)
+                    r = check()
+            finally:
+                a.set("idle")
+            with self.lock:
+                ast["fresh"] = False
+                ast["turns"] = ast.get("turns", 0) + 1
+                self.save()
+        if r is None:
+            return default, True
+        return r, False
+
+    def marker_turn(self, a: Agent, card: Path, make_card, out: Path, key: str, default: str, label: str):
+        fix = (f"Your file `{self.R(a, out)}` is missing, or its last line isn't a valid marker. Write or fix it as "
+               f"your task card `{self.R(a, card)}` says. Its last line must be exactly one of: {marker_options(key)}")
+        (v, det), bad = self.turn(a, card, make_card, lambda: read_marker(out, key), fix, label, (default, ""))
+        if bad:
+            self.ev(f"{a.label}: still no valid marker; continuing as {key}: {default}")
+        else:
+            self.scan_orders(out, a)
+        self.note_malformed(a, bad)
+        return v, det, bad
+
+    def followup(self, a: Agent, text: str) -> None:
+        with a.lock:
+            self.settle(a)
+            a.set("following up")
+            try:
+                self.prompt_and_wait(a, text)
+            finally:
+                a.set("idle")
+
+    def note_malformed(self, a: Agent, bad: bool) -> None:
+        with self.lock:
+            h = self.team(a.team)["health"] if a.team else self.st["planner_health"]
+            if bad:
+                h["malformed_streak"][a.role] = h["malformed_streak"].get(a.role, 0) + 1
+                h["malformed_since_cp"][a.role] = h["malformed_since_cp"].get(a.role, 0) + 1
+            else:
+                h["malformed_streak"][a.role] = 0
+
+    # ── the human: questions ──
+    def wait_for_human(self, a: Agent, reason: str, out: Path, key):
+        """Show a question to the human and wait. Returns the reply text, or None if the agent's file was
+        resolved directly (the human talked to the agent in its pane)."""
+        with self.lock:
+            self.st["q_seq"] += 1
+            qid = f"q{self.st['q_seq']}"
+            question = strip_markers(section(read_text(out), "Question for the human")) or reason
+            self.st["pending"].append({"id": qid, "agent": a.label, "reason": reason, "question": question[:3000],
+                                       "file": rel(out, self.repo), "since": time.time()})
+            self.replies[qid] = queue.Queue()
+            self.save()
+        flagged = time.time()
+        self.alert(f"{a.label} needs you ({qid}): {reason}. Type your answer in the panel or run pane, or talk to "
+                   f"'{a.name}' directly.")
+        self.say_convo(a.label, f"Question {qid}:\n\n{question}")
+        a.set("waiting for you")
+        try:
+            while True:
+                try:
+                    return self.replies[qid].get(timeout=1)
+                except queue.Empty:
+                    pass
+                if self.stop_req.is_set():
+                    raise StopLoop("stop requested while waiting for you")
+                if key:
+                    m = read_marker(out, key, since=flagged)
+                    if m and m[0] != "NEEDS_HUMAN" and mtime(out) > flagged + 1:
+                        self.ev(f"{qid} resolved directly with {a.label}")
+                        return None
+        finally:
+            a.set("idle")
+            with self.lock:
+                self.st["pending"] = [q for q in self.st["pending"] if q["id"] != qid]
+                self.replies.pop(qid, None)
+                self.save()
+
+    def answer(self, qid, text: str) -> str:
+        with self.lock:
+            pend = self.st["pending"]
+            if not pend:
+                raise ValueError("no one is waiting for an answer")
+            q = next((x for x in pend if x["id"] == qid), None) if qid else pend[0]
+            if not q:
+                raise ValueError(f"no open question {qid} (open: {', '.join(x['id'] for x in pend)})")
+            self.replies[q["id"]].put(text)
+        self.say_convo("you", f"Answer to {q['id']}: {text}")
+        return f"Sent to {q['agent']} ({q['id']})."
+
+    def resolve_human(self, a: Agent, card: Path, out: Path, key: str, value: str, detail: str, default: str):
+        while value == "NEEDS_HUMAN":
+            reply = self.wait_for_human(a, detail or f"see {rel(out, self.repo)}", out, key)
+            if reply is None:
+                m = read_marker(out, key)
+                return m if m else (default, "")
+            sent = time.time()
+            self.followup(a, f"The human answered your question: {reply} Continue the task in `{self.R(a, card)}`, "
+                             f"then rewrite `{self.R(a, out)}`. Its last line must be one of: {marker_options(key)}")
+            m = read_marker(out, key, since=sent)
+            if not m:
+                self.ev(f"{a.label}: no valid marker after your answer; continuing as {key}: {default}")
+                return default, ""
+            value, detail = m
+            self.scan_orders(out, a)
+        return value, detail
+
+    # ── standing orders ──
+    def add_order(self, when=None, event=None, then="notify", label="") -> str:
+        if then not in ORDER_ACTIONS:
+            raise ValueError(f"'then' must be one of {', '.join(ORDER_ACTIONS)}")
+        if event and event not in ORDER_EVENTS:
+            raise ValueError(f"'event' must be one of {', '.join(ORDER_EVENTS)}")
+        if not (when or event):
+            raise ValueError("an order needs a 'when' condition or an 'event'")
+        with self.lock:
+            self.st["order_seq"] += 1
+            oid = f"O{self.st['order_seq']}"
+            self.st["orders"].append({"id": oid, "when": when, "event": event, "then": then, "label": label,
+                                      "active": True, "created": time.time()})
+            self.save()
+        self.ev(f"standing order {oid}: " + (f"when {when}" if when else f"at {event}") + f" -> {then}")
+        return oid
+
+    def order_text(self, o: dict) -> str:
+        return (f"when {o['when']}" if o.get("when") else f"at the {o['event'].replace('_', ' ')}") + f" → {o['then']}"
+
+    def orders_block(self) -> list:
+        conds = [o for o in self.st["orders"] if o["active"] and o.get("when")]
+        if not conds:
+            return []
+        return (["## Standing orders from the human",
+                 "If your evidence shows one of these conditions is now met, add a line "
+                 "`ORDER_MET: <id>: <one-line evidence>` just above your marker line. Only when you're confident."]
+                + [f"- **{o['id']}**: {self.order_text(o)}" for o in conds] + [""])
+
+    def scan_orders(self, path: Path, a: Agent) -> None:
+        for oid, why in re.findall(r"ORDER_MET\s*:\s*(O\d+)\s*:?\s*(.*)", read_text(path).replace("`", "")):
+            self.fire_order(oid, f"{a.label}: {why.strip()}")
+
+    def fire_event(self, event: str) -> None:
+        for o in list(self.st["orders"]):
+            if o["active"] and o.get("event") == event:
+                self.fire_order(o["id"], event.replace("_", " "))
+
+    def fire_order(self, oid: str, why: str) -> None:
+        with self.lock:
+            o = next((x for x in self.st["orders"] if x["id"] == oid and x["active"]), None)
+            if not o:
+                return
+            o["active"] = False
+            o["fired"] = {"t": time.time(), "why": why}
+            self.save()
+        self.alert(f"standing order {oid} ({self.order_text(o)}) fired: {why}")
+        self.say_convo("loop", f"Standing order {oid} fired ({self.order_text(o)}): {why}")
+        self.do_action(o["then"], f"standing order {oid}")
+
+    def do_action(self, what: str, why: str) -> str:
+        if what == "stop":
+            self.stop_req.set()
+            return "stopping after the current turns"
+        if what == "pause":
+            with self.lock:
+                self.st["paused"] = True
+                self.save()
+            return "pausing after the current turns"
+        if what == "checkpoint":
+            self.request_checkpoint(why)
+            return "a checkpoint will run after the teams' current steps"
+        return "noted"
+
+    # ── task cards ──
+    def header(self, a: Agent, title: str, fresh: bool) -> list:
+        ld = self.loop_dir(a.team)
+        lines = [f"# {title}", "",
+                 f"_Task card from herdr_loop.py, {time.strftime('%Y-%m-%d %H:%M')}. You are the "
+                 f"**{ROLE_TITLE[a.role]}**" + (f" of team {a.team}" if a.team else "") + " in an automated "
+                 "research loop._", ""]
+        notes_m = mtime(self.p.notes)
+        if fresh:
+            lines += ["**Fresh context.** This is your first task in this loop, or your context was just reset. "
+                      "Before anything else, read:",
+                      f"- `{self.R(a, ld / 'PROTOCOL.md')}`: how the loop works and your role"]
+            for path, what in ((ld / "NOTEBOOK.md", "goals and progress so far"),
+                               (ld / ("PLAN.md" if a.role == "planner" else "DIRECTIVE.md"),
+                                "the current plan" if a.role == "planner" else "your team's directive"),
+                               (ld / "NOTES.md", "standing instructions from the human (they override the protocol)")):
+                if path.exists():
+                    lines.append(f"- `{self.R(a, path)}`: {what}")
+            lines.append("")
+        elif notes_m > self.st["notes_seen"].get(a.id, 0.0):
+            lines += [f"**The human updated `{self.R(a, ld / 'NOTES.md')}`.** Re-read it; it overrides the protocol "
+                      "where the two conflict.", ""]
+        self.st["notes_seen"][a.id] = notes_m
+        tells = self.st["tells"].pop(a.id, [])
+        if tells:
+            lines += ["**Message from the human:**"] + [f"> {t}" for t in tells] + [""]
+        return lines
+
+    def write_block(self, a: Agent, out: Path, key: str, parts: list) -> list:
+        return (["## Write", f"- `{self.R(a, out)}`" + (", with:" if parts else ".")] + [f"  - {p}" for p in parts]
+                + ["  Its LAST line must be exactly one of:"] + marker_lines(key)
+                + ["", "Then stop and wait for your next task card."])
+
+    def directive_label(self, tid: str) -> str:
+        t = self.team(tid)
+        return f"{t.get('directive') or 'no directive yet'}, workstream `{t.get('workstream') or '-'}`"
+
+    def last_tag(self):
+        for c in reversed(self.st["checkpoints"]):
+            if c.get("tag"):
+                return c["tag"]
+        return None
+
+    def goal_lines(self, a: Agent) -> list:
+        lines = ["- Goal files: " + (", ".join(f"`{g}`" for g in self.st["goal_files"]) or "none")]
+        if self.p.kickoff.exists():
+            lines.append(f"- The human's kickoff prompt: `{self.R(a, self.loop_dir(a.team) / 'KICKOFF.md')}`")
+        return lines
+
+    def coder_card(self, tid: str, n: int, fresh: bool) -> str:
+        a, t = self.agent_of(tid, "coder"), self.team(tid)
+        ld = self.loop_dir(tid)
+        L = self.header(a, f"Task card: CODER (team {tid}), step {n}", fresh)
+        if t.get("new_directive"):
+            L += [f"**New directive {t['directive']}** for your team (workstream `{t['workstream']}`): read "
+                  f"`{self.R(a, ld / 'DIRECTIVE.md')}` before you start.", ""]
+            t["new_directive"] = False
+        for other in t.get("integrate") or []:
+            L += [f"**First, integrate team {other}'s work**, which conflicted with yours: run `git fetch "
+                  f"{LOOP}/teams/{other} HEAD && git merge FETCH_HEAD`, resolve the conflicts so both teams' changes "
+                  "keep working, run the tests, and commit the merge. Mention it in your report.", ""]
+        t["integrate"] = []
+        wr = t.get("wait_result")
+        if wr:
+            what = {"finished": "has finished",
+                    "timeout": f"has NOT finished after {WAIT_MAX_HOURS} h; investigate (logs, process) and decide",
+                    "woken": "may not be finished: the human ended the wait early; check its status"}[wr["result"]]
+            L += [f"**Your background job** (`WAIT_FOR: {wr['kind']} {wr['target']}`) {what}.", ""]
+            t["wait_result"] = None
+        L += ["## Context", f"- Your directive: `{self.R(a, ld / 'DIRECTIVE.md')}` ({self.directive_label(tid)})",
+              f"- Project notebook: `{self.R(a, ld / 'NOTEBOOK.md')}`"]
+        if t.get("last_step"):
+            prev = self.step_dir(tid, t["last_step"])
+            reviews = sorted(r for r in prev.glob("review-*.md") if not r.name.endswith(".task.md"))
+            if reviews:
+                L.append("- Reviews of your previous step (handle every MUST FIX, or explain why not):")
+                L += [f"  - `{self.R(a, r)}`" for r in reviews]
+            if (prev / "coder.md").exists():
+                L.append(f"- Your previous report: `{self.R(a, prev / 'coder.md')}`")
+        L += ["", "## Do",
+              f"Step {n}: do ONE step toward your directive, following the CODER rules in "
+              f"`{self.R(a, ld / 'PROTOCOL.md')}`: commit your work, pre-register experiments, log results to "
+              f"`{RESULTS_FILE}`, and don't block on long jobs.", ""]
+        L += self.orders_block()
+        L += self.write_block(a, self.step_dir(tid, n) / "coder.md", "STATUS", [
+            f"`## For the human`: a short summary. {WRITING_REMINDER}",
+            "`## For the team`: Did · Commits · Ran · Pre-registration / Results · Decisions · Next",
+            "only if you critically need the human: `## Question for the human` (Context, the question, the options "
+            "and their trade-offs, your recommendation), and end with NEEDS_HUMAN",
+            "WAITING needs a `WAIT_FOR: file <path>` line just above the STATUS line"
+            + (" (or `WAIT_FOR: cmd <command>`)" if ALLOW_WAIT_COMMANDS else "")])
+        return "\n".join(L) + "\n"
+
+    LENS = {
+        "bugs": "Your lens: does the code do what the report claims? Bugs, edge cases that matter, tests (present, "
+                "meaningful, passing), reproducibility, and code health that will slow the team down. Run the tests "
+                "and cheap checks yourself.",
+        "science": "Your lens: is the science sound? Methodology, data leakage, baselines, evaluation design, statistics "
+                   "and uncertainty, whether the results support the claims, and whether the step moves the "
+                   "directive's scientific goal forward.",
+    }
+
+    def review_card(self, tid: str, role: str, n: int, fresh: bool) -> str:
+        a, t = self.agent_of(tid, role), self.team(tid)
+        ld, d = self.loop_dir(tid), self.step_dir(tid, n)
+        L = self.header(a, f"Task card: {ROLE_TITLE[role]} (team {tid}), step {n}", fresh)
+        L += [f"## Review step {n}",
+              f"- The coder's report: `{self.R(a, d / 'coder.md')}`. Review the commits and results it lists "
+              f"(`git show`, `git diff`), and check its claims against `{RESULTS_FILE}` and the artifacts.",
+              f"- The team's directive: `{self.R(a, ld / 'DIRECTIVE.md')}` ({self.directive_label(tid)}).",
+              "- " + self.LENS[role]]
+        if t.get("last_step"):
+            prev = self.step_dir(tid, t["last_step"]) / f"review-{role}.md"
+            if prev.exists():
+                L.append(f"- Your previous review: `{self.R(a, prev)}`. Check that its MUST FIX items were handled.")
+        L += ["- Review independently (don't read the other reviewer's review of this step). Don't edit code or commit.",
+              ""]
+        L += self.orders_block()
+        L += self.write_block(a, d / f"review-{role}.md", "VERDICT", [
+            "MUST FIX (correctness and validity only) · SHOULD FIX · Notes · optionally Suggested next",
+            f"`## For the human` only if something here changes the big picture for the human. {WRITING_REMINDER}"])
+        return "\n".join(L) + "\n"
+
+    def cp_review_card(self, tid: str, role: str, k: int, fresh: bool) -> str:
+        a, t = self.agent_of(tid, role), self.team(tid)
+        ld = self.loop_dir(tid)
+        L = self.header(a, f"Task card: {ROLE_TITLE[role]} (team {tid}), checkpoint c{k:02d}", fresh)
+        if k == 0:
+            L += ["## Starting assessment (checkpoint c00)",
+                  "A new loop run is starting. The project may be brand new or already partway done. Assess the "
+                  "repository against its goals:"] + self.goal_lines(a)
+            L += ["- The code, `git log`, tests, and any existing results or outputs"]
+            for pm in self.st.get("prior", []):
+                L.append(f"- Material from earlier loop runs: `{pm}` (its NOTEBOOK.md, if present, summarizes it)")
+            L += ["", ("Report what already exists and works (with evidence: files, commits, test runs), what's "
+                       "missing, risks or doubtful results, and what you'd do first. ") + self.LENS[role], ""]
+        else:
+            steps = ", ".join(f"`{self.R(a, self.step_dir(tid, n))}`" for n in t.get("cp_steps") or []) or "none"
+            tag = self.last_tag()
+            L += [f"## Checkpoint c{k:02d}: progress review of your team's workstream",
+                  f"Why now: {self.st['checkpoint']['reason']}.", "Inputs:",
+                  f"- `{self.R(a, ld / 'NOTEBOOK.md')}`; your directive `{self.R(a, ld / 'DIRECTIVE.md')}` "
+                  f"({self.directive_label(tid)})"] + self.goal_lines(a)
+            L += [f"- Your team's steps since the last checkpoint: {steps}",
+                  f"- `{RESULTS_FILE}`; `git log{(' ' + tag + '..HEAD') if tag and tid == LEAD else ''}`", ""]
+            L += (["Answer as the bug reviewer: is the code healthy enough to build on? Tests, reproducibility, fragile "
+                   "results, and technical debt that's slowing the team."] if role == "bugs" else
+                  ["Answer as the science reviewer: what has actually been learned (with evidence)? Is the workstream "
+                   "on track for the milestones and the scientific goals? Any rabbit holes, unproductive loops or "
+                   "shaky results? What should the priority be now?"])
+            L += ["The planner owns direction and may weigh things differently; give it your evidence and your "
+                  "honest read.", ""]
+        L += self.orders_block()
+        L += self.write_block(a, self.cp_dir(tid, k) / f"review-{role}.md", "ASSESSMENT", [
+            f"optionally `## For the human` with anything the human should know. {WRITING_REMINDER}"])
+        return "\n".join(L) + "\n"
+
+    def planner_card(self, k: int, fresh: bool) -> str:
+        a = self.agents["planner"]
+        cp = self.st["checkpoint"]
+        L = self.header(a, f"Task card: PLANNER, checkpoint c{k:02d}", fresh)
+        nxt = f"P{k + 1:03d}"
+        cap = (f"You can run up to {self.max_teams()} workstreams in parallel." if self.max_teams() > 1 else
+               "Parallel workstreams aren't available here (they need a git repository with at least one commit on "
+               "a branch), so write exactly one workstream.")
+        teams = [tid for tid in self.active_teams()]
+        L += [f"## Checkpoint c{k:02d}: " + ("starting plan" if k == 0 else "re-plan"),
+              f"Why now: {cp['reason']}.", "", "### The teams"]
+        for tid in teams:
+            t = self.team(tid)
+            reviews = ", ".join(f"`{self.R(a, self.cp_dir(tid, k) / f'review-{r}.md')}`" for r in REVIEW_ROLES)
+            steps = ", ".join(f"`{self.R(a, self.step_dir(tid, n))}`" for n in t.get("cp_steps") or []) or "none"
+            h = t["health"]
+            mal = ", ".join(f"{r} {c}" for r, c in h["malformed_since_cp"].items() if c) or "none"
+            L.append(f"- **{tid}** ({self.directive_label(tid)}): reviewer assessments {reviews}; steps since the last "
+                     f"checkpoint: {steps}. Health: unusable outputs {mal}; steps without a commit in a row "
+                     f"{h['no_commit_streak']}; steps in a row where both reviewers asked for changes "
+                     f"{h['both_changes_streak']}.")
+        for note in cp.get("merge_notes") or []:
+            L.append(f"- Merge: {note}")
+        L += ["", "### Inputs"] + self.goal_lines(a)
+        L += [f"- `{self.R(a, self.p.notebook)}`" + (" (create it)" if not self.p.notebook.exists() else ""),
+              f"- The current plan: `{self.R(a, self.p.plan)}`" if self.p.plan.exists() else "- No plan yet.",
+              f"- `{RESULTS_FILE}`; `git log`", f"- `{self.R(a, self.p.notes)}`" if self.p.notes.exists() else ""]
+        for pm in (self.st.get("prior", []) if k == 0 else []):
+            L.append(f"- Material from earlier loop runs: `{pm}`")
+        L += ["", "### How to plan",
+              "- You own direction (see PLANNER in PROTOCOL.md). Weigh the reviewers' assessments as evidence; take "
+              "correctness and validity problems seriously, but don't adopt their caution on direction by default. "
+              "Be ambitious, and steer the teams away from minutiae.",
+              f"- {cap} The first workstream goes to team t1 (the main checkout). Keep a workstream's name to let its "
+              "team continue; drop it to end it. Parallelize only genuinely independent, substantial work.", ""]
+        L += self.orders_block()
+        L += ["## Do, in order",
+              f"1. {'Create' if not self.p.notebook.exists() else 'Update'} `{self.R(a, self.p.notebook)}` (sections: "
+              "Goals, Milestone status, Progress with evidence, Findings, Decisions, Open questions; under ~200 lines, "
+              "condensing older history).",
+              f"2. Write plan **{nxt}** to `{self.R(a, self.p.plan)}` in the format in PROTOCOL.md: one "
+              "`## Workstream: <short-name>` section per team.",
+              "3. Write your report (below).", ""]
+        L += self.write_block(a, self.p.cp(k) / "planner.md", "PLAN", [
+            f"`## For the human`: the checkpoint digest: Context, what we learned, what changed in the plan and why, "
+            f"and what each team does next. {WRITING_REMINDER}",
+            "`## For the team`: your reasoning, including where you overruled a reviewer and why"])
+        return "\n".join([x for x in L if x is not None]) + "\n"
+
+    # ── team phases (each team runs in its own thread) ──
+    def phase_coder(self, tid: str) -> None:
+        t, a = self.team(tid), self.agent_of(tid, "coder")
+        with self.lock:
+            if not t.get("step"):
+                t["step"] = self.st["next_step"]
+                self.st["next_step"] += 1
+                t["phase_head"] = git_head(self.team_dir(tid))
+                self.save()
+        n = t["step"]
+        d = self.step_dir(tid, n)
+        card, out = d / "coder.task.md", d / "coder.md"
+        v, det, _ = self.marker_turn(a, card, lambda f: self.coder_card(tid, n, f), out, "STATUS", "STEP_DONE",
+                                     f"step {n}")
+        v, det = self.resolve_human(a, card, out, "STATUS", v, det, "STEP_DONE")
+        w = None
+        if v == "WAITING":
+            for attempt in range(2):
+                w = parse_wait_for(read_text(out))
+                if w and w["kind"] == "cmd" and not ALLOW_WAIT_COMMANDS:
+                    w = None
+                if w or attempt:
+                    break
+                self.followup(a, f"You ended with STATUS: WAITING but `{self.R(a, out)}` has no valid `WAIT_FOR: file "
+                                 "<path>` line just above it. Add one: the path (relative to your working directory) of "
+                                 "a file your job creates when it finishes.")
+            if w:
+                w.update(since=time.time(), step=n)
+            else:
+                self.ev(f"{tid}: WAITING without a usable WAIT_FOR line; not waiting")
+                v = "STEP_DONE"
+        self.ev(f"{tid} step {n}: coder -> {v} {det}".rstrip())
+        self.collect_results(tid)
+        with self.lock:
+            h = t["health"]
+            if is_git(self.team_dir(tid)):
+                same = git_head(self.team_dir(tid)) == t.get("phase_head")
+                h["no_commit_streak"] = h["no_commit_streak"] + 1 if same else 0
+            self.set_team_phase(tid, "review", coder_status=v, wait=w)
+        if v == "DIRECTIVE_DONE":
+            self.fire_event("directive_done")
+
+    def phase_review(self, tid: str) -> None:
+        t = self.team(tid)
+        n = t["step"]
+        d = self.step_dir(tid, n)
+        jobs = []
+        for role in REVIEW_ROLES:
+            a = self.agent_of(tid, role)
+            jobs.append((self.marker_turn, a, d / f"review-{role}.task.md",
+                         (lambda f, role=role: self.review_card(tid, role, n, f)), d / f"review-{role}.md",
+                         "VERDICT", "OK", f"review step {n}"))
+        verdicts = {}
+        for role, (v, det, _) in zip(REVIEW_ROLES, self.parallel(jobs)):
+            a = self.agent_of(tid, role)
+            v, det = self.resolve_human(a, d / f"review-{role}.task.md", d / f"review-{role}.md", "VERDICT", v, det,
+                                        "OK")
+            verdicts[role] = v
+        self.ev(f"{tid} step {n}: " + ", ".join(f"{r} {v}" for r, v in verdicts.items()))
+        with self.lock:
+            h = t["health"]
+            h["both_changes_streak"] = h["both_changes_streak"] + 1 if all(
+                v == "CHANGES" for v in verdicts.values()) else 0
+            t["steps_since_cp"] = t.get("steps_since_cp", 0) + 1
+            t.setdefault("cp_steps", []).append(n)
+            reasons = []
+            if t.get("coder_status") == "DIRECTIVE_DONE":
+                reasons.append("the coder reports its directive is done")
+            reasons += [f"the {r} reviewer flagged OFF_TRACK" for r, v in verdicts.items() if v == "OFF_TRACK"]
+            if h["no_commit_streak"] >= TRIGGER_NO_COMMIT_STEPS:
+                reasons.append(f"no new commits for {h['no_commit_streak']} steps")
+            if h["both_changes_streak"] >= TRIGGER_BOTH_CHANGES_STEPS:
+                reasons.append(f"both reviewers asked for changes {h['both_changes_streak']} steps in a row")
+            for role, c in h["malformed_streak"].items():
+                if c >= TRIGGER_MALFORMED_STREAK:
+                    reasons.append(f"its {role} wrote unusable files {c} times in a row")
+                    self.st["agents"][f"{tid}.{role}"]["fresh"] = True
+                    h["malformed_streak"][role] = 0
+            if t["steps_since_cp"] >= self.N:
+                reasons.append(f"scheduled (every {self.N} steps)")
+            self.set_team_phase(tid, "wait" if t.get("wait") else "coder", last_step=n, step=None)
+        if reasons:
+            self.request_checkpoint(f"team {tid}: " + "; ".join(reasons))
+        self.fire_event("step_done")
+
+    def wait_met(self, w: dict, tid: str) -> bool:
+        if w["kind"] == "file":
+            return (self.team_dir(tid) / w["target"]).exists()
+        try:
+            return subprocess.run(w["target"], shell=True, cwd=self.team_dir(tid), capture_output=True,
+                                  timeout=60).returncode == 0
+        except subprocess.TimeoutExpired:
+            return False
+
+    def phase_wait(self, tid: str) -> None:
+        t, a = self.team(tid), self.agent_of(tid, "coder")
+        w = t.get("wait")
+        if not w:
+            return self.set_team_phase(tid, "coder")
+        wake = self.wakes.setdefault(tid, threading.Event())
+        a.set("waiting on its job")
+        try:
+            while True:
+                if self.wait_met(w, tid):
+                    result = "finished"
+                    break
+                if time.time() > w["since"] + WAIT_MAX_HOURS * 3600:
+                    result = "timeout"
+                    break
+                for _ in range(max(1, self.wait_poll)):
+                    if wake.is_set():
+                        break
+                    if self.hold_needed(tid):
+                        return  # park at this boundary; the wait resumes afterwards
+                    time.sleep(1)
+                if wake.is_set():
+                    wake.clear()
+                    result = "woken"
+                    break
+        finally:
+            a.set("idle")
+        self.ev(f"{tid}: background job {result}")
+        self.set_team_phase(tid, "coder", wait=None, wait_result={"result": result, **w})
+
+    def collect_results(self, tid: str) -> None:
+        """Copy new lines from a parallel team's results file into the main one (tagged with the team)."""
+        if tid == LEAD or not RESULTS_FILE.startswith(LOOP):
+            return
+        src = self.team_dir(tid) / RESULTS_FILE
+        lines = read_text(src).splitlines()
+        t = self.team(tid)
+        new = lines[t.get("results_offset", 0):]
+        if not new:
+            return
+        with self.p.results.open("a") as f:
+            for line in new:
+                try:
+                    obj = json.loads(line)
+                    obj.setdefault("team", tid)
+                except json.JSONDecodeError:
+                    obj = {"team": tid, "raw": line}
+                f.write(json.dumps(obj) + "\n")
+        with self.lock:
+            t["results_offset"] = len(lines)
+            self.save()
+
+    def parallel(self, jobs: list) -> list:
+        futs = [self.pool.submit(*job) for job in jobs]
+        while True:
+            done, pending = cf.wait(futs, timeout=1)
+            if not pending:
+                return [f.result() for f in futs]
+
+    # ── checkpoints (main thread, while every team is parked) ──
+    def request_checkpoint(self, reason: str, **extra) -> None:
+        with self.lock:
+            cp = self.st.get("checkpoint")
+            if cp:
+                if reason not in cp["reason"]:
+                    cp["reason"] += "; " + reason
+                cp.update(extra)
+            else:
+                self.st["checkpoint"] = {"id": len(self.st["checkpoints"]), "reason": reason, "stage": "merge",
+                                         "at": time.time(), **extra}
+            self.save()
+        self.ev(f"checkpoint requested: {reason}")
+
+    def run_checkpoint(self) -> None:
+        cp = self.st["checkpoint"]
+        k = cp["id"]
+        if cp.get("stage") == "merge" and not cp.get("announced"):
+            self.ev(f"checkpoint c{k:02d}: {cp['reason']}")
+            cp["announced"] = True
+        order = ["rollback", "merge", "reviews", "planner", "apply"]
+        stage = cp.get("stage", "merge")
+        for s in order[order.index(stage):]:
+            if self.stop_req.is_set():
+                raise StopLoop("stop requested")
+            if s == "rollback":
+                self.do_rollback(cp)
+            elif s == "merge" and k > 0:
+                self.merge_teams(cp)
+            elif s == "reviews":
+                self.cp_reviews(k)
+            elif s == "planner":
+                cp["plan_value"] = self.cp_planner(k)
+            elif s == "apply":
+                self.cp_apply(k)
+                return
+            with self.lock:
+                cp["stage"] = order[order.index(s) + 1]
+                cp["stage_started"] = time.time()
+                self.save()
+
+    def merge_teams(self, cp: dict) -> None:
+        notes = []
+        if not self.can_parallel():
+            cp["merge_notes"] = notes
+            return
+        for tid in sorted(self.st["teams"]):
+            if tid == LEAD or not (self.team_dir(tid) / ".git").exists():
+                continue
+            t, wd = self.team(tid), self.team_dir(tid)
+            ws = t.get("workstream") or "?"
+            try:
+                git(self.repo, "fetch", "--quiet", str(wd), f"+HEAD:refs/heads/{t['branch']}")
+                if git_ok(self.repo, "merge-base", "--is-ancestor", t["branch"], "HEAD"):
+                    n = self.sync_clone(tid)
+                    if n:
+                        notes.append(n)
+                    continue
+                if dirty(self.repo):
+                    notes.append(f"team {tid}'s work ({ws}) wasn't merged: the main checkout has uncommitted changes")
+                    continue
+                git(self.repo, "merge", "--no-ff", "--no-edit", "-m",
+                    f"loop: merge team {tid} (workstream {ws})", t["branch"])
+                notes.append(f"team {tid}'s work ({ws}) was merged into the main branch")
+                n = self.sync_clone(tid)
+                if n:
+                    notes.append(n)
+            except RuntimeError as e:
+                subprocess.run(["git", "merge", "--abort"], cwd=self.repo, capture_output=True)
+                notes.append(f"team {tid}'s work ({ws}) conflicts with the main branch; team t1 will integrate it "
+                             "in its next step")
+                with self.lock:
+                    lead = self.team(LEAD)
+                    if tid not in lead["integrate"]:
+                        lead["integrate"].append(tid)
+                self.ev(f"merge of {tid} failed: " + " ".join(str(e).split())[:200])
+        for n in notes:
+            self.ev(n)
+        cp["merge_notes"] = notes
+
+    def cp_reviews(self, k: int) -> None:
+        teams = [LEAD] if k == 0 else self.active_teams()
+        if self.p.notebook.exists():
+            self.p.cp(k).mkdir(parents=True, exist_ok=True)
+            if not (self.p.cp(k) / "notebook-before.md").exists():
+                shutil.copy2(self.p.notebook, self.p.cp(k) / "notebook-before.md")
+        jobs, meta = [], []
+        for tid in teams:
+            for role in REVIEW_ROLES:
+                a = self.agent_of(tid, role)
+                d = self.cp_dir(tid, k)
+                jobs.append((self.marker_turn, a, d / f"review-{role}.task.md",
+                             (lambda f, tid=tid, role=role: self.cp_review_card(tid, role, k, f)),
+                             d / f"review-{role}.md", "ASSESSMENT", "ON_TRACK", f"checkpoint c{k:02d} review"))
+                meta.append((tid, role, a, d))
+        for (tid, role, a, d), (v, det, _) in zip(meta, self.parallel(jobs)):
+            v, det = self.resolve_human(a, d / f"review-{role}.task.md", d / f"review-{role}.md", "ASSESSMENT", v, det,
+                                        "ON_TRACK")
+            self.ev(f"c{k:02d}: {tid} {role} -> {v} {det}".rstrip())
+
+    def cp_planner(self, k: int) -> str:
+        a = self.agents["planner"]
+        if k and PLANNER_RESET_EVERY and k % PLANNER_RESET_EVERY == 0 and not self.st["checkpoint"].get("planner_reset"):
+            with self.lock:
+                self.st["agents"]["planner"]["fresh"] = True
+                self.st["checkpoint"]["planner_reset"] = True
+        self.write_status_md()
+        started = self.st["checkpoint"].get("stage_started") or time.time()
+        card, out = self.p.cp(k) / "planner.task.md", self.p.cp(k) / "planner.md"
+        v, det, _ = self.marker_turn(a, card, lambda f: self.planner_card(k, f), out, "PLAN", "CONTINUE",
+                                     f"checkpoint c{k:02d} plan")
+        v, det = self.resolve_human(a, card, out, "PLAN", v, det, "CONTINUE")
+        if v == "COMPLETE":
+            return v
+
+        def plan_problem():
+            if mtime(self.p.plan) < started - 1:
+                return f"you didn't write plan P{k + 1:03d} to `{self.R(a, self.p.plan)}`"
+            ws = parse_plan(read_text(self.p.plan))
+            if not ws:
+                return f"`{self.R(a, self.p.plan)}` has no `## Workstream: <name>` sections"
+            if len(ws) > self.max_teams():
+                return f"the plan has {len(ws)} workstreams but at most {self.max_teams()} can run"
+            return None
+
+        asked = False
+        while True:
+            prob = plan_problem()
+            if not prob:
+                return v
+            if not asked:
+                asked = True
+                self.followup(a, f"Problem with your plan: {prob}. Fix `{self.R(a, self.p.plan)}` (format in "
+                                 "PROTOCOL.md), then stop.")
+                continue
+            if k > 0 and parse_plan(read_text(self.p.plan)):
+                self.ev(f"the planner's new plan is unusable ({prob}); keeping the current plan")
+                return v
+            reply = self.wait_for_human(a, f"the planner's plan is unusable: {prob}. Give it guidance, or fix "
+                                           f"{rel(self.p.plan, self.repo)} yourself and answer 'done'", self.p.plan, None)
+            if reply and reply.strip().lower() not in ("done", "ok", "fixed"):
+                self.followup(a, f"The human says: {reply} Now write a valid plan to `{self.R(a, self.p.plan)}`.")
+            started = 0.0  # a plan the human fixed by hand counts too
+
+    def cp_apply(self, k: int) -> None:
+        cp = self.st["checkpoint"]
+        v = cp.get("plan_value", "CONTINUE")
+        tag = None
+        if is_git(self.repo) and git_head(self.repo):
+            tag = f"hl-{self.st['run_id']}-c{k:02d}"
+            try:
+                git(self.repo, "tag", "-f", tag)
+            except RuntimeError as e:
+                self.ev(f"couldn't tag the checkpoint: {e}")
+                tag = None
+        assigned = {}
+        if v != "COMPLETE":
+            ws = parse_plan(read_text(self.p.plan))[: self.max_teams()]
+            if ws:
+                assigned[LEAD] = ws[0]
+                by_ws = {t.get("workstream"): tid for tid, t in self.st["teams"].items() if tid != LEAD}
+                rest = []
+                for w in ws[1:]:
+                    if by_ws.get(w[0]):
+                        assigned[by_ws[w[0]]] = w
+                    else:
+                        rest.append(w)
+                for w in rest:
+                    tid = next(f"t{i}" for i in range(2, MAX_TEAMS + 2) if f"t{i}" not in assigned)
+                    assigned[tid] = w
+            elif self.team(LEAD).get("workstream"):  # keep going with the current plan
+                assigned = {tid: (self.team(tid)["workstream"], self.team(tid)["title"], None)
+                            for tid in self.active_teams()}
+        label = f"D{k + 1:03d}"
+        summary = {tid: (w[0], first_line_of(w[2] or "", "Objective")) for tid, w in assigned.items()}
+        for tid, (slug, name, body) in sorted(assigned.items()):
+            if tid not in self.st["teams"] or f"{tid}.coder" not in self.st["agents"]:
+                self.add_team(tid)
+            t = self.team(tid)
+            changed = t.get("workstream") != slug
+            if tid != LEAD and not t.get("active") and (self.team_dir(tid) / ".git").exists():
+                note = self.sync_clone(tid)  # a reused, idle clone catches up with the main branch
+                if note:
+                    self.ev(note)
+            if body is not None:
+                others = [f"- `{s}` (team {o}): {obj or 'see PLAN.md'}" for o, (s, obj) in sorted(summary.items())
+                          if o != tid]
+                text = (f"# Directive {label} · workstream `{slug}` (team {tid})\n"
+                        f"_From the planner's plan P{k + 1:03d} at checkpoint c{k:02d}. The full plan is in "
+                        f"`{LOOP}/PLAN.md`._\n\n{body}\n")
+                if others:
+                    text += ("\n## Other workstreams running in parallel\nStay out of their areas unless your directive "
+                             "says otherwise.\n" + "\n".join(others) + "\n")
+                if tid != LEAD:
+                    self.ensure_clone(tid)
+                self.loop_dir(tid).mkdir(parents=True, exist_ok=True)
+                (self.loop_dir(tid) / "DIRECTIVE.md").write_text(text)
+                (self.p.directives / f"{label}-{tid}.md").write_text(text)
+            with self.lock:
+                t.update(active=True, workstream=slug, title=name, steps_since_cp=0, cp_steps=[],
+                         health=new_health(), error=None)
+                if body is not None:
+                    t.update(directive=label, new_directive=True)
+                if changed or (RESET_AT_CHECKPOINT and k > 0):
+                    for role in TEAM_ROLES:
+                        self.st["agents"][f"{tid}.{role}"]["fresh"] = True
+        with self.lock:
+            for tid, t in self.st["teams"].items():
+                if tid not in assigned and t.get("active"):
+                    t["active"] = False
+                    self.ev(f"team {tid} (workstream {t.get('workstream')}) finished")
+            self.st["checkpoints"].append({"id": k, "reason": cp["reason"], "plan": v, "tag": tag, "at": time.time(),
+                                           "teams": {tid: w[0] for tid, w in assigned.items()}})
+            self.st["plan_no"] = k + 1
+            self.st["planner_health"] = new_health()
+            self.st["checkpoint"] = None
+            if v == "COMPLETE":
+                self.st["phase"] = "done"
+            self.save()
+        for tid in self.active_teams():
+            try:
+                self.ensure_team_agents(tid)
+            except (HerdrError, RuntimeError) as e:
+                self.alert(f"couldn't start team {tid}: {e}")
+        teams_txt = ", ".join(f"{tid}: {w[0]}" for tid, w in sorted(assigned.items())) or "no teams"
+        self.ev(f"c{k:02d} done: planner -> {v}; {teams_txt}" + (f"; tagged {tag}" if tag else ""))
+        self.archive_old()
+        self.fire_event("next_checkpoint")
+        if v == "COMPLETE":
+            self.alert(f"The planner marked the goals COMPLETE at checkpoint c{k:02d}.")
+            unmerged = [self.team(t)["branch"] for t in self.team(LEAD).get("integrate") or []]
+            if unmerged:
+                self.alert("Some parallel work was never merged because of conflicts; it's on branch(es) "
+                           + ", ".join(unmerged) + " in your repo. Merge them by hand if you want them.")
+
+    def do_rollback(self, cp: dict) -> None:
+        k = cp.get("rollback_to")
+        tag = next((c.get("tag") for c in self.st["checkpoints"] if c["id"] == k), None)
+        if not tag or dirty(self.repo):
+            self.alert("rollback skipped: " + ("that checkpoint has no git tag" if not tag else
+                                               "the main checkout has uncommitted changes"))
+            return
+        stamp = f"hl-{self.st['run_id']}-abandoned-{int(time.time())}"
+        git(self.repo, "tag", "-f", stamp)
+        git(self.repo, "reset", "--hard", tag)
+        sha = git(self.repo, "rev-parse", tag)
+        for tid in sorted(self.st["teams"]):
+            wd = self.team_dir(tid)
+            if tid == LEAD or not (wd / ".git").exists():
+                continue
+            try:
+                git(self.repo, "fetch", "--quiet", str(wd), f"+HEAD:refs/tags/{stamp}-{tid}")
+                git(wd, "fetch", "--quiet", "origin")
+                git(wd, "reset", "--hard", sha)
+            except RuntimeError as e:
+                self.ev(f"couldn't roll back {tid}'s clone: {e}")
+        with self.lock:
+            for a in self.st["agents"].values():
+                a["fresh"] = True
+            for t in self.st["teams"].values():
+                t.update(wait=None, integrate=[])
+        self.alert(f"rolled back to c{k:02d}; the abandoned work is kept under tags {stamp}*. Re-planning.")
+
+    def archive_old(self) -> None:
+        def pack(items: list, dest: Path, base: Path) -> None:
+            if dest.exists():
+                dest = dest.with_name(dest.name.replace(".tar.gz", f"-{int(time.time())}.tar.gz"))
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with tarfile.open(dest, "w:gz") as tf:
+                for it in items:
+                    tf.add(it, arcname=rel(it, base))
+            with tarfile.open(dest) as tf:
+                if not tf.getmembers():
+                    return
+            for it in items:
+                shutil.rmtree(it) if it.is_dir() else it.unlink()
+            self.ev(f"archived {len(items)} item(s) into {rel(dest, self.repo)}")
+
+        keep = max(KEEP_STEPS_LIVE, 2 * self.N)
+        cutoff = time.time() - ARCHIVE_INBOX_AFTER_DAYS * 86400
+        for tid in sorted(self.st["teams"]):
+            ld = self.loop_dir(tid)
+            try:
+                steps = sorted(int(x.name) for x in (ld / "steps").iterdir() if x.is_dir() and x.name.isdigit())
+                old = steps[:-keep] if len(steps) > keep else []
+                if old:
+                    pack([ld / "steps" / f"{n:04d}" for n in old], ld / "archive" / f"steps-{old[0]:04d}-{old[-1]:04d}.tar.gz", ld)
+                cps = sorted(x for x in (ld / "checkpoints").iterdir() if x.is_dir()) if (ld / "checkpoints").exists() else []
+                if len(cps) > KEEP_CHECKPOINTS_LIVE:
+                    oldc = cps[:-KEEP_CHECKPOINTS_LIVE]
+                    pack(oldc, ld / "archive" / f"checkpoints-{oldc[0].name}-{oldc[-1].name}.tar.gz", ld)
+                inbox = ld / "inbox"
+                olda = [f for f in inbox.iterdir() if mtime(f) < cutoff] if inbox.exists() else []
+                if olda:
+                    pack(olda, ld / "archive" / f"inbox-{time.strftime('%Y%m%d')}.tar.gz", ld)
+            except OSError as e:
+                self.ev(f"archiving skipped for {tid}: {e}")
+
+    # ── threads ──
+    def hold_needed(self, tid: str) -> bool:
+        t = self.team(tid)
+        return bool(self.st.get("paused") or self.stop_req.is_set() or self.st.get("checkpoint")
+                    or t.get("error") or not t.get("active") or self.st.get("phase") == "done")
+
+    def team_loop(self, tid: str) -> None:
+        while not self.exiting.is_set():
+            t = self.team(tid)
+            if not t.get("active") or self.st.get("phase") == "done":
+                self.parked[tid] = True
+                return
+            try:
+                ph = t["phase"]
+                # boundaries: before a coder turn or while waiting on a job. A stop or an error parks the team
+                # wherever it is (its phase re-runs safely later).
+                if self.stop_req.is_set() or t.get("error") or (ph in ("coder", "wait") and self.hold_needed(tid)):
+                    self.parked[tid] = True
+                    while self.hold_needed(tid) and t.get("active") and not self.exiting.is_set():
+                        time.sleep(0.5)
+                    self.parked[tid] = False
+                    continue
+                if ph == "coder":
+                    self.phase_coder(tid)
+                elif ph == "review":
+                    self.phase_review(tid)
+                elif ph == "wait":
+                    self.phase_wait(tid)
+            except StopLoop:
+                continue  # parks at the top (the stop flag is set)
+            except AgentGone as e:
+                self.alert(f"team {tid} lost contact with an agent: {e}. Check its terminal, then resume.")
+                with self.lock:
+                    t["error"] = str(e)
+                    self.save()
+            except Exception as e:  # keep the other teams going
+                log.error("team %s crashed:\n%s", tid, traceback.format_exc())
+                self.alert(f"team {tid} hit an error ({e}); it's paused. Check the log, then /resume.")
+                with self.lock:
+                    t["error"] = str(e)
+                    self.save()
+
+    def sync_threads(self) -> None:
+        if self.stop_req.is_set():
+            return
+        for tid in self.active_teams():
+            th = self.threads.get(tid)
+            if not th or not th.is_alive():
+                self.parked[tid] = False
+                th = threading.Thread(target=self.team_loop, args=(tid,), daemon=True, name=f"team-{tid}")
+                self.threads[tid] = th
+                th.start()
+
+    def all_parked(self) -> bool:
+        for tid in self.active_teams():
+            th = self.threads.get(tid)
+            if th and th.is_alive() and not self.parked.get(tid):
+                return False
+        return True
+
+    def main_loop(self) -> None:
+        self.sync_threads()
+        while True:
+            if self.recheck.is_set():
+                self.recheck.clear()
+                try:
+                    self.ensure_all_agents()
+                except (HerdrError, RuntimeError) as e:
+                    self.alert(f"couldn't restart agents: {e}")
+            if self.st.get("phase") == "done":
+                self.ev("run complete (use `run --fresh` to start a new one)")
+                return
+            if self.stop_req.is_set() and self.all_parked() and not self.st["pending"]:
+                raise StopLoop("stop requested")
+            if self.st.get("checkpoint") and not self.st.get("paused") and self.all_parked():
+                try:
+                    self.run_checkpoint()
+                except AgentGone as e:
+                    self.alert(f"checkpoint stalled: {e}. Check the planner's and reviewers' terminals, then resume.")
+                    with self.lock:
+                        self.st["paused"] = True
+                        self.save()
+                self.sync_threads()
+                continue
+            self.sync_threads()
+            time.sleep(0.5)
+
+    def hard_exit(self, code: int = 130) -> None:
+        """Stop immediately (turns in progress are abandoned; each phase re-runs safely on resume)."""
+        try:
+            self.ev("stopped now. The agents keep running; resume any time.")
+            self.exiting.set()
+            self.save()
+            self.stop_server()
+            logging.shutdown()
+        finally:
+            os._exit(code)
+
+    def run(self) -> int:
+        signal.signal(signal.SIGINT, signal.default_int_handler)  # Ctrl-C works even if started in the background
+        signal.signal(signal.SIGTERM, lambda *_: self.hard_exit(143))
+        self.prepare_files()
+        self.start_gui()
+        self.start_server()  # before the agents, so the app can show "starting"
+        hard, code = False, 0
+        try:
+            self.starting = True
+            self.ev("starting the agents in herdr")
+            try:
+                self.ensure_all_agents()
+            except (HerdrError, RuntimeError, OSError) as e:
+                self.ev(f">>> couldn't start the agents: {e}")
+                code = 1
+                return code
+            finally:
+                self.starting = False
+            threading.Thread(target=self.console, daemon=True).start()
+            print(f"\nDashboard: {self.gui_url}\n(or run `{Path(sys.argv[0]).name} app`). You can also type plain "
+                  "language here, or /help.\n", flush=True)
+            self.main_loop()
+        except StopLoop as e:
+            self.ev(f"stopped ({e}). The agents keep running; resume any time.")
+        except KeyboardInterrupt:
+            hard, code = True, 130
+            self.ev("stopped now. The agents keep running; resume any time.")
+        finally:
+            self.exiting.set()
+            for a in self.agents.values():
+                a.set("idle")
+            self.save()
+            self.stop_server()
+            logging.shutdown()
+            if hard:
+                os._exit(code)
+        self.pool.shutdown(wait=False, cancel_futures=True)
+        return code
+
+    # ── conversations: the planner and single agents ──
+    def write_status_md(self) -> None:
+        self.p.status_md.write_text(f"# Loop status, {time.strftime('%Y-%m-%d %H:%M')}\n\n"
+                                    + format_status(self.status(), plain=True) + "\n")
+
+    ACTIONS_HELP = [
+        '{"do": "pause"} · {"do": "resume"} · {"do": "stop"}: pause/resume/stop the whole loop (after the current turns)',
+        '{"do": "checkpoint", "reason": "..."}: re-plan after the teams\' current steps (use this for anything that '
+        'needs a new plan, e.g. starting a parallel workstream; put the human\'s intent in the reason)',
+        '{"do": "tell", "to": "<agent or group>", "text": "..."}: one-off guidance delivered with their next task',
+        '{"do": "note", "text": "..."}: a standing instruction for everyone (appended to NOTES.md)',
+        '{"do": "order", "when": "<condition in plain words>", "then": "stop|pause|notify|checkpoint"}: the agents '
+        'check the condition at every step and report when it is met',
+        '{"do": "order", "event": "next_checkpoint|directive_done|step_done", "then": "stop|pause|notify"}',
+        '{"do": "cancel_order", "id": "O2"} · {"do": "set", "checkpoint_every": 8} · {"do": "restart", "agent": "..."}',
+    ]
+
+    def message_card(self, a: Agent, mid: str, text: str, reply: Path, actions, fresh: bool) -> str:
+        L = self.header(a, "Message from the human", fresh)
+        L += ["The human wrote:", "", "> " + text.replace("\n", "\n> "), ""]
+        if a.role == "planner":
+            groups = ", ".join(x.label for x in self.agents.values() if x.team and self.team(x.team).get("active"))
+            orders = [f"{o['id']} ({self.order_text(o)})" for o in self.st["orders"] if o["active"]]
+            L += ["You're the human's point of contact for the whole loop. The current state of the loop is in "
+                  f"`{self.R(a, self.p.status_md)}`; the notebook, plan and reports are where they always are.", "",
+                  "Do this:",
+                  f"1. Reply in `{self.R(a, reply)}`. {WRITING_REMINDER} Lead with the direct answer or with what "
+                  "you'll do.",
+                  f"2. If they asked for something to change, write the actions to `{self.R(a, actions)}` as "
+                  '`{"actions": [...]}`, using only these:'] + [f"   - {h}" for h in self.ACTIONS_HELP]
+            L += [f"   Agents: planner, {groups}. Groups: all, coders, reviewers, bugs, science, or a team id like t2.",
+                  "   If nothing should change, write `{\"actions\": []}`.",
+                  "   Current standing orders: " + (", ".join(orders) or "none") + ".",
+                  "3. Then stop. Don't change the plan or the code for this; if it needs a new plan, use the "
+                  "checkpoint action and handle it at the checkpoint."]
+        else:
+            L += ["This is a side conversation, not a loop task: don't commit, and don't touch your task cards or "
+                  "reports. If it's a question, answer it. If it's an instruction, follow it from your next task on.",
+                  "", f"Write your reply to `{self.R(a, reply)}`. {WRITING_REMINDER} Lead with the direct answer. "
+                  "Then stop."]
+        return "\n".join(L) + "\n"
+
+    def converse(self, a: Agent, text: str):
+        """Send a message to one agent and wait for its reply (generator of responses)."""
+        with self.lock:
+            self.st["msg_seq"] += 1
+            mid = f"m{self.st['msg_seq']:04d}"
+            self.save()
+        inbox = self.loop_dir(a.team) / "inbox"
+        card, reply, actions = inbox / f"{mid}.task.md", inbox / f"{mid}.reply.md", inbox / f"{mid}.actions.json"
+        self.say_convo("you", (f"@{a.label} " if a.role != "planner" else "") + text)
+        if a.lock.locked():
+            yield {"msg": f"{a.label} is busy ({a.activity}); your message goes in when it finishes..."}
+        else:
+            yield {"msg": f"{a.label} is thinking..."}
+        if a.role == "planner":
+            self.write_status_md()
+        res, bad = self.turn(a, card, lambda f: self.message_card(a, mid, text, reply, actions, f),
+                             lambda: True if reply.exists() else None,
+                             f"Please write your reply to `{self.R(a, reply)}` now.", "message from the human")
+        answer = read_text(reply).strip() or "(no reply)"
+        done = []
+        if a.role == "planner" and actions.exists():
+            acts = None
+            for attempt in range(2):
+                try:
+                    data = json.loads(read_text(actions))
+                    acts = data.get("actions", []) if isinstance(data, dict) else data
+                    break
+                except json.JSONDecodeError as e:
+                    if attempt:
+                        break
+                    self.followup(a, f"`{self.R(a, actions)}` isn't valid JSON ({e}). Rewrite it as "
+                                     '{"actions": [...]} and stop.')
+            done = self.apply_actions(acts or [])
+        self.say_convo(a.label, answer + (("\n\nDone: " + "; ".join(done)) if done else ""))
+        yield {"ok": True, "msg": f"{a.label}: {answer}" + (("\n\nDone: " + "; ".join(done)) if done else "")}
+
+    def apply_actions(self, acts: list) -> list:
+        done = []
+        for act in acts:
+            if not isinstance(act, dict):
+                continue
+            do = str(act.get("do", "")).lower()
+            try:
+                if do in ("pause", "resume"):
+                    with self.lock:
+                        self.st["paused"] = do == "pause"
+                        if do == "resume":
+                            for t in self.st["teams"].values():
+                                t["error"] = None
+                        self.save()
+                    done.append("paused the loop" if do == "pause" else "resumed the loop")
+                elif do == "stop":
+                    self.stop_req.set()
+                    done.append("stopping after the current turns")
+                elif do == "checkpoint":
+                    self.request_checkpoint(act.get("reason") or "the human asked for a re-plan")
+                    done.append("a checkpoint will run after the teams' current steps")
+                elif do == "tell":
+                    targets = self.find_agents(act.get("to", "all"))
+                    with self.lock:
+                        for x in targets:
+                            self.st["tells"].setdefault(x.id, []).append(str(act.get("text", "")))
+                        self.save()
+                    done.append("queued a message for " + ", ".join(x.label for x in targets))
+                elif do == "note":
+                    self.add_note(str(act.get("text", "")))
+                    done.append("added a standing note")
+                elif do == "order":
+                    oid = self.add_order(act.get("when"), act.get("event"), str(act.get("then", "notify")).lower())
+                    o = next(x for x in self.st["orders"] if x["id"] == oid)
+                    done.append(f"added standing order {oid} ({self.order_text(o).replace(' → ', ', then ')})")
+                elif do == "cancel_order":
+                    done.append(self.cancel_order(str(act.get("id", ""))))
+                elif do == "set" and "checkpoint_every" in act:
+                    with self.lock:
+                        self.st["checkpoint_every"] = max(1, int(act["checkpoint_every"]))
+                        self.save()
+                    done.append(f"checkpoints every {self.N} steps")
+                elif do == "restart":
+                    a = self.find_agent(act.get("agent", ""))
+                    with self.lock:
+                        self.st["agents"][a.id]["fresh"] = True
+                        self.save()
+                    done.append(f"{a.label}'s context resets before its next task")
+                elif do:
+                    done.append(f"skipped unknown action '{do}'")
+            except (ValueError, TypeError) as e:
+                done.append(f"couldn't {do}: {e}")
+        for d in done:
+            self.ev("action: " + d)
+        return done
+
+    def add_note(self, text: str) -> None:
+        if not text.strip():
+            raise ValueError("empty note")
+        with self.lock:
+            new = not self.p.notes.exists()
+            with self.p.notes.open("a") as f:
+                if new:
+                    f.write("# Standing instructions from the human\n\n")
+                f.write(f"- ({time.strftime('%Y-%m-%d')}) {text.strip()}\n")
+        for tid in self.active_teams():
+            self.mirror_shared(tid)
+
+    def cancel_order(self, oid: str) -> str:
+        with self.lock:
+            o = next((x for x in self.st["orders"] if x["id"].lower() == oid.lower() and x["active"]), None)
+            if not o:
+                raise ValueError(f"no active order {oid}")
+            o["active"] = False
+            self.save()
+        return f"cancelled {o['id']}"
+
+    # ── status ──
+    def status(self) -> dict:
+        with self.lock:
+            st = self.st
+            last = st["checkpoints"][-1] if st["checkpoints"] else None
+            cp = st.get("checkpoint")
+            teams = []
+            for tid in sorted(st["teams"]):
+                t = st["teams"][tid]
+                if not t.get("active"):
+                    continue
+                teams.append({"id": tid, "workstream": t.get("workstream"), "directive": t.get("directive"),
+                              "phase": t["phase"], "step": t.get("step") or t.get("last_step"),
+                              "steps_since_cp": t.get("steps_since_cp", 0), "wait": t.get("wait"),
+                              "error": t.get("error"), "parked": bool(self.parked.get(tid)),
+                              "agents": {r: (self.agents[f"{tid}.{r}"].activity,
+                                             int((time.time() - self.agents[f"{tid}.{r}"].since) / 60))
+                                         for r in TEAM_ROLES}})
+            pl = self.agents["planner"]
+            return {
+                "repo": str(self.repo), "run": st["run_id"], "phase": st.get("phase"),
+                "paused": bool(st.get("paused")), "stopping": self.stop_req.is_set(), "starting": self.starting,
+                "plan": f"P{st.get('plan_no', 0):03d}",
+                "last_checkpoint": f"c{last['id']:02d}" if last else None,
+                "checkpoint": {"id": cp["id"], "reason": cp["reason"], "stage": cp.get("stage")} if cp else None,
+                "every": self.N, "planner": (pl.activity, int((time.time() - pl.since) / 60)), "teams": teams,
+                "pending": [{k: q[k] for k in ("id", "agent", "reason", "question")} for q in st["pending"]],
+                "orders": [{"id": o["id"], "text": self.order_text(o)} for o in st["orders"] if o["active"]],
+                "convo": [{"t": time.strftime("%H:%M", time.localtime(c["t"])), "who": c["who"], "text": c["text"]}
+                          for c in st["convo"][-6:]],
+                "events": [f"{time.strftime('%H:%M', time.localtime(t))} {m}" for t, m in list(self.events)[-8:]],
+            }
+
+    def summaries(self) -> list:
+        """The latest 'For the human' sections: the planner's checkpoint digest and each team's last step."""
+        clean = strip_markers
+        out = []
+        last = self.st["checkpoints"][-1] if self.st["checkpoints"] else None
+        if last:
+            digest = clean(section(read_text(self.p.cp(last["id"]) / "planner.md"), "For the human"))
+            if digest:
+                out.append({"title": f"Planner, at checkpoint c{last['id']:02d}", "text": digest})
+        for tid in self.active_teams():
+            t = self.team(tid)
+            n = t.get("last_step")
+            if n:
+                s = clean(section(read_text(self.step_dir(tid, n) / "coder.md"), "For the human"))
+                if s:
+                    out.append({"title": f"Team {tid} ({t.get('workstream')}), step {n}", "text": s})
+        return out
+
+    def brief(self) -> str:
+        return "\n\n".join(f"■ {s['title']}\n{s['text']}" for s in self.summaries()) or "No summaries yet."
+
+    def gui_state(self) -> dict:
+        s = self.status()
+        with self.lock:
+            s["convo"] = [{"t": time.strftime("%H:%M", time.localtime(c["t"])), "who": c["who"], "text": c["text"]}
+                          for c in self.st["convo"][-40:]]
+            s["events"] = [{"t": time.strftime("%H:%M:%S", time.localtime(t)), "text": m}
+                           for t, m in list(self.events)[-60:]]
+            live = [a for a in self.agents.values() if a.team is None or self.team(a.team).get("active")]
+            s["agents_list"] = [a.label for a in live]
+            s["agents_info"] = [{"label": a.label, "name": a.name, "role": a.role, "team": a.team, "kind": a.kind,
+                                 "activity": a.activity, "min": int((time.time() - a.since) / 60),
+                                 "held": self.hold_left(a)} for a in live]
+            s["pid"] = os.getpid()
+            s["checkpoint_list"] = [{"id": c["id"], "tag": c.get("tag"), "reason": c.get("reason", ""),
+                                     "plan": c.get("plan")} for c in self.st["checkpoints"][-12:]]
+        s["summaries"] = self.summaries()
+        return s
+
+    # ── the dashboard (a local web page) ──
+    def start_gui(self) -> None:
+        loop, token = self, secrets.token_urlsafe(18)
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _send(self, code: int, body: bytes, ctype: str) -> None:
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _json(self, code: int, obj) -> None:
+                self._send(code, json.dumps(obj).encode(), "application/json")
+
+            def _local(self) -> bool:  # blocks DNS-rebinding tricks
+                return self.headers.get("Host", "").rsplit(":", 1)[0] in ("127.0.0.1", "localhost")
+
+            def do_GET(self):
+                u = urlsplit(self.path)
+                ok = self._local() and parse_qs(u.query).get("t", [""])[0] == token
+                if u.path == "/" and ok:
+                    self._send(200, GUI_HTML.replace("__TOKEN__", token).encode(), "text/html; charset=utf-8")
+                elif u.path == "/api/state" and ok:
+                    self._json(200, loop.gui_state())
+                else:
+                    self._send(403, b"Open the dashboard with: herdr_loop.py gui", "text/plain")
+
+            def do_POST(self):
+                if not self._local() or self.headers.get("X-Token") != token or urlsplit(self.path).path != "/api/cmd":
+                    return self._send(403, b"forbidden", "text/plain")
+                try:
+                    req = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+                    out = list(loop.handle(str(req.get("cmd", "")), [str(a) for a in req.get("args", [])]))
+                    self._json(200, {"ok": bool(out and out[-1].get("ok")), "responses": out})
+                except (json.JSONDecodeError, ValueError) as e:
+                    self._json(400, {"ok": False, "responses": [{"ok": False, "msg": str(e)}]})
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+        port = GUI_PORT or 8700 + int(loop_key(self.repo), 16) % 200
+        try:
+            self.gui = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        except OSError:
+            self.gui = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.gui.daemon_threads = True
+        self.gui_url = f"http://127.0.0.1:{self.gui.server_address[1]}/?t={token}"
+        threading.Thread(target=self.gui.serve_forever, daemon=True).start()
+
+    # ── commands (from the panel, the run pane and the CLI) ──
+    def handle(self, cmd: str, args: list):
+        """Generator of response dicts; the last one has 'ok'."""
+        def ok(msg, **kw):
+            return {"ok": True, "msg": msg, **kw}
+        cmd = {"reply": "say", "ask": "msg", "toggle-pause": "toggle"}.get(cmd, cmd)
+        try:
+            if cmd == "status":
+                yield ok("", status=self.status())
+            elif cmd == "state":
+                yield ok("", state=self.gui_state())
+            elif cmd == "hold":  # the human is typing to this agent: don't send it loop tasks for a while
+                a = self.find_agent(args[0])
+                secs = float(args[1]) if len(args) > 1 else 60.0
+                with self.lock:
+                    self.holds[a.id] = time.time() + secs if secs > 0 else 0
+                yield ok(f"{a.label} gets no loop tasks " + (f"for {int(secs)} s." if secs > 0 else "until you release it."))
+            elif cmd == "release":
+                a = self.find_agent(args[0])
+                with self.lock:
+                    self.holds.pop(a.id, None)
+                yield ok(f"{a.label} is back with the loop.")
+            elif cmd == "brief":
+                yield ok(self.brief())
+            elif cmd in ("pause", "resume", "toggle"):
+                new = {"pause": True, "resume": False}.get(cmd, not self.st.get("paused"))
+                with self.lock:
+                    self.st["paused"] = new
+                    if not new:
+                        for t in self.st["teams"].values():
+                            t["error"] = None
+                    self.save()
+                if not new:
+                    self.recheck.set()
+                self.ev("pause requested: holding after the current turns" if new else "resumed")
+                yield ok("Pausing after the current turns. You can still talk to everyone." if new else "Resumed.")
+            elif cmd == "stop":
+                self.stop_req.set()
+                if args and args[0].lstrip("-") == "now":
+                    self.ev("stop now requested")
+                    threading.Timer(0.5, self.hard_exit).start()  # let this reply go out first
+                    yield ok("Stopping now. The agents keep running; resume any time.")
+                else:
+                    self.ev("stop requested: stopping after the current turns")
+                    yield ok("Stopping after the current turns. The agents keep running; resume any time.")
+            elif cmd == "checkpoint":
+                self.request_checkpoint(" ".join(args).strip() or "the human asked for one")
+                yield ok("A checkpoint will run after the teams' current steps.")
+            elif cmd == "say":
+                text = " ".join(args).strip()
+                if not text:
+                    raise ValueError("say what?")
+                m = re.match(r"^#?(q\d+)[:\s]+(.*)$", text, re.S | re.I)
+                if m:
+                    yield ok(self.answer(m.group(1).lower(), m.group(2).strip()))
+                elif self.st["pending"]:
+                    yield ok(self.answer(None, text))
+                else:
+                    yield from self.converse(self.agents["planner"], text)
+            elif cmd == "msg":
+                if len(args) < 2:
+                    raise ValueError("usage: @<agent> <message>")
+                yield from self.converse(self.find_agent(args[0]), " ".join(args[1:]))
+            elif cmd == "tell":
+                targets = self.find_agents(args[0])
+                with self.lock:
+                    for x in targets:
+                        self.st["tells"].setdefault(x.id, []).append(" ".join(args[1:]))
+                    self.save()
+                yield ok("Queued for " + ", ".join(x.label for x in targets) + " (with their next task).")
+            elif cmd == "note":
+                self.add_note(" ".join(args))
+                yield ok("Added to NOTES.md; every agent re-reads it with its next task.")
+            elif cmd == "orders":
+                os_ = [f"{o['id']}: {self.order_text(o)}" for o in self.st["orders"] if o["active"]]
+                yield ok("\n".join(os_) or "No standing orders.")
+            elif cmd == "cancel":
+                yield ok(self.cancel_order(args[0]))
+            elif cmd == "restart":
+                a = self.find_agent(args[0])
+                with self.lock:
+                    self.st["agents"][a.id]["fresh"] = True
+                    self.save()
+                yield ok(f"{a.label}'s context resets before its next task.")
+            elif cmd == "wake":
+                tid = args[0] if args else next((t for t in self.active_teams() if self.team(t).get("wait")), None)
+                if not tid or not self.team(tid).get("wait"):
+                    raise ValueError("no team is waiting on a job")
+                self.wakes.setdefault(tid, threading.Event()).set()
+                yield ok(f"Ending {tid}'s wait; its coder gets its next task.")
+            elif cmd == "rollback":
+                k = int(args[0].lower().lstrip("c"))
+                if not any(c["id"] == k and c.get("tag") for c in self.st["checkpoints"]):
+                    raise ValueError(f"no tagged checkpoint c{k:02d}")
+                cp = self.st.get("checkpoint")
+                if cp and cp.get("stage") not in ("merge", "rollback"):
+                    raise ValueError("a checkpoint is in progress; try again when it's done")
+                self.request_checkpoint(f"the human rolled back to checkpoint c{k:02d}", stage="rollback",
+                                        rollback_to=k)
+                yield ok(f"Rolling back to c{k:02d} once the teams finish their current steps, then re-planning.")
+            elif cmd == "log":
+                n = int(args[0]) if args else 40
+                with self.lock:
+                    lines = [f"{time.strftime('%H:%M:%S', time.localtime(t))} {m}" for t, m in list(self.events)[-n:]]
+                yield ok("\n".join(lines))
+            else:
+                raise ValueError(f"unknown command '/{cmd}' (try /help)")
+        except (ValueError, IndexError) as e:
+            yield {"ok": False, "msg": str(e) or "bad arguments"}
+        except Exception as e:  # never let a command kill the loop
+            log.error("command %s failed:\n%s", cmd, traceback.format_exc())
+            yield {"ok": False, "msg": f"error: {e}"}
+
+    def console(self) -> None:
+        while True:
+            line = sys.stdin.readline()
+            if not line:
+                return
+            line = line.strip()
+            if not line:
+                continue
+            cmd, args = parse_input(line)
+            if cmd == "help":
+                print(HELP_TEXT, flush=True)
+                continue
+            if cmd == "rollback" and "--yes" not in args:
+                print("rollback resets the branch: repeat it with --yes to confirm", flush=True)
+                continue
+            args = [x for x in args if x != "--yes"]
+
+            def run(cmd=cmd, args=args):
+                for r in self.handle(cmd, args):
+                    print(format_response(r), flush=True)
+            if cmd in ("say", "msg"):
+                threading.Thread(target=run, daemon=True).start()
+            else:
+                run()
+
+    def start_server(self) -> None:
+        sp = sock_path(self.repo)
+        if sp.exists():
+            sp.unlink()
+        loop = self
+
+        class Handler(socketserver.StreamRequestHandler):
+            def handle(self):
+                try:
+                    req = json.loads(self.rfile.readline() or b"{}")
+                    for r in loop.handle(req.get("cmd", ""), list(req.get("args", []))):
+                        self.wfile.write((json.dumps(r) + "\n").encode())
+                        self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, json.JSONDecodeError):
+                    pass
+
+        class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+            daemon_threads = True
+
+        self.server = Server(str(sp), Handler)
+        os.chmod(sp, 0o600)
+        self.sock_ino = sp.stat().st_ino
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        info = state_dir() / f"{loop_key(self.repo)}.json"
+        save_json(info, {"repo": str(self.repo), "pid": os.getpid(), "sock": str(sp), "started": time.time(),
+                         "gui": self.gui_url})
+        os.chmod(info, 0o600)  # holds the dashboard's access token
+
+    def stop_server(self) -> None:
+        # Remove only our own socket and registry entry: a new loop may already be starting in this repo.
+        sp, info = sock_path(self.repo), state_dir() / f"{loop_key(self.repo)}.json"
+        try:
+            if self.sock_ino and sp.stat().st_ino == self.sock_ino:
+                sp.unlink()
+        except OSError:
+            pass
+        try:
+            if json.loads(info.read_text()).get("pid") == os.getpid():
+                info.unlink()
+        except (OSError, ValueError):
+            pass
+        for srv in (self.server, self.gui):
+            try:
+                if srv:
+                    srv.shutdown()
+                    srv.server_close()
+            except OSError:
+                pass
+
+
+HELP_TEXT = """Plain text: answers the waiting question if there is one, otherwise goes to the planner
+            (e.g. "stop once the new model beats the baseline", "what is team 2 doing?")
+#q3 <text>  answer a specific question        @<agent> <text>  talk to one agent (e.g. @t2-science ...)
+/status /brief /pause /resume /stop [now] /checkpoint [reason] /orders /cancel O2
+/tell <agent|group> <msg> /note <text> /restart <agent> /wake [team] /rollback cNN --yes /log [n]"""
+
+
+GUI_HTML = r"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Research loop</title>
+<link rel="icon" href="data:,">
+<style>
+:root{--paper:#F3F6FA;--sheet:#FFFFFF;--ink:#1B2A48;--soft:#5A6780;--rule:#D2DBE7;--grid:rgba(47,99,214,.07);
+ --work:#2F63D6;--idle:#8E98A9;--wait:#A86200;--bad:#BA3627;--good:#2A8653;--hl:#FFE14D;--hlink:#3A2E00;
+ --ui:"Avenir Next","Avenir","Segoe UI",system-ui,sans-serif;--prose:"Iowan Old Style","Charter","Georgia",serif}
+@media (prefers-color-scheme:dark){:root{--paper:#111A2C;--sheet:#172238;--ink:#E3E9F2;--soft:#9AA7BC;--rule:#2B3A58;
+ --grid:rgba(140,170,230,.05);--work:#86A9FF;--idle:#7C8699;--wait:#E3A345;--bad:#FF7B68;--good:#5FCB90}}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--paper);background-image:linear-gradient(var(--grid) 1px,transparent 1px),
+ linear-gradient(90deg,var(--grid) 1px,transparent 1px);background-size:22px 22px;color:var(--ink);font:15px/1.45 var(--ui)}
+button,select,textarea{font:inherit;color:inherit}
+button{background:var(--sheet);border:1px solid var(--rule);border-radius:6px;padding:6px 12px;cursor:pointer}
+button:hover{border-color:var(--soft)}
+button.primary{background:var(--ink);color:var(--sheet);border-color:var(--ink)}
+button.quiet{border:none;background:none;padding:2px 6px;color:var(--soft);font-size:13px}
+button.quiet:hover{color:var(--ink);text-decoration:underline}
+button.danger{color:var(--bad)}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:2px solid var(--work);outline-offset:2px}
+header{position:sticky;top:0;z-index:5;display:flex;align-items:center;justify-content:space-between;gap:16px;
+ padding:16px 28px;background:var(--sheet);border-bottom:1px solid var(--rule)}
+.title{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;min-width:0}
+h1{margin:0;font-size:22px;font-weight:600;letter-spacing:-.01em}
+.state{font-weight:600}
+.state.running{color:var(--good)}.state.paused,.state.checkpoint{color:var(--wait)}.state.you{color:var(--ink);
+ background:var(--hl);color:var(--hlink);padding:0 6px;border-radius:3px}.state.stopping,.state.offline{color:var(--bad)}
+.sub{color:var(--soft);font-size:13px}
+.controls{display:flex;gap:8px;align-items:center}
+.menu{position:relative}
+.menu summary{list-style:none;border:1px solid var(--rule);border-radius:6px;padding:6px 12px;cursor:pointer;background:var(--sheet)}
+.menu summary::-webkit-details-marker{display:none}
+.menu[open] div{position:absolute;right:0;top:calc(100% + 6px);display:flex;flex-direction:column;gap:6px;
+ background:var(--sheet);border:1px solid var(--rule);border-radius:8px;padding:8px;min-width:230px;z-index:9}
+#offline{margin:16px 28px 0;padding:10px 14px;border:1px solid var(--bad);border-radius:6px;background:var(--sheet);color:var(--bad)}
+main{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:24px;padding:24px 28px;max-width:1440px;margin:0 auto}
+section{background:var(--sheet);border:1px solid var(--rule);border-radius:8px;padding:16px 18px;margin-bottom:20px}
+h2{margin:0 0 12px;font-size:16px;font-weight:600}
+.prose{font-family:var(--prose);font-size:16px;line-height:1.55;max-width:72ch}
+.prose h4{font-family:var(--ui);font-size:14px;margin:12px 0 4px;color:var(--soft);font-weight:600}
+.prose p{margin:4px 0}.prose ul{margin:4px 0;padding-left:20px}.prose li{margin:2px 0}
+.prose code,code{font-size:.88em;background:var(--paper);padding:1px 4px;border-radius:3px}
+/* needs you: the one loud element */
+.q{padding:14px 0;border-top:1px solid var(--rule)}.q:first-child{border-top:none;padding-top:0}
+.q mark{background:linear-gradient(100deg,transparent 0 1%,var(--hl) 2% 97%,transparent 99%);color:var(--hlink);
+ padding:2px 8px;font-weight:600;font-size:15px}
+.q .qid{color:var(--soft);font-size:13px;margin-left:6px}
+.q .prose{margin:10px 0}
+.q.new mark{animation:swipe .7s ease-out}
+@keyframes swipe{from{background-size:0 100%}to{background-size:100% 100%}}
+.q mark{background-repeat:no-repeat;background-size:100% 100%}
+@media (prefers-reduced-motion:reduce){.q.new mark{animation:none}}
+textarea{width:100%;border:1px solid var(--rule);border-radius:6px;padding:8px 10px;background:var(--sheet);resize:vertical}
+.row{display:flex;gap:10px;align-items:center;margin-top:8px}.row.end{justify-content:space-between}
+.hint,.busy{color:var(--soft);font-size:13px}
+.busy.err{color:var(--bad)}
+.convo{max-height:52vh;overflow-y:auto;padding-right:6px}
+.m{margin:0 0 14px}.m .who{font-size:13px;color:var(--soft);margin-bottom:2px}.m .who strong{color:var(--ink)}
+.m.me .prose{color:var(--soft)}
+.m .empty{color:var(--soft)}
+#composer{border-top:1px solid var(--rule);margin-top:8px;padding-top:12px}
+#composer label{font-size:13px;color:var(--soft)}
+select{border:1px solid var(--rule);border-radius:6px;padding:4px 8px;background:var(--sheet)}
+.planner{display:flex;align-items:center;gap:8px;margin-bottom:12px}
+.team{padding:12px 0;border-top:1px solid var(--rule)}
+.thead{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.thead .ws{font-weight:600}.thead .tstep{color:var(--soft);font-size:13px}
+.agents{list-style:none;margin:8px 0 0;padding:0}
+.agents li{display:grid;grid-template-columns:14px 128px 1fr auto;align-items:center;gap:8px;padding:3px 0}
+.agents .acts,.planner .quiet{opacity:0;transition:opacity .12s}
+.agents li:hover .acts,.agents li:focus-within .acts,.planner:hover .quiet,.planner:focus-within .quiet{opacity:1}
+@media (hover:none){.agents .acts,.planner .quiet{opacity:1}}
+.role{font-size:14px}.act{color:var(--soft);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--idle)}
+.dot.working{background:var(--work)}.dot.waiting{background:var(--wait)}.dot.bad{background:var(--bad)}
+.note{margin-top:8px;font-size:13px;color:var(--wait)}.note.bad{color:var(--bad)}
+ul.plain{list-style:none;margin:0;padding:0}ul.plain li{padding:6px 0;border-top:1px solid var(--rule);display:flex;gap:10px;align-items:baseline}
+ul.plain li:first-child{border-top:none}ul.plain li .grow{flex:1}
+.sum{margin-bottom:16px}.sum h3{font-size:14px;margin:0 0 4px;font-weight:600}
+.events{font-size:13px;color:var(--soft);max-height:40vh;overflow:auto}.events div{padding:2px 0}
+details > summary{cursor:pointer}
+@media (max-width:900px){main{grid-template-columns:1fr;padding:16px}header{flex-wrap:wrap;padding:12px 16px}
+ .agents li{grid-template-columns:14px 128px 1fr}.agents li .acts{grid-column:2 / -1}}
+</style></head><body>
+<header>
+ <div class="title"><h1 id="repo">Research loop</h1><span id="state" class="state">Connecting</span><span id="sub" class="sub"></span></div>
+ <div class="controls">
+  <button id="pause">Pause</button>
+  <button id="replan" title="Run a checkpoint after the teams' current steps">Re-plan now</button>
+  <details class="menu"><summary>Stop</summary><div>
+   <button id="stop">Stop after the current turns</button>
+   <button id="stopnow" class="danger">Stop now</button></div></details>
+ </div>
+</header>
+<div id="offline" hidden>Can't reach the loop. It may have stopped: start it again with <code>herdr_loop.py run</code>. Retrying.</div>
+<main>
+ <div>
+  <section id="needs" hidden><h2>Needs you</h2><div id="qs"></div></section>
+  <section><h2>Conversation</h2>
+   <div id="convo" class="convo"></div>
+   <form id="composer">
+    <div class="row"><label for="to">To</label><select id="to"></select></div>
+    <textarea id="msg" rows="3" placeholder="Ask or instruct in plain words, e.g. “stop once the new model beats the baseline”"></textarea>
+    <div class="row end"><span id="busy" class="busy">The planner can act on requests; other agents just reply.</span>
+     <button type="submit" class="primary" id="send">Send</button></div>
+   </form>
+  </section>
+ </div>
+ <div>
+  <section><h2>Teams</h2><div id="planner" class="planner"></div><div id="teams"></div></section>
+  <section><h2>Standing orders</h2><div id="orders"></div></section>
+  <section><h2>Latest summaries</h2><div id="sums"></div></section>
+  <section><h2>Checkpoints</h2><div id="cps"></div></section>
+  <section><details><summary><strong>Activity log</strong></summary><div id="events" class="events"></div></details></section>
+ </div>
+</main>
+<script>
+const TOKEN = "__TOKEN__";
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const inline = (s) => s.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>").replace(/`([^`]+)`/g, "<code>$1</code>");
+function md(text) {
+  let html = "", list = false;
+  for (const line of esc(text).split("\n")) {
+    const h = line.match(/^#{1,4}\s+(.*)/), b = line.match(/^\s*[-*]\s+(.*)/);
+    if (b) { if (!list) { html += "<ul>"; list = true; } html += "<li>" + inline(b[1]) + "</li>"; continue; }
+    if (list) { html += "</ul>"; list = false; }
+    if (h) html += "<h4>" + inline(h[1]) + "</h4>"; else if (line.trim()) html += "<p>" + inline(line) + "</p>";
+  }
+  return html + (list ? "</ul>" : "");
+}
+async function api(cmd, args = []) {
+  const r = await fetch("/api/cmd", {method: "POST", headers: {"Content-Type": "application/json", "X-Token": TOKEN},
+                                      body: JSON.stringify({cmd, args})});
+  const j = await r.json();
+  setTimeout(refresh, 150);
+  return j;
+}
+const lastMsg = (j) => (j.responses || []).slice(-1)[0]?.msg || "";
+const nice = {coder: "Coder", bugs: "Bug reviewer", science: "Science reviewer"};
+const phaseText = {coder: "coding", review: "reviewing", wait: "waiting on a job"};
+let S = null, seenQ = new Set(), firstLoad = true;
+
+function render(s) {
+  S = s;
+  $("#repo").textContent = s.repo.split("/").pop();
+  const st = s.stopping ? ["Stopping", "stopping"] : s.paused ? ["Paused", "paused"] : s.pending.length ? ["Waiting for you", "you"]
+    : s.phase === "done" ? ["Done", "running"] : s.checkpoint ? [`Checkpoint c${String(s.checkpoint.id).padStart(2, "0")}`, "checkpoint"] : ["Running", "running"];
+  $("#state").textContent = st[0]; $("#state").className = "state " + st[1];
+  $("#sub").textContent = `Plan ${s.plan}, ${s.last_checkpoint ? "last checkpoint " + s.last_checkpoint : "no checkpoint yet"}, checkpoints every ${s.every} steps`;
+  $("#pause").textContent = s.paused ? "Resume" : "Pause";
+  document.title = (s.pending.length ? "(" + s.pending.length + ") " : "") + "Research loop: " + $("#repo").textContent;
+
+  // needs you (keyed, so a half-typed answer survives refreshes)
+  const qs = $("#qs"), ids = new Set(s.pending.map(q => q.id));
+  for (const el of [...qs.children]) if (!ids.has(el.dataset.id)) el.remove();
+  for (const q of s.pending) {
+    if (qs.querySelector(`[data-id="${q.id}"]`)) continue;
+    const el = document.createElement("div");
+    el.className = "q" + (firstLoad || seenQ.has(q.id) ? "" : " new"); el.dataset.id = q.id;
+    el.innerHTML = `<div><mark>${esc(q.agent)} needs you</mark><span class="qid">${esc(q.id)}</span></div>
+      <div class="prose">${md(q.question)}</div>
+      <textarea rows="2" placeholder="Your answer, in plain words"></textarea>
+      <div class="row end"><span class="hint">Or answer it in the agent's own herdr pane; this disappears once it's resolved.</span>
+      <button class="primary">Send answer</button></div>`;
+    const ta = el.querySelector("textarea"), btn = el.querySelector("button");
+    const send = async () => { if (!ta.value.trim()) return; btn.disabled = true;
+      const j = await api("say", ["#" + q.id + " " + ta.value.trim()]); if (!j.ok) { btn.disabled = false; alertBusy(lastMsg(j)); } };
+    btn.onclick = send; ta.onkeydown = e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) send(); };
+    qs.appendChild(el); seenQ.add(q.id);
+  }
+  $("#needs").hidden = !s.pending.length;
+
+  // conversation
+  const box = $("#convo"), atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  box.innerHTML = s.convo.length ? s.convo.map(m => `<div class="m ${m.who === "you" ? "me" : ""}">
+      <div class="who"><strong>${esc(m.who === "you" ? "You" : m.who)}</strong> at ${esc(m.t)}</div>
+      <div class="prose">${md(m.text)}</div></div>`).join("")
+    : `<div class="m empty">Nothing yet. Ask the planner how things are going, or tell it what you want.</div>`;
+  if (atBottom || firstLoad) box.scrollTop = box.scrollHeight;
+  const sel = $("#to"), want = ["planner", ...s.agents_list.filter(a => a !== "planner")];
+  if ([...sel.options].map(o => o.value).join() !== want.join()) {
+    const cur = sel.value || "planner";
+    sel.innerHTML = want.map(a => `<option value="${esc(a)}">${a === "planner" ? "Planner" : esc(a)}</option>`).join("");
+    sel.value = want.includes(cur) ? cur : "planner";
+  }
+
+  // teams
+  const [pa, pm] = s.planner;
+  $("#planner").innerHTML = `<span class="dot ${pa === "idle" ? "" : "working"}"></span><strong>Planner</strong>
+    <span class="act">${pa === "idle" ? "idle" : esc(pa) + ", " + pm + " min"}</span>
+    <button class="quiet" data-msg="planner">Message</button>`;
+  $("#teams").innerHTML = s.teams.map(t => {
+    const agents = Object.entries(t.agents).map(([r, [act, min]]) => {
+      const cls = act === "idle" ? "" : /waiting|blocked/.test(act) ? "waiting" : "working";
+      const label = `${t.id}-${r}`;
+      return `<li><span class="dot ${cls}"></span><span class="role">${nice[r] || r}</span>
+        <span class="act">${act === "idle" ? "idle" : esc(act) + ", " + min + " min"}</span>
+        <span class="acts"><button class="quiet" data-msg="${label}">Message</button><button class="quiet" data-restart="${label}">Reset context</button></span></li>`;
+    }).join("");
+    const notes = (t.error ? `<div class="note bad">Stopped by an error: ${esc(t.error)}. Fix it in herdr, then press Resume.</div>` : "")
+      + (t.wait ? `<div class="note">Waiting on a background job to finish. <button class="quiet" data-wake="${t.id}">Stop waiting</button></div>` : "");
+    return `<div class="team"><div class="thead"><strong>${t.id}</strong><span class="ws">${esc(t.workstream || "no workstream yet")}</span>
+      <span class="tstep">${t.step ? "step " + t.step + ", " : ""}${t.parked ? "holding" : phaseText[t.phase] || t.phase}</span></div>
+      <ul class="agents">${agents}</ul>${notes}</div>`;
+  }).join("") || `<div class="team">No teams yet; the planner sets them up at the first checkpoint.</div>`;
+
+  // orders, summaries, checkpoints, log
+  $("#orders").innerHTML = s.orders.length ? `<ul class="plain">${s.orders.map(o => `<li><strong>${esc(o.id)}</strong>
+      <span class="grow">${esc(o.text.replace(" → ", ", then "))}</span><button class="quiet" data-cancel="${esc(o.id)}">Cancel</button></li>`).join("")}</ul>`
+    : `<div class="hint">None. Ask the planner for one in plain words, e.g. “pause after the next checkpoint”.</div>`;
+  $("#sums").innerHTML = s.summaries.length ? s.summaries.map(x => `<div class="sum"><h3>${esc(x.title)}</h3><div class="prose">${md(x.text)}</div></div>`).join("")
+    : `<div class="hint">Summaries appear after the first steps.</div>`;
+  $("#cps").innerHTML = s.checkpoint_list.length ? `<ul class="plain">${[...s.checkpoint_list].reverse().map(c => {
+      const id = "c" + String(c.id).padStart(2, "0");
+      return `<li><strong>${id}</strong><span class="grow hint">${esc(c.reason)}</span>${c.tag ? `<button class="quiet" data-rollback="${id}">Roll back to here</button>` : ""}</li>`;
+    }).join("")}</ul>` : `<div class="hint">None yet.</div>`;
+  $("#events").innerHTML = [...s.events].reverse().map(e => `<div>${esc(e.t)} ${esc(e.text)}</div>`).join("");
+  firstLoad = false;
+}
+
+function alertBusy(text, isErr = true) { const b = $("#busy"); b.textContent = text; b.className = "busy" + (isErr ? " err" : ""); }
+
+async function refresh() {
+  try {
+    const r = await fetch("/api/state?t=" + encodeURIComponent(TOKEN), {cache: "no-store"});
+    if (!r.ok) throw new Error(r.status);
+    render(await r.json()); $("#offline").hidden = true;
+  } catch (e) {
+    $("#offline").hidden = false; $("#state").textContent = "Offline"; $("#state").className = "state offline";
+  }
+}
+
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.msg) { $("#to").value = b.dataset.msg; $("#msg").focus(); return; }
+  if (b.dataset.restart && confirm(`Reset ${b.dataset.restart}'s context before its next task? It re-reads the notebook and its directive.`)) return api("restart", [b.dataset.restart]);
+  if (b.dataset.wake && confirm("Stop waiting for this team's background job and give its coder the next task?")) return api("wake", [b.dataset.wake]);
+  if (b.dataset.cancel) return api("cancel", [b.dataset.cancel]);
+  if (b.dataset.rollback && confirm(`Roll everything back to checkpoint ${b.dataset.rollback}? Work after it is kept under git tags, and the planner re-plans.`)) {
+    const j = await api("rollback", [b.dataset.rollback]); alertBusy(lastMsg(j), !j.ok); }
+});
+$("#pause").onclick = () => api(S && S.paused ? "resume" : "pause");
+$("#replan").onclick = async () => { const why = prompt("Why re-plan now? (optional; the planner sees this)", ""); if (why === null) return;
+  const j = await api("checkpoint", why ? [why] : []); alertBusy(lastMsg(j), !j.ok); };
+$("#stop").onclick = async () => { if (confirm("Stop the loop after the current turns? The agents keep running; `run` resumes.")) { const j = await api("stop"); alertBusy(lastMsg(j), !j.ok); } };
+$("#stopnow").onclick = async () => { if (confirm("Stop the loop right now? Turns in progress are abandoned; the agents keep running.")) { try { await api("stop", ["now"]); } catch (e) {} } };
+$("#composer").onsubmit = async (e) => {
+  e.preventDefault();
+  const text = $("#msg").value.trim(), to = $("#to").value; if (!text) return;
+  $("#send").disabled = true; alertBusy(`Waiting for ${to === "planner" ? "the planner" : to} to reply. This can take a minute.`, false);
+  try { const j = await api("msg", [to, text]);
+        if (j.ok) { $("#msg").value = ""; alertBusy("The planner can act on requests; other agents just reply.", false); }
+        else alertBusy(lastMsg(j)); }
+  catch (err) { alertBusy("Couldn't reach the loop."); }
+  $("#send").disabled = false;
+};
+$("#msg").onkeydown = (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) $("#composer").requestSubmit(); };
+refresh(); setInterval(refresh, 2500);
+</script></body></html>
+"""
+
+
+def parse_input(line: str):
+    line = line.strip()
+    if line.startswith("/"):
+        try:
+            parts = shlex.split(line[1:])
+        except ValueError:
+            parts = line[1:].split()
+        return (parts[0].lower() if parts else "help"), parts[1:]
+    if line.startswith("@"):
+        who, _, rest = line[1:].partition(" ")
+        return "msg", [who, rest.strip()]
+    if line.lower() in ("help", "?"):
+        return "help", []
+    return "say", [line]
+
+
+# ─────────────────────────────── startup ───────────────────────────────
+def discover_goal_files(repo: Path) -> list:
+    found = []
+    for d in (repo, repo / "docs"):
+        if d.is_dir():
+            for f in sorted(d.iterdir()):
+                if (f.is_file() and f.suffix.lower() in (".md", ".txt", ".rst", "")
+                        and f.name.upper().startswith(GOAL_FILE_PREFIXES)):
+                    found.append(str(f.relative_to(repo)))
+    return found
+
+
+def ask_yes(q: str, yes: bool, default: bool = True) -> bool:
+    if yes:
+        return default
+    a = input(f"{q} [{'Y/n' if default else 'y/N'}] ").strip().lower()
+    return default if not a else a.startswith("y")
+
+
+def archive_previous(p: Paths) -> list:
+    """Move an earlier run (or v1 loop files) into archive/ so the planner can read it."""
+    prior = []
+    if not p.root.exists():
+        return prior
+    p.archive.mkdir(parents=True, exist_ok=True)
+    legacy = [f for f in p.root.iterdir() if f.is_file() and re.fullmatch(r"(step|review)-\d+\.md", f.name)]
+    if legacy:
+        dest = p.archive / "legacy-v1"
+        dest.mkdir(exist_ok=True)
+        for f in legacy + [p.root / n for n in ("PROTOCOL.md", "STOP", "PAUSE") if (p.root / n).exists()]:
+            shutil.move(str(f), str(dest / f.name))
+        prior.append(rel(dest, p.repo))
+    if p.state.exists():
+        try:
+            old = json.loads(p.state.read_text()).get("run_id", "old")
+        except json.JSONDecodeError:
+            old = "old"
+        dest = p.archive / f"run-{old}"
+        dest.mkdir(exist_ok=True)
+        keep = {"NOTES.md", "archive", "teams", p.results.name if p.results.parent == p.root else ""}
+        for f in list(p.root.iterdir()):
+            if f.name not in keep:
+                shutil.move(str(f), str(dest / f.name))
+        prior.append(rel(dest, p.repo))
+    for d in sorted(p.archive.glob("run-*")) + [p.archive / "legacy-v1"]:
+        r = rel(d, p.repo)
+        if d.exists() and r not in prior:
+            prior.append(r)
+    return prior
+
+
+def base_state(run_id: str, repo: Path, prefix: str, branch, goals: list, prior: list, every: int) -> dict:
+    return {
+        "version": 3, "run_id": run_id, "repo": str(repo), "prefix": prefix, "branch": branch,
+        "goal_files": goals, "prior": prior, "checkpoint_every": every, "phase": "running",
+        "next_step": 1, "plan_no": 0, "checkpoint": None, "checkpoints": [], "teams": {},
+        "agents": {"planner": {"name": f"{prefix}-planner", "kind": PLANNER["kind"], "role": "planner",
+                               "team": None, "fresh": True, "turns": 0, "pane": None}},
+        "planner_health": new_health(), "orders": [], "order_seq": 0, "pending": [], "q_seq": 0,
+        "msg_seq": 0, "convo": [], "tells": {}, "notes_seen": {}, "paused": False,
+    }
+
+
+def wizard(p: Paths, args) -> dict:
+    repo = p.repo
+    run_id = time.strftime("%Y%m%d-%H%M")
+    print(f"\nherdr loop: new run in {repo}\n")
+    prior = archive_previous(p)
+    if prior:
+        print("Earlier loop material (the planner will read it): " + ", ".join(prior))
+    goals = discover_goal_files(repo)
+    if args.goal_files is not None:
+        goals = list(args.goal_files)
+    elif not args.yes:
+        print("Goal files found: " + (", ".join(goals) or "none"))
+        for e in input("Enter to accept, or type more paths (space-separated; -name drops one): ").split():
+            if e.startswith("-"):
+                goals = [g for g in goals if g != e[1:]]
+            elif (repo / e).exists():
+                goals.append(e)
+            else:
+                print(f"  (not found, skipped: {e})")
+    kickoff = args.prompt or (Path(args.prompt_file).read_text() if args.prompt_file else "")
+    if not kickoff and not args.yes:
+        print("Kickoff prompt (optional): what should this run achieve? Finish with an empty line.")
+        lines = []
+        while True:
+            line = input("> " if not lines else "  ")
+            if not line.strip():
+                break
+            lines.append(line)
+        kickoff = "\n".join(lines)
+    p.root.mkdir(parents=True, exist_ok=True)
+    if kickoff.strip():
+        p.kickoff.write_text("# Kickoff prompt from the human\n\n" + kickoff.strip() + "\n")
+    branch = None
+    if is_git(repo):
+        try:
+            cur = git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+        except RuntimeError:
+            cur = None
+        branch = cur
+        if cur and not args.no_branch and ask_yes(f"You're on '{cur}'. Do the loop's work on a new branch "
+                                                  f"'loop/{run_id}'?", args.yes):
+            try:
+                git(repo, "checkout", "-b", f"loop/{run_id}")
+                branch = f"loop/{run_id}"
+            except RuntimeError as e:
+                print(f"  couldn't create the branch ({e}); staying on '{cur}'")
+    prefix = re.sub(r"[^a-z0-9]+", "-", (args.name or repo.name).lower()).strip("-")[:20] or "loop"
+    st = base_state(run_id, repo, prefix, branch, goals, prior, args.checkpoint_every or CHECKPOINT_EVERY)
+    st["checkpoint"] = {"id": 0, "reason": "start of the run", "stage": "reviews", "at": time.time(),
+                        "stage_started": time.time()}
+    return st
+
+
+def migrate_v2(st: dict) -> dict:
+    """Turn a v2 state (planner + coder/codex/claude) into v3 (planner + team t1)."""
+    if st.get("version", 2) >= 3:
+        return st
+    old, prefix = st.get("agents", {}), st["prefix"]
+    new = base_state(st["run_id"], Path(st["repo"]), prefix, st.get("branch"), st.get("goal_files", []),
+                     st.get("prior", []), st.get("checkpoint_every") or CHECKPOINT_EVERY)
+    new["agents"]["planner"].update({k: v for k, v in old.get("planner", {}).items() if k in ("name", "pane", "turns")})
+    new["agents"]["planner"]["fresh"] = True
+    for oldk, role, kind in (("coder", "coder", "agy"), ("codex", "bugs", "codex"), ("claude", "science", "claude")):
+        o = old.get(oldk, {})
+        new["agents"][f"t1.{role}"] = {"name": o.get("name", f"{prefix}-t1-{role}"), "kind": kind, "role": role,
+                                       "team": "t1", "fresh": True, "turns": o.get("turns", 0), "pane": o.get("pane")}
+    step, last_cp = st.get("step", 1), st.get("last_cp_step", 0)
+    phase = st.get("phase", "coder")
+    t1 = {"id": "t1", "active": phase != "done", "workstream": "main", "title": "main",
+          "directive": f"D{st.get('directive_no', 0):03d}", "workdir": ".", "branch": st.get("branch"),
+          "phase": {"review": "review", "wait": "wait"}.get(phase, "coder"), "phase_started": time.time(),
+          "phase_head": st.get("phase_head"), "step": step if phase == "review" else None,
+          "last_step": step - 1 if step > 1 else None, "steps_since_cp": max(0, step - 1 - last_cp),
+          "cp_steps": list(range(last_cp + 1, step)), "health": new_health(), "wait": st.get("wait"),
+          "wait_result": st.get("wait_result"), "coder_status": st.get("coder_status"), "new_directive": False,
+          "integrate": [], "results_offset": 0, "error": None}
+    if phase == "wait" and not st.get("wait"):
+        t1["phase"] = "coder"
+    new["teams"]["t1"] = t1
+    new.update(next_step=step + 1 if phase == "review" else step, plan_no=st.get("directive_no", 0),
+               checkpoints=st.get("checkpoints", []), tells={}, notes_seen={},
+               paused=st.get("paused", False), phase="done" if phase == "done" else "running")
+    if phase == "checkpoint" and st.get("checkpoint"):
+        c = st["checkpoint"]
+        new["checkpoint"] = {"id": c["id"], "reason": c["reason"], "stage": "reviews", "at": time.time(),
+                             "stage_started": time.time()}
+    return new
+
+
+def migrate_files_v2(p: Paths, st: dict) -> None:
+    if not p.plan.exists() and (p.root / "DIRECTIVE.md").exists():
+        body = re.sub(r"^# .*\n", "", read_text(p.root / "DIRECTIVE.md"), count=1)
+        body = re.sub(r"^## ", "### ", body, flags=re.M)
+        p.plan.write_text(f"# Plan P{st.get('plan_no', 0):03d}\n## Workstream: main\n{body}\n")
+
+
+def setup_logging(p: Paths) -> None:
+    p.logs.mkdir(parents=True, exist_ok=True)
+    log.setLevel(logging.INFO)
+    fh = logging.handlers.RotatingFileHandler(p.logs / "loop.log", maxBytes=2_000_000, backupCount=3)
+    fh.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
+    sh = logging.StreamHandler(sys.stdout)
+    sh.setFormatter(logging.Formatter("[%(asctime)s] %(message)s", "%H:%M:%S"))
+    log.addHandler(fh)
+    log.addHandler(sh)
+
+
+def cmd_run(args) -> int:
+    if not shutil.which("herdr"):
+        sys.exit("herdr not found on PATH")
+    repo = find_repo(args.repo)
+    p = Paths(repo)
+    sp = sock_path(repo)
+    if sp.exists():
+        try:
+            s = socket.socket(socket.AF_UNIX)
+            s.connect(str(sp))
+            s.close()
+            sys.exit(f"a loop is already running for {repo} (try `status`)")
+        except OSError:
+            sp.unlink(missing_ok=True)
+    if p.state.exists() and not args.fresh:
+        st = json.loads(p.state.read_text())
+        if st.get("version", 2) < 3:
+            print("Upgrading this run's state to v3 (team t1 = your current coder and reviewers).")
+            st = migrate_v2(st)
+            migrate_files_v2(p, st)
+        if st.get("phase") == "done":
+            sys.exit("This run is complete. Start a new one with `run --fresh` (the old run is archived).")
+        teams = ", ".join(f"{tid} ({t.get('workstream')})" for tid, t in sorted(st["teams"].items()) if t.get("active"))
+        print(f"\nResuming run {st['run_id']} in {repo}: plan P{st.get('plan_no', 0):03d}, "
+              f"{len(st['checkpoints'])} checkpoint(s) done, teams: {teams or 'none yet'}"
+              + (", PAUSED" if st.get("paused") else ""))
+        if not ask_yes("Resume?", args.yes):
+            return 0
+        if args.checkpoint_every:
+            st["checkpoint_every"] = args.checkpoint_every
+        if st.get("branch") and is_git(repo):
+            cur = git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+            if cur != st["branch"] and ask_yes(f"You're on '{cur}' but this run works on '{st['branch']}'. "
+                                               "Switch?", args.yes):
+                git(repo, "checkout", st["branch"])
+        st["pending"] = []  # re-raised from the agents' files when their phases re-run
+        for t in st["teams"].values():
+            t["error"] = None
+    else:
+        st = wizard(p, args)
+    p.root.mkdir(parents=True, exist_ok=True)
+    save_json(p.state, st)
+    setup_logging(p)
+    loop = Loop(p, st, args)
+    if LEAD not in st["teams"]:
+        loop.add_team(LEAD)
+        with loop.lock:
+            st["teams"][LEAD]["active"] = True
+            loop.save()
+    return loop.run()
+
+
+# ─────────────────────────────── client side ───────────────────────────────
+def live_loops() -> list:
+    out = []
+    for f in state_dir().glob("*.json"):
+        try:
+            info = json.loads(f.read_text())
+            os.kill(info["pid"], 0)
+            if Path(info["sock"]).exists():
+                out.append(info)
+        except (OSError, KeyError, json.JSONDecodeError):
+            continue
+    return out
+
+
+def locate(repo_arg, choose: bool = False) -> Path:
+    if repo_arg:
+        return sock_path(find_repo(repo_arg))
+    here = sock_path(find_repo(None))
+    if here.exists():
+        return here
+    loops = live_loops()
+    if len(loops) == 1:
+        return Path(loops[0]["sock"])
+    if not loops:
+        raise LookupError("No running loop found (start one with `run`).")
+    if choose:
+        for i, l in enumerate(loops, 1):
+            print(f"  {i}. {l['repo']}")
+        return Path(loops[int(input("Which loop? ")) - 1]["sock"])
+    raise LookupError("Several loops are running; pass --repo:\n" + "\n".join("  " + l["repo"] for l in loops))
+
+
+def request(sock: Path, cmd: str, args: list, on_resp=None) -> dict:
+    s = socket.socket(socket.AF_UNIX)
+    s.connect(str(sock))
+    s.sendall((json.dumps({"cmd": cmd, "args": args}) + "\n").encode())
+    last = {"ok": False, "msg": "no response"}
+    with s.makefile("r") as f:
+        for line in f:
+            last = json.loads(line)
+            if on_resp:
+                on_resp(last)
+    s.close()
+    return last
+
+
+def format_status(s: dict, plain: bool = False) -> str:
+    state = ("STOPPING" if s["stopping"] else "PAUSED" if s["paused"] else "WAITING FOR YOU" if s["pending"]
+             else "DONE" if s["phase"] == "done" else f"CHECKPOINT c{s['checkpoint']['id']:02d}" if s["checkpoint"]
+             else "RUNNING")
+    out = [f"herdr loop · {Path(s['repo']).name} · run {s['run']} · {state}",
+           f"plan {s['plan']} · last checkpoint {s['last_checkpoint'] or '-'} · checkpoints every {s['every']} steps"]
+    if s["checkpoint"]:
+        out.append(f"checkpoint c{s['checkpoint']['id']:02d} ({s['checkpoint']['stage']}): {s['checkpoint']['reason']}")
+    pa, pm = s["planner"]
+    out.append(f"planner: {pa}" + (f" {pm}m" if pa != "idle" else ""))
+    for t in s["teams"]:
+        ags = " · ".join(f"{r} {a}" + (f" {m}m" if a != "idle" else "") for r, (a, m) in t["agents"].items())
+        extra = (f" · ERROR: {t['error']}" if t["error"] else
+                 f" · waiting on its job ({t['wait']['target']})" if t["wait"] else " · parked" if t["parked"] else "")
+        out.append(f"{t['id']} {t['workstream'] or '-'} · step {t['step'] or '-'} ({t['phase']}){extra}\n    {ags}")
+    if s["orders"]:
+        out.append("standing orders: " + "; ".join(f"{o['id']} {o['text']}" for o in s["orders"]))
+    if s["pending"]:
+        out.append("── needs you " + "─" * 40)
+        for q in s["pending"]:
+            body = q["question"] if not plain else q["reason"]
+            out.append(f"[{q['id']}] {q['agent']}:\n" + "\n".join("    " + x for x in body.splitlines()[:40]))
+        out.append("Type your answer (it goes to the oldest question; '#q2 ...' picks another).")
+    if s["convo"]:
+        out.append("── conversation " + "─" * 37)
+        for c in s["convo"]:
+            text = c["text"] if len(c["text"]) < 600 else c["text"][:600] + " …"
+            out.append(f"{c['t']} {c['who']}: " + text.replace("\n", "\n      "))
+    out.append("── recent " + "─" * 43)
+    out += ["  " + e for e in s["events"]]
+    return "\n".join(out)
+
+
+def format_response(r: dict) -> str:
+    if "status" in r:
+        return format_status(r["status"])
+    return ("" if r.get("ok", True) else "error: ") + r.get("msg", "")
+
+
+def cmd_client(cmd: str, argv: list) -> int:
+    repo, yes, notify = None, False, False
+    args, it = [], iter(argv)
+    for a in it:
+        if a == "--repo":
+            repo = next(it, None)
+        elif a == "--yes":
+            yes = True
+        elif a == "--notify":
+            notify = True
+        else:
+            args.append(a)
+    try:
+        sock = locate(repo)
+    except LookupError as e:
+        print(e)
+        return 1
+    if cmd == "rollback" and not yes:
+        if input(f"Reset the branch to checkpoint {args[0] if args else '?'}? Commits after it are kept under a tag. "
+                 "[y/N] ").strip().lower() != "y":
+            return 1
+    last = request(sock, cmd, args, on_resp=lambda r: print(format_response(r), flush=True))
+    if notify:
+        notify_os(format_response(last).splitlines()[0] if format_response(last) else cmd)
+    return 0 if last.get("ok") else 1
+
+
+def cmd_gui(argv: list) -> int:
+    repo = argv[argv.index("--repo") + 1] if "--repo" in argv else None
+    try:
+        sock = locate(repo, choose=True)
+    except LookupError as e:
+        print(e)
+        return 1
+    try:
+        url = json.loads((state_dir() / f"{sock.stem}.json").read_text()).get("gui")
+    except (OSError, json.JSONDecodeError):
+        url = None
+    if not url:
+        print("This loop has no dashboard (it was started by an older version; restart it with `run`).")
+        return 1
+    print(url)
+    webbrowser.open(url)
+    return 0
+
+
+def cmd_panel(argv: list) -> int:
+    repo = argv[argv.index("--repo") + 1] if "--repo" in argv else None
+    while True:
+        try:
+            sock = locate(repo, choose=True)
+            break
+        except LookupError as e:
+            print(f"\033[2J\033[H{e}")
+            if input("Enter to retry, q to close: ").strip().lower() in ("q", "quit"):
+                return 0
+    shown_help = False
+    while True:
+        print("\033[2J\033[H", end="")
+        try:
+            print(format_response(request(sock, "status", [])))
+        except OSError:
+            print("The loop isn't running any more.")
+            input("(Enter to close)")
+            return 0
+        print("\n" + (HELP_TEXT if not shown_help else "plain text → question or planner · @agent · /help · /q closes"))
+        shown_help = True
+        try:
+            line = input("> ").strip()
+        except EOFError:
+            return 0
+        except KeyboardInterrupt:
+            continue
+        if not line:
+            continue
+        if line in ("/q", "/quit", "q", "quit", "exit"):
+            return 0
+        cmd, args = parse_input(line)
+        if cmd == "help":
+            print(HELP_TEXT)
+            input("(Enter to continue)")
+            continue
+        if cmd == "rollback":
+            if input("Reset the branch to that checkpoint? [y/N] ").strip().lower() != "y":
+                continue
+            args = [x for x in args if x != "--yes"]
+        try:
+            request(sock, cmd, args, on_resp=lambda r: print(format_response(r), flush=True))
+        except KeyboardInterrupt:
+            print("\n(stopped waiting; the answer will appear in the conversation)")
+        except OSError as e:
+            print(f"error: {e}")
+        try:
+            input("(Enter to continue)")
+        except (EOFError, KeyboardInterrupt):
+            pass
+
+
+def main() -> int:
+    argv = sys.argv[1:]
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(__doc__)
+        return 0
+    cmd = argv[0]
+    if cmd in ("app", "gui"):  # the app window (gui is the old name)
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        try:
+            import herdr_app
+        except ImportError:
+            if cmd == "gui":
+                return cmd_gui(argv[1:])
+            raise
+        return herdr_app.main(argv[1:])
+    if cmd == "loop-page":  # the running loop's own dashboard, in your browser
+        return cmd_gui(argv[1:])
+    if cmd == "panel":
+        try:
+            return cmd_panel(argv[1:])
+        except Exception:
+            err = traceback.format_exc()
+            (state_dir() / "panel.log").write_text(err)
+            print(err + "\nThe panel crashed (saved to ~/.local/state/herdr-loop/panel.log).")
+            input("(Enter to close)")
+            return 1
+    if cmd == "run":
+        ap = argparse.ArgumentParser(prog="herdr_loop.py run", description="Start or resume the loop.")
+        ap.add_argument("--repo", help="repo root (default: the git repo you're in)")
+        ap.add_argument("--prompt", help="kickoff prompt for a new run")
+        ap.add_argument("--prompt-file", help="read the kickoff prompt from a file")
+        ap.add_argument("--goal-files", nargs="*", help="goal files (default: README/MILESTONES/ROADMAP/GOALS)")
+        ap.add_argument("--yes", action="store_true", help="accept defaults, don't ask")
+        ap.add_argument("--fresh", action="store_true", help="start a new run; the previous one is archived")
+        ap.add_argument("--no-branch", action="store_true", help="work on the current branch")
+        ap.add_argument("--name", help="prefix for the herdr agent names (default: repo folder name)")
+        ap.add_argument("--checkpoint-every", type=int, help=f"steps between checkpoints (default {CHECKPOINT_EVERY})")
+        ap.add_argument("--wait-poll-sec", type=int, help=argparse.SUPPRESS)
+        return cmd_run(ap.parse_args(argv[1:]))
+    if cmd.startswith("@"):
+        return cmd_client("msg", [cmd[1:]] + argv[1:])
+    aliases = {"reply": "say", "ask": "msg", "toggle-pause": "toggle"}
+    if cmd in {"status", "brief", "say", "msg", "pause", "resume", "toggle", "stop", "checkpoint", "orders",
+               "cancel", "restart", "wake", "rollback", "log", "tell", "note"} | set(aliases):
+        cmd = aliases.get(cmd, cmd)
+        if cmd == "stop" and "--now" in argv:
+            argv = [a if a != "--now" else "now" for a in argv]
+        return cmd_client(cmd, argv[1:])
+    print(f"unknown command '{cmd}'\n{__doc__}")
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)

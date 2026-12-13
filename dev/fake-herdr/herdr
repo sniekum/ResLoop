@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+"""Fake herdr CLI for testing herdr_loop.py and the app without real agents (see CLAUDE.md, Testing).
+Fake agents read task cards (relative to their pane's cwd) and write files, make real git commits, follow integration instructions, answer messages.
+
+Env: FAKE_DIR (state/log), FAKE_RULES (JSON), FAKE_DELAY (s per prompt), FAKE_NL (JSON: substring -> actions).
+Rule keys: "<team>-<role>:<step>" for step turns, "<team>-<role>:c<k>" for checkpoint reviews, "planner:c<k>".
+Rule values: a marker value (OFF_TRACK, DIRECTIVE_DONE, "NEEDS_HUMAN: why"), MALFORMED, "ORDER_MET:O1",
+  "WAITING:<relpath>", CONFLICT (coder edits shared.txt), "PLAN:a,b" (planner workstreams), COMPLETE.
+"""
+import fcntl, json, os, re, subprocess, sys, time
+from pathlib import Path
+
+fd = Path(os.environ["FAKE_DIR"])
+rules = json.loads(os.environ.get("FAKE_RULES", "{}"))
+nl = json.loads(os.environ.get("FAKE_NL", "{}"))
+args = sys.argv[1:]
+lockf = open(fd / "lock", "w")
+ROLE_ALIAS = {"codex": "bugs", "claude": "science"}
+
+
+def logcall(entry):
+    with open(fd / "calls.jsonl", "a") as f:
+        f.write(json.dumps(entry) + "\n")
+
+
+def load():
+    p = fd / "state.json"
+    s = json.loads(p.read_text()) if p.exists() else {}
+    for k, v in (("alive", {}), ("panes", {}), ("n", 0), ("count", {})):
+        s.setdefault(k, v)
+    return s
+
+
+def store(s):
+    (fd / "state.json").write_text(json.dumps(s))
+
+
+def out(obj):
+    print(json.dumps(obj)); sys.exit(0)
+
+
+def err(code):
+    print(json.dumps({"error": {"code": code}}), file=sys.stderr); sys.exit(1)
+
+
+def agent(st="idle"):
+    return {"result": {"agent": {"agent_status": st}}}
+
+
+def opt(name):
+    return args[args.index(name) + 1] if name in args else None
+
+
+cmd = args[:2]
+if args[:1] == ["server"] and len(args) == 1:  # a fake background server: just a socket that accepts
+    import socket as _s
+    base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "herdr"
+    base.mkdir(parents=True, exist_ok=True)
+    sp = base / "herdr.sock"
+    sp.unlink(missing_ok=True)
+    srv = _s.socket(_s.AF_UNIX); srv.bind(str(sp)); srv.listen(8)
+    print("fake herdr server listening", flush=True)
+    with open(fd / "calls.jsonl", "a") as f:
+        f.write(json.dumps({"cmd": "server", "pid": os.getpid()}) + "\n")
+    while True:
+        c, _ = srv.accept(); c.close()
+if cmd == ["agent", "attach"]:
+    import select, signal as _sig, termios, tty
+    name, takeover = args[2], "--takeover" in args
+    fcntl.flock(lockf, fcntl.LOCK_EX)
+    S0 = json.loads((fd / "state.json").read_text()) if (fd / "state.json").exists() else {"alive": {}}
+    logcall({"cmd": "agent attach", "args": args[2:]})
+    fcntl.flock(lockf, fcntl.LOCK_UN)
+    if name not in S0.get("alive", {}):
+        print(f"error: agent_not_found: {name}", flush=True); sys.exit(1)
+    pidf = fd / f"attach-{name}.pid"
+    if pidf.exists():
+        try:
+            old = int(pidf.read_text()); os.kill(old, 0)
+            if not takeover:
+                print("error: terminal_attached: another client owns this terminal (pass --takeover)", flush=True)
+                sys.exit(1)
+            os.kill(old, _sig.SIGTERM); time.sleep(0.2)
+        except (OSError, ValueError):
+            pass
+    pidf.write_text(str(os.getpid()))
+    screen = fd / f"screen-{name}.log"; typed = fd / f"typed-{name}.log"
+    def size():
+        r, c = os.get_terminal_size(0) if os.isatty(0) else (0, 0)
+        return f"{r}x{c}"
+    def bye(*_):
+        try:
+            if pidf.read_text() == str(os.getpid()): pidf.unlink()
+        except OSError: pass
+        sys.exit(0)
+    _sig.signal(_sig.SIGTERM, bye); _sig.signal(_sig.SIGHUP, bye)
+    _sig.signal(_sig.SIGWINCH, lambda *_: (os.write(1, f"\r\n[resized to {os.get_terminal_size(0).columns}x{os.get_terminal_size(0).lines}]\r\n".encode()), logcall({"event": "resize", "name": name, "size": f"{os.get_terminal_size(0).columns}x{os.get_terminal_size(0).lines}"})))
+    old_attr = termios.tcgetattr(0); tty.setraw(0)
+    cs = os.get_terminal_size(0)
+    os.write(1, f"\x1b[2J\x1b[H\x1b[1;33mfake herdr\x1b[0m attached to \x1b[1m{name}\x1b[0m ({cs.columns}x{cs.lines})\r\n".encode())
+    if os.environ.get("FAKE_MOUSE") == "1":   # like a mouse-aware TUI: report clicks and drags to the program
+        os.write(1, b"\x1b[?1002h\x1b[?1006h")
+    # like a real TUI starting up: ask the terminal what it is, where the cursor is, and its colors
+    os.write(1, b"\x1b[c\x1b[>c\x1b[6n\x1b]11;?\x07\x1b[?u\x1b[?1004h")
+    pos = 0
+    if screen.exists():
+        data = screen.read_bytes(); pos = len(data)
+        os.write(1, data[-3000:].replace(b"\n", b"\r\n"))
+    prev = b""
+    try:
+        while True:
+            r, _, _ = select.select([0], [], [], 0.3)
+            if screen.exists() and screen.stat().st_size > pos:
+                with open(screen, "rb") as f:
+                    f.seek(pos); new = f.read(); pos += len(new)
+                os.write(1, new.replace(b"\n", b"\r\n"))
+            if not r:
+                continue
+            b = os.read(0, 4096)
+            if not b:
+                break
+            if (prev + b).find(b"\x02q") >= 0:
+                break
+            prev = b[-1:]
+            with open(typed, "ab") as f:
+                f.write(b)
+            if b"copyme" in (prev + b) or b"copyme" in typed.read_bytes()[-12:]:
+                import base64
+                os.write(1, b"\x1b]52;c;" + base64.b64encode("text from the agent ✓".encode()) + b"\x07")
+                typed.write_bytes(typed.read_bytes().replace(b"copyme", b"copied"))
+            os.write(1, b.replace(b"\r", b"\r\n"))
+    finally:
+        termios.tcsetattr(0, termios.TCSADRAIN, old_attr)
+        bye()
+fcntl.flock(lockf, fcntl.LOCK_EX)
+S = load()
+logcall({"cmd": " ".join(cmd), "args": [a[:100] for a in args[2:]]})
+if cmd == ["workspace", "create"]:
+    S["n"] += 1; pid = f"p{S['n']}"; S["panes"][pid] = {"cwd": opt("--cwd"), "ws": opt("--label")}; store(S)
+    out({"result": {"workspace": {"label": opt("--label")}, "root_pane": {"pane_id": pid}}})
+if cmd == ["pane", "split"]:
+    S["n"] += 1; pid = f"p{S['n']}"; S["panes"][pid] = dict(S["panes"][args[2]]); store(S)
+    out({"result": {"pane": {"pane_id": pid}}})
+if cmd == ["agent", "start"]:
+    name = args[2]
+    if name in S["alive"]:
+        err("agent_name_taken")
+    S["alive"][name] = {"cwd": S["panes"][opt("--pane")]["cwd"], "ws": S["panes"][opt("--pane")]["ws"],
+                        "kind": opt("--kind"), "extra": args[args.index("--") + 1:] if "--" in args else []}
+    store(S); out(agent())
+if cmd in (["agent", "read"], ["agent", "wait"]):
+    if args[2] not in S["alive"]:
+        err("agent_not_found")
+    out({"result": {"text": "pane text"}} if cmd[1] == "read" else agent())
+if cmd != ["agent", "prompt"]:
+    err("unknown_command")
+
+name, text = args[2], args[3]
+with open(fd / f"screen-{name}.log", "a") as _f:
+    _f.write("> " + text[:160].replace("\n", " ") + "\n")
+me = S["alive"].get(name)
+if not me:
+    err("agent_not_found")
+cwd = Path(me["cwd"])
+parts = name.split("-")
+role = ROLE_ALIAS.get(parts[-1], parts[-1])
+team = parts[-2] if re.fullmatch(r"t\d+", parts[-2]) else "t1"
+who = "planner" if role == "planner" else f"{team}-{role}"
+fcntl.flock(lockf, fcntl.LOCK_UN)
+time.sleep(float(os.environ.get("FAKE_DELAY", "0")))
+fcntl.flock(lockf, fcntl.LOCK_EX)
+S = load()
+
+
+def bump(key):
+    S["count"][key] = S["count"].get(key, 0) + 1; store(S); return S["count"][key]
+
+
+def write(relp, body):
+    p = cwd / relp
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(body)
+
+
+def sh(*cmd):
+    return subprocess.run(list(cmd), cwd=cwd, capture_output=True, text=True)
+
+
+DEFAULT = {"STATUS": "STEP_DONE", "VERDICT": "OK", "ASSESSMENT": "ON_TRACK", "PLAN": "CONTINUE"}
+HUMAN = ("## For the human\n### Context\n- We're on milestone 1 (a trustworthy baseline); the current directive is "
+         "to make the evaluation reliable.\n- This step: {what}.\n### What happened\n- {what} worked; the main idea "
+         "is that a held-out set is data the model never sees while training.\n")
+
+if text.startswith("/"):
+    logcall({"event": "clear", "who": who}); out(agent())
+
+m = re.search(r"read `([^`]+\.task\.md)`", text)
+if m:
+    card_rel = m.group(1)
+    card = (cwd / card_rel).read_text()
+    title = card.splitlines()[0]
+    if "Message from the human" in title:
+        msg = re.search(r"^> (.*)$", card, re.M).group(1)
+        reply = re.search(r"`([^`]+\.reply\.md)`", card).group(1)
+        write(reply, f"(fake {who}) Got it: {msg}\n")
+        if who == "planner":
+            acts = next((v for k, v in nl.items() if k in msg), [])
+            write(re.search(r"`([^`]+\.actions\.json)`", card).group(1), json.dumps({"actions": acts}))
+        logcall({"event": "message", "who": who, "msg": msg, "fresh": "Fresh context" in card})
+        out(agent())
+    outrel = re.search(r"^- `([^`]+)`(?:, with:|\.)$", card, re.M).group(1)
+    key = re.search(r"^\s{4}(STATUS|VERDICT|ASSESSMENT|PLAN):", card, re.M).group(1)
+    sm, cm = re.search(r"step (\d+)$", title), re.search(r"checkpoint c(\d+)$", title)
+    rk = f"{who}:{int(sm.group(1))}" if sm else f"{who}:c{int(cm.group(1))}"
+    rule = rules.get(rk) or (rules.get(f"{who}:*") if sm else "") or ""
+    parts = rule.split("|")
+    plan_part = next((p for p in parts if p.startswith("PLAN:")), "")
+    om_part = next((p for p in parts if p.startswith("ORDER_MET:")), "")
+    rule = next((p for p in parts if not p.startswith(("PLAN:", "ORDER_MET:"))), "")
+    n = bump(outrel)
+    logcall({"event": "card", "who": who, "key": rk, "cwd": str(cwd), "fresh": "Fresh context" in card,
+             "tell": "Message from the human" in card, "notes": "updated `" in card, "rule": rule,
+             "new_directive": "New directive" in card, "integrate": "integrate team" in card,
+             "orders": "Standing orders" in card, "job": "background job" in card})
+    body = f"# fake {who} {rk} (call {n})\n\n"
+    if role == "coder":
+        integ = re.findall(r"git fetch (\S+) HEAD && git merge FETCH_HEAD", card)
+        for src in integ:
+            sh("git", "fetch", "-q", src, "HEAD")
+            r = sh("git", "merge", "-q", "--no-edit", "-X", "theirs", "FETCH_HEAD")
+            logcall({"event": "integrated", "who": who, "src": src, "rc": r.returncode, "err": r.stderr[-200:]})
+        if rule == "CONFLICT":
+            write("shared.txt", f"edited by {who} at {rk}\n")
+        else:
+            write(f"work/{who}-{rk.split(':')[1]}.txt", "x\n")
+        sh("git", "add", "-A"); sh("git", "commit", "-q", "-m", f"fake {rk}")
+        body += HUMAN.format(what=f"{who} did {rk}") + "\n## For the team\nDid stuff.\n\n"
+    if role == "planner":
+        write(".herdr-loop/NOTEBOOK.md", f"# Notebook\nupdated at {rk}\n")
+        pno = re.search(r"plan \*\*(P\d{3})\*\*", card).group(1)
+        ws = plan_part.split(":", 1)[1].split(",") if plan_part else ["baseline"]
+        if rule != "COMPLETE":
+            plan = f"# Plan {pno}\n" + "".join(
+                f"## Workstream: {w}\n### Objective\nDo {w} well.\n### Why\nGoals.\n### Done when\nIt works.\n"
+                for w in ws)
+            write(".herdr-loop/PLAN.md", plan)
+        body += "## For the human\n### Context\n- Checkpoint digest from the planner.\n- Next: " + ", ".join(ws) + "\n"
+    if rule.startswith("NEEDS_HUMAN"):
+        body += "## Question for the human\n### Context\n- We're mid-way.\n### Question\n- " + rule.split(":", 1)[1] + "\n"
+    if om_part:
+        body += f"ORDER_MET: {om_part.split(':', 1)[1]}: the evidence says so\n"
+    if rule == "MALFORMED":
+        write(outrel, body + "no marker\n")
+    elif rule.startswith("WAITING:"):
+        write(outrel, body + f"WAIT_FOR: file {rule.split(':', 1)[1]}\nSTATUS: WAITING\n")
+    elif rule and rule != "CONFLICT":
+        write(outrel, body + f"{key}: {rule}\n")
+    else:
+        write(outrel, body + f"{key}: {DEFAULT[key]}\n")
+    out(agent())
+
+m = re.search(r"Your file `([^`]+)` is missing", text)
+if m:
+    key = re.search(r"one of: (\w+):", text).group(1)
+    write(m.group(1), f"fixed\n{key}: {DEFAULT[key]}\n"); logcall({"event": "fix", "who": who}); out(agent())
+m = re.search(r"rewrite `([^`]+)`", text)
+if m and "answered your question" in text:
+    key = re.search(r"one of: (\w+):", text).group(1)
+    write(m.group(1), f"resolved after the human's answer\n{key}: {DEFAULT[key]}\n")
+    logcall({"event": "answered", "who": who, "text": text[:120]}); out(agent())
+if "Problem with your plan" in text:
+    write(".herdr-loop/PLAN.md", "# Plan P999\n## Workstream: baseline\n### Objective\nFixed.\n")
+    logcall({"event": "plan_fix", "who": who}); out(agent())
+m = re.search(r"Please write your reply to `([^`]+)`", text)
+if m:
+    write(m.group(1), "late reply\n"); out(agent())
+logcall({"event": "unhandled_prompt", "who": who, "text": text[:200]})
+out(agent())
