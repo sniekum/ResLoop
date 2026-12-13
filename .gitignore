@@ -1,5 +1,8 @@
 # your own settings (start from herdr_loop_config.example.py)
 herdr_loop_config.py
+# personal notes for Claude Code
+CLAUDE.local.md
+HANDOFF.md
 __pycache__/
 *.pyc
 .DS_Store
