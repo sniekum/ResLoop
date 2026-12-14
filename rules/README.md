@@ -18,3 +18,5 @@ These files are the judgment part of the agents' rulebook: how they write for yo
 | `coder.md` | How the coder works |
 | `bug-reviewer.md` | What the bug reviewer looks for |
 | `science-reviewer.md` | What the science reviewer looks for |
+| `claims.md` | What counts as a claim, and when one is supported (only in projects with a project record) |
+| `milestones.md` | How the planner treats the milestones (only in projects with a project record) |

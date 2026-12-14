@@ -135,9 +135,18 @@ MARKER_HINTS = {
 }
 DEFAULT_REMINDER = 'Follow "Writing for the human" in PROTOCOL.md.'
 RULE_FILES = {"everyone": "everyone.md", "writing": "writing.md", "planner": "planner.md", "coder": "coder.md",
-              "bugs": "bug-reviewer.md", "science": "science-reviewer.md"}
+              "bugs": "bug-reviewer.md", "science": "science-reviewer.md", "claims": "claims.md",
+              "milestones": "milestones.md"}
 ORDER_ACTIONS = ("stop", "pause", "notify", "checkpoint")
 ORDER_EVENTS = ("next_checkpoint", "directive_done", "step_done")
+RECORD_DIR = "research"  # the project record, in the repository: goals, milestones, claims, decisions
+MILESTONE_STATUSES = ("planned", "active", "done", "blocked", "dropped")
+CLAIM_STATUSES = ("proposed", "supported", "contested", "refuted", "retracted")
+RECORD_KEYS = ("CLAIM_NEW", "CLAIM_EVIDENCE", "CLAIM_STATUS", "MILESTONE_STATUS")
+RECORD_CAN = {"CLAIM_NEW": ("coder", "science", "planner"), "CLAIM_EVIDENCE": ("coder", "bugs", "science"),
+              "MILESTONE_STATUS": ("planner",)}  # who may write each record line (CLAIM_STATUS: CLAIM_STATUS_CAN)
+CLAIM_STATUS_CAN = {"supported": ("science",), "refuted": ("science",), "proposed": ("science",),
+                    "contested": ("science", "bugs"), "retracted": ("coder", "science", "planner")}
 
 log = logging.getLogger("herdr_loop")
 
@@ -278,7 +287,8 @@ def read_marker(path: Path, key: str, since=None):
 
 def strip_markers(text: str) -> str:
     return "\n".join(l for l in text.splitlines() if not re.match(
-        r"^\W*(STATUS|VERDICT|ASSESSMENT|PLAN|ORDER_MET|WAIT_FOR)\s*:", l)).strip()
+        r"^\W*(STATUS|VERDICT|ASSESSMENT|PLAN|ORDER_MET|WAIT_FOR|CLAIM_NEW|CLAIM_EVIDENCE|CLAIM_STATUS|"
+        r"MILESTONE_STATUS)\s*:", l)).strip()
 
 
 def section(text: str, title: str) -> str:
@@ -345,6 +355,153 @@ def first_line_of(body: str, heading: str) -> str:
             if line.strip():
                 return line.strip().lstrip("-* ")
     return ""
+
+
+# ── the project record (research/): goals, milestones, claims, decisions ──
+MS_HEAD = r"^##\s+(M\d+)\s*[:.\-–—]?\s*(.*?)\s*$"
+
+
+def parse_milestones(text: str) -> list:
+    """One dict per `## M<n>: <title>` section of MILESTONES.md: id, title, status, objective, done_when, depends_on,
+    source, notes (other lines)."""
+    out, cur, field = [], None, None
+    for line in text.splitlines():
+        m = re.match(MS_HEAD, line, re.I)
+        if m:
+            cur = {"id": m.group(1).upper(), "title": m.group(2).strip(), "status": "", "objective": "",
+                   "done_when": [], "depends_on": "", "source": "", "notes": []}
+            out.append(cur)
+            field = None
+            continue
+        if re.match(r"^#{1,2}\s", line):
+            cur = None
+            continue
+        if cur is None:
+            continue
+        f = re.match(r"^\s*[-*]\s*(Status|Objective|Done when|Depends on|Source)\s*:\s*(.*)$", line, re.I)
+        sub = re.match(r"^\s{2,}[-*]\s+(.*)$", line)
+        if f:
+            field, val = f.group(1).lower().replace(" ", "_"), f.group(2).strip()
+            if field == "done_when":
+                cur["done_when"] += [val] if val else []
+            elif field == "status":
+                cur["status"] = (re.findall(r"[a-z]+", val.lower()) or [""])[0]
+            else:
+                cur[field] = val
+        elif sub and field == "done_when":
+            cur["done_when"].append(sub.group(1).strip())
+        elif line.strip():
+            field = None
+            cur["notes"].append(line.strip())
+    return out
+
+
+def milestones_problem(text: str):
+    """Why a MILESTONES.md text is unusable, or None."""
+    ms = parse_milestones(text)
+    if not ms:
+        return "it has no `## M<n>: <title>` sections"
+    ids = [m["id"] for m in ms]
+    dup = sorted({i for i in ids if ids.count(i) > 1})
+    if dup:
+        return "these milestone ids appear twice: " + ", ".join(dup)
+    bad = [m["id"] for m in ms if m["status"] and m["status"] not in MILESTONE_STATUSES]
+    if bad:
+        return f"{', '.join(bad)} {'has' if len(bad) == 1 else 'have'} an unknown status (use one of " \
+               f"{', '.join(MILESTONE_STATUSES)})"
+    return None
+
+
+def set_milestone_status(text: str, mid: str, status: str) -> str:
+    """MILESTONES.md with one milestone's `- Status:` line changed (or added); everything else is kept as it is."""
+    lines = text.splitlines()
+    start = next((i for i, l in enumerate(lines)
+                  if re.match(MS_HEAD, l, re.I) and re.match(MS_HEAD, l, re.I).group(1).upper() == mid), None)
+    if start is None:
+        raise ValueError(f"there's no milestone {mid} in {RECORD_DIR}/MILESTONES.md")
+    end = next((i for i in range(start + 1, len(lines)) if re.match(r"^#{1,2}\s", lines[i])), len(lines))
+    for i in range(start + 1, end):
+        if re.match(r"^\s*[-*]\s*Status\s*:", lines[i], re.I):
+            lines[i] = re.sub(r"(Status\s*:).*$", lambda m: m.group(1) + " " + status, lines[i], flags=re.I)
+            break
+    else:
+        lines.insert(start + 1, f"- Status: {status}")
+    return "\n".join(lines) + "\n"
+
+
+def plan_milestone(body: str):
+    """The milestone id (M<n>) a plan workstream names in its `### Milestone` section, or None."""
+    lines = body.splitlines()
+    for i, line in enumerate(lines):
+        if re.match(r"^#+\s*Milestone\b", line, re.I):
+            for cand in [line] + [l for l in lines[i + 1:i + 4] if l.strip()][:1]:
+                m = re.search(r"\bM\d+\b", cand, re.I)
+                if m:
+                    return m.group(0).upper()
+            return None
+    return None
+
+
+def parse_record_lines(text: str):
+    """Record lines in an agent's report -> (changes, problems). Only the format is checked here; the loop checks who
+    may write them and whether the ids and the evidence exist."""
+    changes, problems = [], []
+    for raw in text.splitlines():
+        line = re.sub(r"^[\s>*\-`]+", "", raw).replace("`", "").replace("**", "").strip()
+        m = re.match(r"^(CLAIM_NEW|CLAIM_EVIDENCE|CLAIM_STATUS|MILESTONE_STATUS)\s*:\s*(.*)$", line)
+        if not m:
+            continue
+        key, rest = m.group(1), m.group(2)
+        n = {"CLAIM_NEW": 3, "CLAIM_EVIDENCE": 2, "CLAIM_STATUS": 3, "MILESTONE_STATUS": 3}[key]
+        parts = [x.strip() for x in rest.split(":", n - 1)]
+        if len(parts) < n or not all(parts):
+            problems.append((line, "it doesn't match the format in PROTOCOL.md (every part is required)"))
+            continue
+        c = {"key": key, "line": line, "do": key.lower()}
+        if key == "CLAIM_NEW":
+            c.update(milestone=parts[0].upper(), claim=parts[1].lower(), text=parts[2])
+        elif key == "CLAIM_EVIDENCE":
+            c.update(claim=parts[0].lower(), ref=parts[1])
+        elif key == "CLAIM_STATUS":
+            c.update(claim=parts[0].lower(), status=parts[1].lower(), why=parts[2])
+        else:
+            c.update(milestone=parts[0].upper(), status=parts[1].lower(), why=parts[2])
+        if "claim" in c and not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,79}", c["claim"]):
+            problems.append((line, "a claim id is short, lowercase, with dashes instead of spaces"))
+        elif "milestone" in c and not re.fullmatch(r"M\d+", c["milestone"]):
+            problems.append((line, "a milestone is named by its id, like M2"))
+        elif key == "CLAIM_STATUS" and c["status"] not in CLAIM_STATUSES:
+            problems.append((line, f"a claim's status is one of {', '.join(CLAIM_STATUSES)}"))
+        elif key == "MILESTONE_STATUS" and c["status"] not in MILESTONE_STATUSES:
+            problems.append((line, f"a milestone's status is one of {', '.join(MILESTONE_STATUSES)}"))
+        else:
+            changes.append(c)
+    return changes, problems
+
+
+def render_claims_md(claims: list, milestones: list) -> str:
+    """CLAIMS.md: the claims grouped by milestone, for people and agents (claims.jsonl holds the same data)."""
+    titles = {m["id"]: m["title"] for m in milestones}
+    by_ms: dict = {}
+    for c in claims:
+        by_ms.setdefault(c["milestone"], []).append(c)
+    L = ["# Claims", "", "_The loop writes this file at each checkpoint, from `claims.jsonl`. Don't edit it: claims "
+         "change through record lines in the agents' reports._", ""]
+    for mid in [m["id"] for m in milestones] + sorted(k for k in by_ms if k not in titles):
+        if mid not in by_ms:
+            continue
+        L += [f"## {mid}: {titles.get(mid, '(not in MILESTONES.md)')}", ""]
+        for c in by_ms[mid]:
+            L.append(f"- **{c['id']}** ({c['status']}): {c['statement']}")
+            if c.get("evidence"):
+                L.append("  - Evidence: " + "; ".join(f"{e['kind']} `{e['ref']}`" for e in c["evidence"]))
+            last = (c.get("history") or [None])[-1]
+            if last and last.get("why"):
+                L.append(f"  - Latest: {last['status']}, by {last.get('by', '?')}: {last['why']}")
+        L.append("")
+    if not claims:
+        L.append("No claims yet.")
+    return "\n".join(L).rstrip() + "\n"
 
 
 def rules_dir() -> Path:
@@ -443,6 +600,14 @@ class Paths:
         self.directives = self.root / "directives"
         self.archive = self.root / "archive"
         self.logs = self.root / "logs"
+        self.record = repo / RECORD_DIR             # in the repository; only the loop writes it, at checkpoints
+        self.goals = self.record / "GOALS.md"
+        self.milestones = self.record / "MILESTONES.md"
+        self.claims = self.record / "claims.jsonl"
+        self.claims_md = self.record / "CLAIMS.md"
+        self.decisions = self.record / "decisions.jsonl"
+        self.pending = self.root / "record-pending.json"  # record changes held for the next checkpoint
+        self.feed = self.root / "feed.jsonl"              # one line per step, checkpoint, question and answer
 
     def cp(self, k: int) -> Path:
         return self.cps / f"c{k:02d}"
@@ -469,13 +634,52 @@ def protocol_text(L: "Loop") -> str:
     res = RESULTS_FILE
     wait_cmd = " (or `WAIT_FOR: cmd <shell command that exits 0 when done>`)" if ALLOW_WAIT_COMMANDS else ""
     k, r = TEAM_ROLES, L.rules
+    rec = L.record_on()
+    can = "; ".join(f"{key} {', '.join(ROLE_TITLE[x].lower() for x in who)}" for key, who in RECORD_CAN.items())
+    can_st = "; ".join(f"{st}: {', '.join(ROLE_TITLE[x].lower() for x in who)}" for st, who in CLAIM_STATUS_CAN.items())
+    record = f"""
+## The project record (`{RECORD_DIR}/`, relative to the repository root)
+The project's goals, milestones and claims live in `{RECORD_DIR}/`, in the repository. Read them; **never edit or commit anything in `{RECORD_DIR}/`**. The loop updates it at every checkpoint from the record lines in your reports.
+- `GOALS.md`: the scientific goals: the question, why it matters, what success looks like.
+- `MILESTONES.md`: milestones `M1`, `M2`, …, each with a status, an objective and "done when" criteria.
+- `CLAIMS.md`: the claims so far, grouped by milestone, with their status and evidence (`claims.jsonl` has the same data).
+- `decisions.jsonl`: the human's answers to questions, and changes to the milestones, with reasons.
+
+{r['claims']}
+
+### Record lines
+To change the record, put record lines in a `## Record` section of your report, one change per line, using only the kinds your role may write:
+    CLAIM_NEW: <milestone, e.g. M2>: <claim-id>: <the claim, in one sentence>
+    CLAIM_EVIDENCE: <claim-id>: <a result id from the experiment registry, a file path, or a commit>
+    CLAIM_STATUS: <claim-id>: <status>: <one-line reason>
+    MILESTONE_STATUS: <milestone>: <status>: <one-line reason>
+- A claim id is short, lowercase, with dashes (for example `heldout-acc-beats-baseline`). A new claim needs a new id; put its CLAIM_NEW line before any other line about it.
+- Claim statuses: {', '.join(CLAIM_STATUSES)}. A new claim starts as proposed. Who may set each status: {can_st}.
+- Who may write each kind: {can}; CLAIM_STATUS as above.
+- Milestone statuses: {', '.join(MILESTONE_STATUSES)}.
+- Changes take effect at the next checkpoint. Until then, refer to the claims you created by their ids; the loop checks every line and asks you to fix any that are wrong.
+""" if rec else ""
+    milestone_fmt = "### Milestone (the id of the milestone it advances, e.g. M2)\n" if rec else ""
+    res_extra = ', "milestone": "M2", "claims": ["<claim-id>", "..."]' if rec else ""
+    res_note = ("\n  `milestone` and `claims` tag the result with what it bears on; to link it to a claim as evidence, "
+                "also write a CLAIM_EVIDENCE line in your report.") if rec else ""
+    owns = ("owns the plan (`PLAN.md`) and `NOTEBOOK.md`, keeps the milestones' status up to date in the project "
+            "record, and proposes changes to the milestones" if rec else
+            "owns the goals, the milestones, `NOTEBOOK.md` and the plan (`PLAN.md`)")
+    notebook = ("progress with evidence, findings, decisions, open questions (goals, milestones and claims are in "
+                f"`{RECORD_DIR}/`)" if rec else
+                "goals, milestones and their status, findings with evidence, decisions, open questions")
+    planner_rec = (f"\n{r['milestones']}\n- **Milestones:** tie each workstream to the milestone it advances (`### Milestone` "
+                   "in PLAN.md). Set milestone statuses with MILESTONE_STATUS lines. To change the milestones "
+                   "themselves, write a proposal (your checkpoint task card says where); the human approves or "
+                   "rejects it.") if rec else ""
     return f"""\
 # Research loop protocol
 _Generated by herdr_loop.py from its rules folder; don't edit. The human's standing instructions are in `{LOOP}/NOTES.md`._
 _Paths below are relative to your working directory._
 
 ## Who's who
-- **PLANNER** ({PLANNER['kind']}): owns the goals, the milestones, `NOTEBOOK.md` and the plan (`PLAN.md`). Decides when work runs in parallel, and is the human's point of contact.
+- **PLANNER** ({PLANNER['kind']}): {owns}. Decides when work runs in parallel, and is the human's point of contact.
 - Work happens in **teams**, one per workstream (up to {MAX_TEAMS} at once). Each team has:
   - a **CODER** ({k['coder']['kind']}): does the work one step per turn inside its team's directive, choosing its own steps;
   - a **BUG REVIEWER** ({k['bugs']['kind']}): checks that the code is correct and the results are reproducible;
@@ -487,7 +691,7 @@ You never message the other agents; everything goes through files in `{LOOP}/`. 
 
 ## Shared files (in `{LOOP}/`)
 - Goal files: {goals}; plus `KICKOFF.md`, the human's kickoff prompt, if present.
-- `NOTEBOOK.md`: the planner's living summary: goals, milestones and their status, findings with evidence, decisions, open questions. Only the planner edits it.
+- `NOTEBOOK.md`: the planner's living summary: {notebook}. Only the planner edits it.
 - `PLAN.md`: the planner's current plan, one section per workstream. `DIRECTIVE.md`: your team's part of it.
 - `NOTES.md`: standing instructions from the human. **They override this protocol where the two conflict.**
 - `{res}` (relative to the repository root): the experiment registry, one JSON object per line.
@@ -508,7 +712,7 @@ You never message the other agents; everything goes through files in `{LOOP}/`. 
 {r['coder']}
 - Commit your work with clear messages.
 - **Experiments.** After one finishes, append one line to `{res}`:
-  `{{"id": "...", "team": "...", "step": N, "commit": "...", "command": "...", "config": {{...}}, "hypothesis": "...", "expected": "...", "metrics": {{...}}, "artifacts": ["..."], "notes": "..."}}`
+  `{{"id": "...", "team": "...", "step": N, "commit": "...", "command": "...", "config": {{...}}, "hypothesis": "...", "expected": "...", "metrics": {{...}}, "artifacts": ["..."], "notes": "..."{res_extra}}}`{res_note}
 - **Long jobs** (more than a few minutes): start them in the background with output logged to a file, make them create a done-marker file when they finish (for example `... && touch runs/exp7/DONE`), and end the step with `STATUS: WAITING` plus a `WAIT_FOR: file <path>` line{wait_cmd}. Don't sit in a turn waiting; the loop wakes you when the job finishes.
 - Report: `## For the human` (see Writing for the human: Context first, then what you did and learned) · `## For the team` (Did · Commits · Ran · Pre-registration / Results · Decisions · Next) · and only if needed `## Question for the human`.
 - Marker: `STATUS: STEP_DONE | DIRECTIVE_DONE | WAITING | NEEDS_HUMAN: <reason>`.
@@ -533,13 +737,13 @@ You never message the other agents; everything goes through files in `{LOOP}/`. 
 ## PLANNER
 {r['planner']}
 - **Workstreams:** the first workstream always goes to team t1. Keep a workstream's name to let its team continue; drop it to end it (its work is merged).
-- **Messages from the human:** answer them plainly (see Writing for the human) and turn requests into the actions your task card lists.
-
+- **Messages from the human:** answer them plainly (see Writing for the human) and turn requests into the actions your task card lists.{planner_rec}
+{record}
 ## PLAN.md format
 ```
 # Plan P###
 ## Workstream: <short-name>
-### Objective
+{milestone_fmt}### Objective
 ### Why (the milestone or scientific goal it serves)
 ### Done when (concrete evidence: metrics, tests, figures)
 ### Out of scope
@@ -567,7 +771,7 @@ class Loop:
         self.server = None
         self.gui, self.gui_url = None, None
         self.holds: dict = {}          # agent id -> hold expiry (0 = until released): the human is typing to it
-        self.rules, self.rules_sig = load_rules(), rules_signature()
+        self.rules, self.rules_sig = load_rules(), (rules_signature(), self.record_on())
         self.sock_ino = None
         self.starting = False
         self.rebuild_agents()
@@ -715,8 +919,9 @@ class Loop:
         return True
 
     def refresh_rules(self) -> None:
-        """Pick up edits to rules/*.md: rewrite PROTOCOL.md; header() tells each agent to re-read it."""
-        sig = rules_signature()
+        """Pick up edits to rules/*.md, or a project record appearing: rewrite PROTOCOL.md; header() tells each agent to
+        re-read it."""
+        sig = (rules_signature(), self.record_on())
         if sig == self.rules_sig:
             return
         with self.lock:
@@ -1035,6 +1240,8 @@ class Loop:
             self.replies[qid] = queue.Queue()
             self.save()
         flagged = time.time()
+        self.feed_add({"kind": "question", "id": qid, "agent": a.label, "team": a.team, "reason": reason,
+                       "question": question[:3000]})
         end = "" if reason.rstrip().endswith((".", "?", "!")) else "."
         self.alert(f"{a.label} needs you ({qid}): {reason.rstrip()}{end} Answer it in the {APP_TITLE} app, or talk "
                    f"to '{a.name}' directly.")
@@ -1070,6 +1277,13 @@ class Loop:
                 raise ValueError(f"no open question {qid} (open: {', '.join(x['id'] for x in pend)})")
             self.replies[q["id"]].put(text)
         self.say_convo("you", f"Answer to {q['id']}: {text}")
+        self.feed_add({"kind": "answer", "id": q["id"], "agent": q["agent"], "answer": text})
+        if self.record_on():  # the human's answers become decisions in the record
+            team = q["agent"].split("-")[0] if q["agent"] != "planner" else None
+            self.hold_record("", [{"do": "decision", "kind": "answer", "qid": q["id"], "agent": q["agent"],
+                                   "question": q.get("question", "")[:2000], "answer": text,
+                                   "milestone": self.team(team).get("milestone") if team in self.st["teams"] else None,
+                                   "by": "human", "t": time.time(), "eid": secrets.token_hex(6)}])
         return f"Sent to {q['agent']} ({q['id']})."
 
     def resolve_human(self, a: Agent, card: Path, out: Path, key: str, value: str, detail: str, default: str):
@@ -1153,6 +1367,306 @@ class Loop:
             return "a checkpoint will run after the teams' current steps"
         return "noted"
 
+    # ── the project record (research/): only the loop writes it, at checkpoints, while every team is parked ──
+    def record_on(self) -> bool:
+        return self.p.milestones.exists()
+
+    def milestones(self) -> list:
+        return parse_milestones(read_text(self.p.milestones))
+
+    def load_claims(self) -> dict:
+        out = {}
+        for line in read_text(self.p.claims).splitlines():
+            try:
+                c = json.loads(line)
+                out[c["id"]] = c
+            except (json.JSONDecodeError, KeyError, TypeError):
+                continue
+        return out
+
+    def pending_record(self) -> list:
+        try:
+            return json.loads(self.p.pending.read_text()).get("events", [])
+        except (OSError, json.JSONDecodeError, AttributeError):
+            return []
+
+    def hold_record(self, src: str, changes: list) -> None:
+        """Hold record changes for the next checkpoint. Changes from the same report replace those held from it before
+        (a turn that re-ran)."""
+        with self.lock:
+            kept = [e for e in self.pending_record() if not (src and e.get("src") == src)]
+            save_json(self.p.pending, {"events": kept + changes})
+
+    def evidence_kind(self, ref: str, cwd: Path):
+        """'result', 'file' or 'commit' if `ref` names one (seen from the agent's working directory), else None."""
+        for f in {self.p.results, cwd / RESULTS_FILE}:
+            for line in read_text(f).splitlines():
+                try:
+                    if str(json.loads(line).get("id")) == ref:
+                        return "result"
+                except (json.JSONDecodeError, AttributeError):
+                    continue
+        p = (cwd / ref).resolve()
+        if str(p).startswith(str(cwd.resolve()) + os.sep) and p.exists():
+            return "file"
+        if re.fullmatch(r"[0-9a-f]{7,40}", ref) and is_git(cwd) and git_ok(cwd, "cat-file", "-e", ref + "^{commit}"):
+            return "commit"
+        return None
+
+    def record_problem(self, a: Agent, c: dict, milestones: set, claims: set):
+        key = c["key"]
+        if key == "CLAIM_STATUS":
+            who = CLAIM_STATUS_CAN.get(c["status"], ())
+            if a.role not in who:
+                return (f"only the {' or the '.join(ROLE_TITLE[x].lower() for x in who)} can mark a claim "
+                        f"{c['status']}")
+        elif a.role not in RECORD_CAN[key]:
+            return f"the {ROLE_TITLE[a.role].lower()} can't write {key} lines"
+        if "milestone" in c and c["milestone"] not in milestones:
+            return f"there's no milestone {c['milestone']} in {RECORD_DIR}/MILESTONES.md"
+        if key == "CLAIM_NEW" and c["claim"] in claims:
+            return f"a claim {c['claim']} already exists: give the new one its own id, or use CLAIM_EVIDENCE or " \
+                   "CLAIM_STATUS for the existing one"
+        if key in ("CLAIM_EVIDENCE", "CLAIM_STATUS") and c["claim"] not in claims:
+            return f"there's no claim {c['claim']} (a new claim needs a CLAIM_NEW line first)"
+        if key == "CLAIM_EVIDENCE":
+            c["kind"] = self.evidence_kind(c["ref"], a.cwd)
+            if not c["kind"]:
+                return "evidence must be a result id from the experiment registry, a file path, or a commit"
+        return None
+
+    def check_record(self, a: Agent, text: str, src: str, where: dict):
+        """The record lines in a report -> (changes ready to hold, [(line, problem)])."""
+        changes, problems = parse_record_lines(text)
+        milestones = {m["id"] for m in self.milestones()}
+        claims = set(self.load_claims()) | {e["claim"] for e in self.pending_record()
+                                            if e.get("do") == "claim_new" and e.get("src") != src}
+        ok = []
+        for c in changes:
+            why = self.record_problem(a, c, milestones, claims)
+            if why:
+                problems.append((c["line"], why))
+                continue
+            if c["do"] == "claim_new":
+                claims.add(c["claim"])
+            ok.append(dict(c, by=a.label, role=a.role, src=src, t=time.time(), eid=secrets.token_hex(6), **where))
+        return ok, problems
+
+    def scan_record(self, a: Agent, out: Path, where: dict) -> None:
+        """Hold the record lines in an agent's report for the next checkpoint, after one fix request for wrong ones."""
+        if not self.record_on():
+            return
+        src = rel(out, self.repo)
+        changes, problems = self.check_record(a, read_text(out), src, where)
+        if problems:
+            self.ev(f"{a.label}: {len(problems)} record line(s) with problems; asking it to fix them")
+            self.followup(a, f"Some record lines in `{self.R(a, out)}` have problems: "
+                          + "; ".join(f"`{line}` ({why})" for line, why in problems)
+                          + ". Fix or remove those lines (formats under \"The project record\" in PROTOCOL.md). Keep "
+                            "the rest of the file as it is, including its last line. Then stop.")
+            changes, problems = self.check_record(a, read_text(out), src, where)
+            for line, why in problems:
+                self.ev(f"{a.label}: dropped a record line ({why}): {line[:160]}")
+        self.hold_record(src, changes)
+        if changes:
+            self.ev(f"{a.label}: {len(changes)} record change(s) held for the next checkpoint")
+
+    def apply_change(self, c: dict, claims: dict, ms_text: str, decisions: list) -> str:
+        """Apply one held change to the claims and decisions (in place) and to the milestones text (returned)."""
+        do = c["do"]
+        stamp = {"by": c.get("by", "human"), "t": c.get("t", time.time())}
+        stamp.update({k: c[k] for k in ("team", "step", "checkpoint") if c.get(k) is not None})
+        if do == "claim_new":
+            if c["claim"] in claims:
+                raise ValueError(f"claim {c['claim']} already exists")
+            claims[c["claim"]] = {"id": c["claim"], "milestone": c["milestone"], "statement": c["text"],
+                                  "status": "proposed", "evidence": [], "history": [dict(stamp, status="proposed",
+                                                                                         why="")]}
+        elif do in ("claim_evidence", "claim_status"):
+            cl = claims.get(c["claim"])
+            if not cl:
+                raise ValueError(f"there's no claim {c['claim']}")
+            if do == "claim_evidence":
+                if not any(e["ref"] == c["ref"] for e in cl["evidence"]):
+                    cl["evidence"].append(dict(stamp, kind=c["kind"], ref=c["ref"]))
+            else:
+                cl["status"] = c["status"]
+                cl["history"].append(dict(stamp, status=c["status"], why=c["why"]))
+        elif do == "milestone_status":
+            ms_text = set_milestone_status(ms_text, c["milestone"], c["status"])
+            decisions.append(dict(stamp, kind="milestone_status", milestone=c["milestone"], status=c["status"],
+                                  why=c["why"]))
+        elif do == "milestones_replace":
+            prob = milestones_problem(c["text"])
+            if prob:
+                raise ValueError(f"the approved milestones can't be used: {prob}")
+            new, prop = c["text"], {m["id"]: m["status"] for m in parse_milestones(c["text"])}
+            base = {m["id"]: m["status"] for m in parse_milestones(c.get("base", ""))}
+            for m in parse_milestones(ms_text):  # a status changed since the proposal was written stays changed,
+                b = base.get(m["id"])           # unless the proposal itself changes that status
+                if b and m["status"] != b and prop.get(m["id"]) == b:
+                    new = set_milestone_status(new, m["id"], m["status"])
+            ms_text = new
+            decisions.append(dict(stamp, kind="milestones_changed", proposal=c["proposal"], why=c.get("why", "")))
+        elif do == "decision":
+            decisions.append(dict(stamp, **{k: c[k] for k in ("kind", "qid", "agent", "question", "answer",
+                                                               "milestone", "proposal", "why") if k in c}))
+        else:
+            raise ValueError(f"unknown change '{do}'")
+        return ms_text
+
+    def apply_record(self, k: int) -> list:
+        """At a checkpoint: apply the held changes to research/ and commit it. Returns the changes applied."""
+        if not self.record_on():
+            return []
+        with self.lock:
+            changes = sorted(self.pending_record(), key=lambda c: c.get("t", 0))
+        claims, ms_old = self.load_claims(), read_text(self.p.milestones)
+        ms_text, decisions, skipped = ms_old, [], []
+        for c in changes:
+            try:
+                ms_text = self.apply_change(c, claims, ms_text, decisions)
+            except (ValueError, KeyError) as e:
+                skipped.append(f"{c.get('line') or c.get('do')}: {e}")
+        if changes:
+            self.p.claims.write_text("".join(json.dumps(c) + "\n" for c in claims.values()))
+        if ms_text != ms_old:
+            self.p.milestones.write_text(ms_text)
+        if decisions:
+            with self.p.decisions.open("a") as f:
+                f.writelines(json.dumps(d) + "\n" for d in decisions)
+        md = render_claims_md(list(claims.values()), parse_milestones(ms_text))
+        if read_text(self.p.claims_md) != md:
+            self.p.claims_md.write_text(md)
+        with self.lock:
+            done = {c.get("eid") for c in changes}
+            save_json(self.p.pending, {"events": [c for c in self.pending_record() if c.get("eid") not in done]})
+        self.p.cp(k).mkdir(parents=True, exist_ok=True)
+        save_json(self.p.cp(k) / "record-applied.json", {"changes": changes, "skipped": skipped})
+        for s in skipped:
+            self.ev(f"record: skipped a change ({s})")
+        if self.commit_record(f"loop: update the project record at checkpoint c{k:02d}"):
+            self.ev(f"c{k:02d}: the project record was updated ({len(changes)} change(s)) and committed")
+            for tid in self.active_teams():  # parallel teams' clones pick up the new record
+                if tid != LEAD and (self.team_dir(tid) / ".git").exists():
+                    note = self.sync_clone(tid)
+                    if note:
+                        self.ev(note)
+        return changes
+
+    def commit_record(self, msg: str) -> bool:
+        """Commit research/ (and only research/) in the main checkout, if it changed."""
+        if not (is_git(self.repo) and self.p.record.exists()):
+            return False
+        try:
+            if not git(self.repo, "status", "--porcelain", "--", RECORD_DIR):
+                return False
+            git(self.repo, "add", "--", RECORD_DIR)
+            git(self.repo, "commit", "-q", "-m", msg, "--", RECORD_DIR)
+            return True
+        except RuntimeError as e:
+            self.ev(f"couldn't commit the project record: {' '.join(str(e).split())[:200]}")
+            return False
+
+    def check_proposal(self, a: Agent, k: int, since: float) -> None:
+        """Register the planner's proposed milestones (if it wrote any this checkpoint) for the human to decide."""
+        f = self.p.cp(k) / "milestones-proposed.md"
+        if not self.record_on() or not f.exists() or mtime(f) < since - 1:
+            return
+        if any(p.get("checkpoint") == k for p in self.st.get("proposals", [])):
+            return  # registered already (the checkpoint re-ran)
+        prob = milestones_problem(read_text(f))
+        if prob:
+            self.followup(a, f"Your proposed milestones in `{self.R(a, f)}` can't be used: {prob}. Fix the file (the "
+                             "format of MILESTONES.md: `## M<n>: <title>` sections with Status, Objective and Done when "
+                             "lines), then stop.")
+            prob = milestones_problem(read_text(f))
+            if prob:
+                self.ev(f"the planner's milestone proposal was dropped ({prob})")
+                return
+        why = strip_markers(section(read_text(self.p.cp(k) / "planner.md"), "Milestone proposal"))
+        with self.lock:
+            self.st["proposal_seq"] = self.st.get("proposal_seq", 0) + 1
+            pid = f"mp{self.st['proposal_seq']}"
+            self.st.setdefault("proposals", []).append({"id": pid, "checkpoint": k, "status": "pending",
+                                                        "t": time.time(), "why": why[:3000] or "(no reasons given)",
+                                                        "text": read_text(f), "base": read_text(self.p.milestones)})
+            self.save()
+        self.feed_add({"kind": "proposal", "id": pid, "checkpoint": k, "why": why[:3000]})
+        first = (why.splitlines() or [""])[0].strip(" -#")
+        self.alert(f"The planner proposes a change to the milestones ({pid})" + (f": {first[:160]}" if first else "")
+                   + f". Approve it with /approve {pid}, or reject it with /reject {pid} <why>.")
+
+    def decide_proposal(self, pid: str, approve: bool, why: str = "") -> str:
+        with self.lock:
+            p = next((x for x in self.st.get("proposals", []) if x["id"] == pid.lower().strip("#")), None)
+            if not p or p["status"] != "pending":
+                open_ = [x["id"] for x in self.st.get("proposals", []) if x["status"] == "pending"]
+                raise ValueError(f"no open milestone proposal {pid}" + (f" (open: {', '.join(open_)})" if open_ else ""))
+            p.update(status="approved" if approve else "rejected", decided=time.time(), decision_why=why)
+            self.st["tells"].setdefault("planner", []).append(
+                f"The human {'approved' if approve else 'rejected'} your milestone proposal {p['id']}"
+                + (f": {why}" if why else "") + (". The new milestones take effect at the next checkpoint."
+                                                  if approve else "."))
+            self.save()
+        change = {"by": "human", "t": time.time(), "eid": secrets.token_hex(6), "proposal": p["id"]}
+        if approve:
+            change.update(do="milestones_replace", text=p["text"], base=p.get("base", ""), why=why or p["why"][:500])
+        else:
+            change.update(do="decision", kind="proposal_rejected", why=why)
+        self.hold_record("", [change])
+        self.feed_add({"kind": "proposal_decided", "id": p["id"], "approved": approve, "why": why})
+        return (f"{'Approved' if approve else 'Rejected'} {p['id']}."
+                + (" The new milestones take effect at the next checkpoint." if approve else ""))
+
+    def feed_add(self, entry: dict) -> None:
+        """One line in the lasting feed of what happened (steps, checkpoints, questions, answers)."""
+        try:
+            with self.lock, self.p.feed.open("a") as f:
+                f.write(json.dumps(dict(entry, t=time.time())) + "\n")
+        except OSError as e:
+            log.error("couldn't write to the feed: %s", e)
+
+    def results_since(self, tid: str, mark: int) -> list:
+        """Ids of the experiment-registry lines this team added after line `mark`."""
+        out = []
+        for line in read_text(self.team_dir(tid) / RESULTS_FILE).splitlines()[mark:]:
+            try:
+                r = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(r, dict) and r.get("team", tid) == tid and r.get("id"):
+                out.append(str(r["id"]))
+        return out
+
+    def step_feed(self, tid: str, n: int, verdicts: dict) -> None:
+        t, wd, d = self.team(tid), self.team_dir(tid), self.step_dir(tid, n)
+        commits = []
+        if t.get("phase_head") and is_git(wd):
+            try:
+                commits = git(wd, "log", "--format=%h %s", "-n", "30", f"{t['phase_head']}..HEAD").splitlines()
+            except RuntimeError:
+                pass
+        src = rel(d, self.repo) + os.sep
+        self.feed_add({"kind": "step", "team": tid, "step": n, "workstream": t.get("workstream"),
+                       "milestone": t.get("milestone"), "directive": t.get("directive"),
+                       "status": t.get("coder_status"), "verdicts": verdicts,
+                       "summary": strip_markers(section(read_text(d / "coder.md"), "For the human")),
+                       "commits": commits, "results": self.results_since(tid, t.get("results_mark") or 0),
+                       "record": [c["line"] for c in self.pending_record() if str(c.get("src", "")).startswith(src)]})
+
+    def record_summary(self) -> dict:
+        """For the dashboard: the milestones, claim counts, held changes and open proposals."""
+        if not self.record_on():
+            return {"on": False}
+        counts: dict = {}
+        for c in self.load_claims().values():
+            counts[c.get("status", "?")] = counts.get(c.get("status", "?"), 0) + 1
+        return {"on": True, "milestones": [{k: m[k] for k in ("id", "title", "status")} for m in self.milestones()],
+                "claims": counts, "pending": len(self.pending_record()),
+                "proposals": [{k: p[k] for k in ("id", "checkpoint", "why")} for p in self.st.get("proposals", [])
+                              if p["status"] == "pending"]}
+
     # ── task cards ──
     def header(self, a: Agent, title: str, fresh: bool) -> list:
         ld = self.loop_dir(a.team)
@@ -1165,11 +1679,16 @@ class Loop:
             lines += ["**Fresh context.** This is your first task in this loop, or your context was just reset. "
                       "Before anything else, read:",
                       f"- `{self.R(a, ld / 'PROTOCOL.md')}`: how the loop works and your role"]
-            for path, what in ((ld / "NOTEBOOK.md", "goals and progress so far"),
+            rd = a.cwd / RECORD_DIR
+            for path, what in ((rd / "GOALS.md", "the project's scientific goals"),
+                               (rd / "MILESTONES.md", "the milestones and their status"),
+                               (rd / "CLAIMS.md", "the claims so far, with their evidence"),
+                               (ld / "NOTEBOOK.md", "goals and progress so far" if not self.record_on() else
+                                "progress so far"),
                                (ld / ("PLAN.md" if a.role == "planner" else "DIRECTIVE.md"),
                                 "the current plan" if a.role == "planner" else "your team's directive"),
                                (ld / "NOTES.md", "standing instructions from the human (they override the protocol)")):
-                if path.exists():
+                if path.exists() and (self.record_on() or path.parent != rd):
                     lines.append(f"- `{self.R(a, path)}`: {what}")
             lines.append("")
         elif notes_m > self.st["notes_seen"].get(a.id, 0.0):
@@ -1200,6 +1719,23 @@ class Loop:
                 return c["tag"]
         return None
 
+    def record_lines(self, a: Agent) -> list:
+        """Task-card context about the project record, if there is one."""
+        if not self.record_on():
+            return []
+        rd = a.cwd / RECORD_DIR
+        mid = self.team(a.team).get("milestone") if a.team else None
+        title = next((m["title"] for m in self.milestones() if m["id"] == mid), "")
+        return ([f"- Your team's milestone: **{mid}: {title}** (in `{self.R(a, rd / 'MILESTONES.md')}`)"] if mid else [])\
+            + [f"- The project record: `{self.R(a, rd / 'GOALS.md')}`, `{self.R(a, rd / 'MILESTONES.md')}`, "
+               f"`{self.R(a, rd / 'CLAIMS.md')}` (read-only; you change it with record lines, see \"The project "
+               "record\" in PROTOCOL.md)"]
+
+    def record_part(self) -> list:
+        """The `## Record` item of a task card's Write block, if there's a project record."""
+        return (["`## Record`: record lines for the claims this touches (only if it touches any; see \"The project "
+                 "record\" in PROTOCOL.md for the formats and who may write what)"] if self.record_on() else [])
+
     def goal_lines(self, a: Agent) -> list:
         lines = ["- Goal files: " + (", ".join(f"`{g}`" for g in self.st["goal_files"]) or "none")]
         if self.p.kickoff.exists():
@@ -1227,7 +1763,7 @@ class Loop:
             L += [f"**Your background job** (`WAIT_FOR: {wr['kind']} {wr['target']}`) {what}.", ""]
             t["wait_result"] = None
         L += ["## Context", f"- Your directive: `{self.R(a, ld / 'DIRECTIVE.md')}` ({self.directive_label(tid)})",
-              f"- Project notebook: `{self.R(a, ld / 'NOTEBOOK.md')}`"]
+              f"- Project notebook: `{self.R(a, ld / 'NOTEBOOK.md')}`"] + self.record_lines(a)
         if t.get("last_step"):
             prev = self.step_dir(tid, t["last_step"])
             reviews = sorted(r for r in prev.glob("review-*.md") if not r.name.endswith(".task.md"))
@@ -1244,6 +1780,7 @@ class Loop:
         L += self.write_block(a, self.step_dir(tid, n) / "coder.md", "STATUS", [
             f"`## For the human`: a short summary. {self.reminder}",
             "`## For the team`: Did · Commits · Ran · Pre-registration / Results · Decisions · Next",
+            *self.record_part(),
             "only if you critically need the human: `## Question for the human` (Context, the question, the options "
             "and their trade-offs, your recommendation), and end with NEEDS_HUMAN",
             "WAITING needs a `WAIT_FOR: file <path>` line just above the STATUS line"
@@ -1259,7 +1796,7 @@ class Loop:
               f"- The coder's report: `{self.R(a, d / 'coder.md')}`. Review the commits and results it lists "
               f"(`git show`, `git diff`), and check its claims against `{RESULTS_FILE}` and the artifacts.",
               f"- The team's directive: `{self.R(a, ld / 'DIRECTIVE.md')}` ({self.directive_label(tid)}).",
-              *self.rule_lines(role)]
+              *self.record_lines(a), *self.rule_lines(role)]
         if t.get("last_step"):
             prev = self.step_dir(tid, t["last_step"]) / f"review-{role}.md"
             if prev.exists():
@@ -1269,7 +1806,8 @@ class Loop:
         L += self.orders_block()
         L += self.write_block(a, d / f"review-{role}.md", "VERDICT", [
             "MUST FIX (correctness and validity only) · SHOULD FIX · Notes · optionally Suggested next",
-            f"`## For the human` only if something here changes the big picture for the human. {self.reminder}"])
+            f"`## For the human` only if something here changes the big picture for the human. {self.reminder}",
+            *self.record_part()])
         return "\n".join(L) + "\n"
 
     def cp_review_card(self, tid: str, role: str, k: int, fresh: bool) -> str:
@@ -1279,7 +1817,7 @@ class Loop:
         if k == 0:
             L += ["## Starting assessment (checkpoint c00)",
                   "A new loop run is starting. The project may be brand new or already partway done. Assess the "
-                  "repository against its goals:"] + self.goal_lines(a)
+                  "repository against its goals:"] + self.goal_lines(a) + self.record_lines(a)
             L += ["- The code, `git log`, tests, and any existing results or outputs"]
             for pm in self.st.get("prior", []):
                 L.append(f"- Material from earlier loop runs: `{pm}` (its NOTEBOOK.md, if present, summarizes it)")
@@ -1293,6 +1831,7 @@ class Loop:
                   f"Why now: {self.st['checkpoint']['reason']}.", "Inputs:",
                   f"- `{self.R(a, ld / 'NOTEBOOK.md')}`; your directive `{self.R(a, ld / 'DIRECTIVE.md')}` "
                   f"({self.directive_label(tid)})"] + self.goal_lines(a)
+            L += self.record_lines(a)
             L += [f"- Your team's steps since the last checkpoint: {steps}",
                   f"- `{RESULTS_FILE}`; `git log{(' ' + tag + '..HEAD') if tag and tid == LEAD else ''}`", ""]
             L += (["Answer as the bug reviewer: is the code healthy enough to build on? Tests, reproducibility, fragile "
@@ -1304,7 +1843,8 @@ class Loop:
                   "honest read.", ""]
         L += self.orders_block()
         L += self.write_block(a, self.cp_dir(tid, k) / f"review-{role}.md", "ASSESSMENT", [
-            f"optionally `## For the human` with anything the human should know. {self.reminder}"])
+            f"optionally `## For the human` with anything the human should know. {self.reminder}",
+            *self.record_part()])
         return "\n".join(L) + "\n"
 
     def planner_card(self, k: int, fresh: bool) -> str:
@@ -1336,6 +1876,17 @@ class Loop:
               f"- `{RESULTS_FILE}`; `git log`", f"- `{self.R(a, self.p.notes)}`" if self.p.notes.exists() else ""]
         for pm in (self.st.get("prior", []) if k == 0 else []):
             L.append(f"- Material from earlier loop runs: `{pm}`")
+        rec = self.record_on()
+        if rec:
+            L += self.record_lines(a) + [f"- The human's decisions so far: `{self.R(a, self.p.decisions)}`"
+                                         if self.p.decisions.exists() else None]
+            held = self.pending_record()
+            if held:
+                L.append("- Record changes from the agents and the human since the last checkpoint (the loop applies "
+                         "them when this checkpoint finishes):")
+                L += [f"  - {c.get('by', 'human')}: `{c['line']}`" if c.get("line") else
+                      f"  - {c.get('by', 'human')}: {c['do'].replace('_', ' ')} {c.get('proposal', '')}".rstrip()
+                      for c in held[-40:]]
         L += ["", "### How to plan",
               "- You own direction (see PLANNER in PROTOCOL.md). Weigh the reviewers' assessments as evidence; take "
               "correctness and validity problems seriously, but don't adopt their caution on direction by default. "
@@ -1343,17 +1894,30 @@ class Loop:
               f"- {cap} The first workstream goes to team t1 (the main checkout). Keep a workstream's name to let its "
               "team continue; drop it to end it. Parallelize only genuinely independent, substantial work.", ""]
         L += self.orders_block()
+        notebook = ("Progress with evidence, Findings, Decisions, Open questions; the goals, milestones and claims are "
+                    f"in `{RECORD_DIR}/`, so refer to them by id instead of copying them" if rec else
+                    "Goals, Milestone status, Progress with evidence, Findings, Decisions, Open questions")
         L += ["## Do, in order",
               f"1. {'Create' if not self.p.notebook.exists() else 'Update'} `{self.R(a, self.p.notebook)}` (sections: "
-              "Goals, Milestone status, Progress with evidence, Findings, Decisions, Open questions; under ~200 lines, "
-              "condensing older history).",
+              f"{notebook}; under ~200 lines, condensing older history).",
               f"2. Write plan **{nxt}** to `{self.R(a, self.p.plan)}` in the format in PROTOCOL.md: one "
-              "`## Workstream: <short-name>` section per team.",
-              "3. Write your report (below).", ""]
+              "`## Workstream: <short-name>` section per team" + (", each with the `### Milestone` it advances."
+                                                                    if rec else "."),
+              "3. Write your report (below)." + (" If a milestone's status changed, add a MILESTONE_STATUS line for it."
+                                                  if rec else ""), ""]
+        if rec:
+            L += [f"If the milestones themselves should change (a new one, a split, different \"done when\" criteria, "
+                  f"one to drop), don't edit `{RECORD_DIR}/MILESTONES.md`. Write the complete proposed file to "
+                  f"`{self.R(a, self.p.cp(k) / 'milestones-proposed.md')}` and explain the change and your reasons in a "
+                  "`## Milestone proposal` section of your report. The human approves or rejects it; until then, plan "
+                  "within the current milestones.", ""]
         L += self.write_block(a, self.p.cp(k) / "planner.md", "PLAN", [
             f"`## For the human`: the checkpoint digest: Context, what we learned, what changed in the plan and why, "
             f"and what each team does next. {self.reminder}",
-            "`## For the team`: your reasoning, including where you overruled a reviewer and why"])
+            "`## For the team`: your reasoning, including where you overruled a reviewer and why",
+            *(["`## Record`: MILESTONE_STATUS lines for milestones whose status changed, and any claims you propose "
+               "or retract (only if any)", "`## Milestone proposal`: only if you propose new milestones"]
+              if rec else [])])
         return "\n".join([x for x in L if x is not None]) + "\n"
 
     # ── team phases (each team runs in its own thread) ──
@@ -1364,6 +1928,7 @@ class Loop:
                 t["step"] = self.st["next_step"]
                 self.st["next_step"] += 1
                 t["phase_head"] = git_head(self.team_dir(tid))
+                t["results_mark"] = len(read_text(self.team_dir(tid) / RESULTS_FILE).splitlines())
                 self.save()
         n = t["step"]
         d = self.step_dir(tid, n)
@@ -1371,6 +1936,7 @@ class Loop:
         v, det, _ = self.marker_turn(a, card, lambda f: self.coder_card(tid, n, f), out, "STATUS", "STEP_DONE",
                                      f"step {n}")
         v, det = self.resolve_human(a, card, out, "STATUS", v, det, "STEP_DONE")
+        self.scan_record(a, out, {"team": tid, "step": n})
         w = None
         if v == "WAITING":
             for attempt in range(2):
@@ -1413,8 +1979,10 @@ class Loop:
             a = self.agent_of(tid, role)
             v, det = self.resolve_human(a, d / f"review-{role}.task.md", d / f"review-{role}.md", "VERDICT", v, det,
                                         "OK")
+            self.scan_record(a, d / f"review-{role}.md", {"team": tid, "step": n})
             verdicts[role] = v
         self.ev(f"{tid} step {n}: " + ", ".join(f"{r} {v}" for r, v in verdicts.items()))
+        self.step_feed(tid, n, verdicts)
         with self.lock:
             h = t["health"]
             h["both_changes_streak"] = h["both_changes_streak"] + 1 if all(
@@ -1607,6 +2175,7 @@ class Loop:
         for (tid, role, a, d), (v, det, _) in zip(meta, self.parallel(jobs)):
             v, det = self.resolve_human(a, d / f"review-{role}.task.md", d / f"review-{role}.md", "ASSESSMENT", v, det,
                                         "ON_TRACK")
+            self.scan_record(a, d / f"review-{role}.md", {"team": tid, "checkpoint": k})
             self.ev(f"c{k:02d}: {tid} {role} -> {v} {det}".rstrip())
 
     def cp_planner(self, k: int) -> str:
@@ -1621,6 +2190,8 @@ class Loop:
         v, det, _ = self.marker_turn(a, card, lambda f: self.planner_card(k, f), out, "PLAN", "CONTINUE",
                                      f"checkpoint c{k:02d} plan")
         v, det = self.resolve_human(a, card, out, "PLAN", v, det, "CONTINUE")
+        self.scan_record(a, out, {"checkpoint": k})
+        self.check_proposal(a, k, started)
         if v == "COMPLETE":
             return v
 
@@ -1638,6 +2209,7 @@ class Loop:
         while True:
             prob = plan_problem()
             if not prob:
+                self.check_plan_milestones(a)
                 return v
             if not asked:
                 asked = True
@@ -1653,9 +2225,29 @@ class Loop:
                 self.followup(a, f"The human says: {reply} Now write a valid plan to `{self.R(a, self.p.plan)}`.")
             started = 0.0  # a plan the human fixed by hand counts too
 
+    def plan_milestones_problem(self):
+        known = {m["id"] for m in self.milestones()}
+        bad = [name for _, name, body in parse_plan(read_text(self.p.plan))
+               if plan_milestone(body) not in known]
+        return (f"these workstreams don't name one of the milestones ({', '.join(sorted(known))}): "
+                + ", ".join(bad)) if bad else None
+
+    def check_plan_milestones(self, a: Agent) -> None:
+        """With a project record, every workstream names the milestone it advances (one fix request; then accepted)."""
+        if not self.record_on():
+            return
+        prob = self.plan_milestones_problem()
+        if prob:
+            self.followup(a, f"In `{self.R(a, self.p.plan)}`, {prob}. Give each workstream a `### Milestone` section "
+                             "with the id of the milestone it advances, then stop.")
+            prob = self.plan_milestones_problem()
+            if prob:
+                self.ev(f"the plan doesn't tie every workstream to a milestone ({prob})")
+
     def cp_apply(self, k: int) -> None:
         cp = self.st["checkpoint"]
         v = cp.get("plan_value", "CONTINUE")
+        applied = self.apply_record(k)  # before the tag, so the tag includes the record
         tag = None
         if is_git(self.repo) and git_head(self.repo):
             tag = f"hl-{self.st['run_id']}-c{k:02d}"
@@ -1711,7 +2303,7 @@ class Loop:
                 t.update(active=True, workstream=slug, title=name, steps_since_cp=0, cp_steps=[],
                          health=new_health(), error=None)
                 if body is not None:
-                    t.update(directive=label, new_directive=True)
+                    t.update(directive=label, new_directive=True, milestone=plan_milestone(body))
                 if changed or (RESET_AT_CHECKPOINT and k > 0):
                     for role in TEAM_ROLES:
                         self.st["agents"][f"{tid}.{role}"]["fresh"] = True
@@ -1728,6 +2320,14 @@ class Loop:
             if v == "COMPLETE":
                 self.st["phase"] = "done"
             self.save()
+        # in the feed now: the teams resume as soon as the checkpoint is cleared, even while new agents start
+        self.feed_add({"kind": "checkpoint", "id": k, "reason": cp["reason"], "plan": v, "tag": tag,
+                       "teams": {tid: {"workstream": w[0], "milestone": self.team(tid).get("milestone"),
+                                       "directive": self.team(tid).get("directive"), "new_directive": w[2] is not None}
+                                 for tid, w in sorted(assigned.items())},
+                       "merge_notes": cp.get("merge_notes") or [],
+                       "digest": strip_markers(section(read_text(self.p.cp(k) / "planner.md"), "For the human")),
+                       "record": [c.get("line") or c["do"].replace("_", " ") for c in applied]})
         for tid in self.active_teams():
             try:
                 self.ensure_team_agents(tid)
@@ -1770,6 +2370,9 @@ class Loop:
                 a["fresh"] = True
             for t in self.st["teams"].values():
                 t.update(wait=None, integrate=[])
+            # record changes from the abandoned work go too (the human's own decisions stay)
+            save_json(self.p.pending, {"events": [c for c in self.pending_record() if c.get("by") == "human"]})
+        self.feed_add({"kind": "rollback", "to": k, "kept_under": stamp})
         self.alert(f"rolled back to c{k:02d}; the abandoned work is kept under tags {stamp}*. Re-planning.")
 
     def archive_old(self) -> None:
@@ -2170,6 +2773,7 @@ class Loop:
             s["checkpoint_list"] = [{"id": c["id"], "tag": c.get("tag"), "reason": c.get("reason", ""),
                                      "plan": c.get("plan")} for c in self.st["checkpoints"][-12:]]
         s["summaries"] = self.summaries()
+        s["record"] = self.record_summary()
         return s
 
     # ── the dashboard (a local web page) ──
@@ -2305,6 +2909,12 @@ class Loop:
                 yield ok("\n".join(os_) or "No standing orders.")
             elif cmd == "cancel":
                 yield ok(self.cancel_order(args[0]))
+            elif cmd == "proposals":
+                ps = [p for p in self.st.get("proposals", []) if p["status"] == "pending"]
+                yield ok("\n\n".join(f"{p['id']} (from checkpoint c{p['checkpoint']:02d}):\n{p['why']}" for p in ps)
+                         or "No open milestone proposals.")
+            elif cmd in ("approve", "reject"):
+                yield ok(self.decide_proposal(args[0], cmd == "approve", " ".join(args[1:]).strip()))
             elif cmd == "restart":
                 a = self.find_agent(args[0])
                 with self.lock:
@@ -2419,7 +3029,8 @@ HELP_TEXT = """Plain text: answers the waiting question if there is one, otherwi
             (e.g. "stop once the new model beats the baseline", "what is team 2 doing?")
 #q3 <text>  answer a specific question        @<agent> <text>  talk to one agent (e.g. @t2-science ...)
 /status /brief /pause /resume /stop [now] /checkpoint [reason] /orders /cancel O2
-/tell <agent|group> <msg> /note <text> /restart <agent> /wake [team] /rollback cNN --yes /log [n]"""
+/tell <agent|group> <msg> /note <text> /restart <agent> /wake [team] /rollback cNN --yes /log [n]
+/proposals   /approve mp1 [why]   /reject mp1 <why>   the planner's proposed changes to the milestones"""
 
 
 GUI_HTML = r"""<!doctype html>
@@ -2764,6 +3375,7 @@ def base_state(run_id: str, repo: Path, prefix: str, branch, goals: list, prior:
                                "team": None, "fresh": True, "turns": 0, "pane": None}},
         "planner_health": new_health(), "orders": [], "order_seq": 0, "pending": [], "q_seq": 0,
         "msg_seq": 0, "convo": [], "tells": {}, "notes_seen": {}, "paused": False,
+        "proposals": [], "proposal_seq": 0,
     }
 
 
@@ -3152,7 +3764,8 @@ def main() -> int:
         return cmd_client("msg", [cmd[1:]] + argv[1:])
     aliases = {"reply": "say", "ask": "msg", "toggle-pause": "toggle"}
     if cmd in {"status", "brief", "say", "msg", "pause", "resume", "toggle", "stop", "checkpoint", "orders",
-               "cancel", "restart", "wake", "rollback", "log", "tell", "note"} | set(aliases):
+               "cancel", "restart", "wake", "rollback", "log", "tell", "note", "proposals", "approve",
+               "reject"} | set(aliases):
         cmd = aliases.get(cmd, cmd)
         if cmd == "stop" and "--now" in argv:
             argv = [a if a != "--now" else "now" for a in argv]

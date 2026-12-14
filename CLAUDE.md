@@ -20,6 +20,13 @@ Three kinds of processes, each independent of the others:
 - Messages from the human go to the planner, which writes a reply and `actions.json` (pause, resume, stop, checkpoint, tell, note, order, cancel_order, set checkpoint_every, restart). Standing orders are conditions the agents check, or events.
 - App-facing socket commands: `state` (the full dashboard, including `agents_info` with each agent's `held`), `hold <agent> <secs|0>`, `release <agent>`. `wait_hold()` runs at the start of `prompt_and_wait()` and `clear_context()`, then `settle()` waits for the agent to go idle, since it may still be answering the human.
 - The agents' rulebook (PROTOCOL.md) is assembled by `protocol_text()` from the judgment in `rules/*.md` (`load_rules()`; text in `<!-- -->` is stripped, and writing.md's leading `>` quote becomes the per-task reminder) plus the mechanics in code (markers, formats). `refresh_rules()` runs before each turn: if a rules file changed, it rewrites PROTOCOL.md, and `header()` tells each agent once to re-read it (`protocol_seen` in state). Reviewers' task cards include their rules file too. Keep mechanics in code and judgment in the files.
+- **Project record** (`research/` in the repo, on when `research/MILESTONES.md` exists; `record_on()`):
+  - Agents never write it. They put record lines in a `## Record` section of their reports (CLAIM_NEW / CLAIM_EVIDENCE / CLAIM_STATUS / MILESTONE_STATUS; `parse_record_lines`). `scan_record()` checks formats and permissions (`RECORD_CAN`, `CLAIM_STATUS_CAN`), sends one fix request, and holds the rest in `.herdr-loop/record-pending.json`.
+  - `apply_record()` applies held changes in `cp_apply` (before the tag, while every team is parked), regenerates CLAIMS.md, commits `research/` alone, and fast-forwards active clones. That keeps the main checkout clean between checkpoints, which merges need.
+  - Each workstream names its milestone (`### Milestone` in PLAN.md → `team["milestone"]`, with one fix request). Milestone changes come as the planner's proposal (`checkpoints/cNN/milestones-proposed.md`), which the human approves or rejects (`approve`/`reject` socket commands). An approved proposal keeps statuses changed since it was written.
+  - The human's answers are held as decisions. A rollback drops held changes except the human's.
+  - Without a record, PROTOCOL.md is word for word what it was before, and the task cards say nothing about a record (`dev/test_record.py` checks both).
+- **Feed** (`.herdr-loop/feed.jsonl`, `feed_add`): one line per step, checkpoint, question, answer, proposal and rollback, kept for good (it isn't archived). For the Research Feed in the app.
 - Settings: defaults at the top of the file; users override them in `herdr_loop_config.py` (gitignored; see the example file).
 
 ## herdr_app.py and app.html
@@ -35,6 +42,7 @@ Three kinds of processes, each independent of the others:
   - `FAKE_DELAY` sets seconds per prompt; `FAKE_MOUSE=1` turns on mouse reporting in `agent attach`.
   - `agent attach` is interactive (one writer, `--takeover`), asks the terminal the usual startup questions, and logs typed bytes to `$FAKE_DIR/typed-<agent>.log`.
   - `herdr server` just binds `$XDG_CONFIG_HOME/herdr/herdr.sock`.
+- `dev/test_record.py` runs unit checks plus two runs with the stand-in herdr (with and without a project record) in a temporary folder: `python3 dev/test_record.py --python python3.9`. Keep socket paths short (macOS allows about 104 characters).
 - Give tests their own `XDG_STATE_HOME` / `XDG_CONFIG_HOME`, and an `APP_PORT` in a test config, so they don't touch real loops or the app.
   - Also set `HERDR_SOCKET_PATH` to `$XDG_CONFIG_HOME/herdr/herdr.sock`. Without it the app also checks the real `~/.config/herdr/herdr.sock`, finds the real herdr running, and never starts the stand-in's server.
 - The UI has been driven with Playwright in Chrome. The real pywebview window was tested on Linux (Qt under Xvfb) through its DevTools port (`QTWEBENGINE_REMOTE_DEBUGGING`).

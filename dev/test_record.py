@@ -1,0 +1,387 @@
+#!/usr/bin/env python3
+"""Tests for the project record: unit checks, then runs with the stand-in herdr (dev/fake-herdr).
+
+    python3 dev/test_record.py [--python /usr/bin/python3] [--keep]
+
+Everything happens in a temporary folder with its own copy of the code, settings, state and herdr config, so it never
+touches your loops, the app or herdr. --python picks the interpreter for the loop (use a 3.9 to check compatibility);
+--keep leaves the folder behind for a look.
+"""
+import argparse
+import importlib.util
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+FAILS = []
+
+
+def check(cond, what):
+    print(("  ok    " if cond else "  FAIL  ") + what, flush=True)
+    if not cond:
+        FAILS.append(what)
+
+
+def load(path: Path, name: str):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def setup_code(tmp: Path) -> Path:
+    code = tmp / "code"
+    code.mkdir()
+    for f in ("herdr_loop.py", "herdr_app.py"):
+        shutil.copy2(REPO / f, code / f)
+    shutil.copytree(REPO / "rules", code / "rules")
+    shutil.copytree(REPO / "dev" / "fake-herdr", code / "fake-herdr")
+    (code / "herdr_loop_config.py").write_text("NOTIFY_MACOS = False\nCLEAR_WAIT_SEC = 0\nAPP_PORT = 18799\n")
+    return code
+
+
+MILESTONES = """# Milestones
+
+## M1: A trustworthy baseline
+- Status: planned
+- Objective: Measure the baseline on held-out data.
+- Done when:
+  - held-out accuracy is reported with three seeds
+  - the split is checked for leakage
+
+## M2: An ablation
+- Status: planned
+- Objective: Find which part of the model matters.
+- Done when: the ablation is run
+"""
+
+
+# ─────────────────────────────── unit checks ───────────────────────────────
+def unit(code: Path) -> None:
+    print("unit checks", flush=True)
+    H = load(code / "herdr_loop.py", "hl_new")
+    ms = H.parse_milestones(MILESTONES + "\n## M3. Later\n- Status: Active (since May)\nSome note.\n")
+    check([m["id"] for m in ms] == ["M1", "M2", "M3"], "milestones are read with their ids")
+    check(ms[0]["done_when"] == ["held-out accuracy is reported with three seeds", "the split is checked for leakage"],
+          "'done when' criteria are read from a nested list")
+    check(ms[1]["done_when"] == ["the ablation is run"] and ms[1]["status"] == "planned", "inline 'done when'")
+    check(ms[2]["status"] == "active" and ms[2]["notes"] == ["Some note."], "status words and notes")
+    check(H.milestones_problem(MILESTONES) is None, "a good milestones file has no problem")
+    check("twice" in (H.milestones_problem(MILESTONES + "## M1: again\n") or ""), "duplicate ids are a problem")
+    check("unknown status" in (H.milestones_problem("## M1: x\n- Status: someday\n") or ""), "bad status")
+    check("no `## M" in (H.milestones_problem("# nothing\n") or ""), "no milestones is a problem")
+    t2 = H.set_milestone_status(MILESTONES, "M2", "active")
+    check(H.parse_milestones(t2)[1]["status"] == "active" and H.parse_milestones(t2)[0]["status"] == "planned",
+          "set_milestone_status changes only that milestone")
+    check(t2.replace("- Status: active", "- Status: planned") == MILESTONES, "and leaves every other line as it was")
+    t3 = H.set_milestone_status("## M1: x\n- Objective: y\n", "M1", "done")
+    check(t3 == "## M1: x\n- Status: done\n- Objective: y\n", "set_milestone_status adds a missing Status line")
+    try:
+        H.set_milestone_status(MILESTONES, "M7", "done")
+        check(False, "an unknown milestone raises")
+    except ValueError:
+        check(True, "an unknown milestone raises")
+    check(H.plan_milestone("### Objective\nx\n### Milestone\nM2\n### Why\n") == "M2", "plan milestone on the next line")
+    check(H.plan_milestone("### Milestone: m3 (the ablation)\n") == "M3", "plan milestone on the heading line")
+    check(H.plan_milestone("### Why (the milestone it serves)\nM1\n") is None, "'Why (the milestone...)' isn't it")
+    good = ("intro\n## Record\n- `CLAIM_NEW: M1: acc-90: Accuracy: 90% on held-out data`\n"
+            "**CLAIM_EVIDENCE**: acc-90: runs/exp1/metrics.json\nCLAIM_STATUS: acc-90: supported: three seeds agree\n"
+            "MILESTONE_STATUS: m2: active: starting\nSTATUS: STEP_DONE\n")
+    ch, pr = H.parse_record_lines(good)
+    check(not pr and [c["key"] for c in ch] == ["CLAIM_NEW", "CLAIM_EVIDENCE", "CLAIM_STATUS", "MILESTONE_STATUS"],
+          "record lines in bullets, backticks and bold are read")
+    check(ch[0]["text"] == "Accuracy: 90% on held-out data" and ch[3]["milestone"] == "M2", "colons in the claim; M2")
+    bad = ("CLAIM_STATUS: acc-90: supported\nCLAIM_STATUS: acc-90: great: yes\nCLAIM_NEW: M1: Big Claim: x\n"
+           "CLAIM_NEW: one: x-1: y\nMILESTONE_STATUS: M1: finished: yes\nCLAIM_EVIDENCE: acc-90:\n")
+    ch, pr = H.parse_record_lines(bad)
+    check(not ch and len(pr) == 6, "six malformed record lines are all problems")
+    md = H.render_claims_md([{"id": "acc-90", "milestone": "M1", "statement": "s", "status": "supported",
+                              "evidence": [{"kind": "file", "ref": "a.txt"}],
+                              "history": [{"status": "supported", "by": "t1-science", "why": "ok"}]},
+                             {"id": "z", "milestone": "M8", "statement": "t", "status": "proposed", "evidence": [],
+                              "history": []}], H.parse_milestones(MILESTONES))
+    check("## M1: A trustworthy baseline" in md and "**acc-90** (supported)" in md and "file `a.txt`" in md
+          and "## M8: (not in MILESTONES.md)" in md, "CLAIMS.md groups claims by milestone")
+    check("STATUS" not in H.strip_markers("x\nCLAIM_NEW: M1: a: b\nSTATUS: STEP_DONE") and
+          "CLAIM_NEW" not in H.strip_markers("x\nCLAIM_NEW: M1: a: b"), "record lines stay out of summaries")
+
+    # without a record, the rulebook is word for word the one the previous version wrote
+    old = subprocess.run(["git", "show", "HEAD:herdr_loop.py"], cwd=REPO, capture_output=True, text=True).stdout
+    (code / "herdr_loop_head.py").write_text(old)
+    O = load(code / "herdr_loop_head.py", "hl_head")
+
+    class Fake:
+        st = {"goal_files": ["README.md"]}
+        N = 5
+
+        def record_on(self):
+            return False
+    a, b = Fake(), Fake()
+    a.rules, b.rules = H.load_rules(), O.load_rules()
+    check(H.protocol_text(a) == O.protocol_text(b), "without a record, PROTOCOL.md is unchanged from the last commit")
+
+
+# ─────────────────────────────── runs with the stand-in herdr ───────────────────────────────
+class Run:
+    def __init__(self, tmp: Path, code: Path, name: str, py: str, rules: dict, record: bool):
+        # short folder names: a Unix socket's path must stay under ~104 characters
+        self.dir, self.code, self.py = tmp / name, code, py
+        self.proj = self.dir / "proj"
+        for d in ("s", "c", "f"):
+            (self.dir / d).mkdir(parents=True)
+        self.proj.mkdir()
+        g = lambda *a: subprocess.run(["git", *a], cwd=self.proj, capture_output=True, text=True, check=True)
+        g("init", "-q", "-b", "main")
+        g("config", "user.name", "test")
+        g("config", "user.email", "test@example.com")
+        (self.proj / "README.md").write_text("# Toy project\nA baseline, then an ablation.\n")
+        if record:
+            (self.proj / "research").mkdir()
+            (self.proj / "research" / "GOALS.md").write_text("# Goals\n## Question\nDoes the toy model work?\n")
+            (self.proj / "research" / "MILESTONES.md").write_text(MILESTONES)
+        g("add", "-A")
+        g("commit", "-q", "-m", "init")
+        self.env = dict(os.environ, PATH=f"{code / 'fake-herdr'}{os.pathsep}{os.environ['PATH']}",
+                        FAKE_DIR=str(self.dir / "f"), XDG_STATE_HOME=str(self.dir / "s"),
+                        XDG_CONFIG_HOME=str(self.dir / "c"),
+                        HERDR_SOCKET_PATH=str(self.dir / "c" / "herdr" / "herdr.sock"),
+                        FAKE_DELAY="0.1", FAKE_RULES=json.dumps(rules))
+        for k in ("HERDR_SESSION", "HERDR_ENV"):
+            self.env.pop(k, None)
+        self.log = self.proj / ".herdr-loop" / "logs" / "loop.log"
+        self.proc = None
+
+    def start(self) -> None:
+        self.out = open(self.dir / "run.out", "w")
+        self.proc = subprocess.Popen([self.py, str(self.code / "herdr_loop.py"), "run", "--repo", str(self.proj),
+                                      "--yes", "--prompt", "Build a baseline, then an ablation.",
+                                      "--checkpoint-every", "2"], env=self.env, stdout=self.out,
+                                     stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=self.dir)
+
+    def cli(self, *args) -> str:
+        r = subprocess.run([self.py, str(self.code / "herdr_loop.py"), *args, "--repo", str(self.proj)],
+                           env=self.env, capture_output=True, text=True, timeout=60)
+        return r.stdout + r.stderr
+
+    def wait(self, pattern: str, timeout: float = 120) -> bool:
+        end = time.time() + timeout
+        while time.time() < end:
+            text = self.log.read_text(errors="replace") if self.log.exists() else ""
+            if re.search(pattern, text):
+                return True
+            if self.proc.poll() is not None:
+                print(f"  (the loop exited while waiting for {pattern!r}; its output ends:)")
+                print("    " + "\n    ".join((self.dir / "run.out").read_text(errors="replace").splitlines()[-15:]))
+                return False
+            time.sleep(0.3)
+        print(f"  (timed out waiting for {pattern!r}; last log lines:)")
+        print("    " + "\n    ".join((self.log.read_text(errors="replace") if self.log.exists() else "").splitlines()[-25:]))
+        return False
+
+    def stop(self) -> None:
+        if self.proc and self.proc.poll() is None:
+            self.cli("stop", "now")
+            try:
+                self.proc.wait(30)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+        self.out.close()
+
+    def git(self, *args, cwd=None) -> str:
+        return subprocess.run(["git", *args], cwd=cwd or self.proj, capture_output=True, text=True).stdout.strip()
+
+    def state(self) -> dict:
+        """The dashboard state, asked over the loop's control socket (as the app does)."""
+        sock = next((self.dir / "s" / "herdr-loop").glob("*.sock"))
+        s = socket.socket(socket.AF_UNIX)
+        s.connect(str(sock))
+        s.sendall((json.dumps({"cmd": "state", "args": []}) + "\n").encode())
+        with s.makefile("r") as f:
+            last = [json.loads(line) for line in f][-1]
+        s.close()
+        return last.get("state") or last
+
+    def calls(self) -> list:
+        return jsonl(self.dir / "f" / "calls.jsonl")
+
+
+def jsonl(f: Path) -> list:
+    return [json.loads(l) for l in f.read_text().splitlines() if l.strip()] if f.exists() else []
+
+
+def text(f: Path) -> str:
+    return f.read_text(errors="replace") if f.exists() else ""
+
+
+def run_with_record(tmp: Path, code: Path, py: str) -> None:
+    print("run with a project record (two parallel teams)", flush=True)
+    rules = {
+        "planner:c0": "PLAN:baseline=M1|MILESTONE_STATUS: M1: active: the baseline comes first",
+        "t1-coder:1": "CLAIM_NEW: M1: base-acc: The baseline reaches 90% held-out accuracy"
+                      "|CLAIM_EVIDENCE: base-acc: work/t1-coder-1.txt",
+        "t1-science:1": "CLAIM_STATUS: base-acc: supported: the held-out split is clean",
+        "t1-coder:2": "CLAIM_EVIDENCE: base-acc: work/t1-coder-2.txt"
+                      "|CLAIM_STATUS: base-acc: refuted: coders may not do this"
+                      "|CLAIM_EVIDENCE: no-such-claim: work/t1-coder-2.txt"
+                      "|CLAIM_EVIDENCE: base-acc: does/not/exist.txt"
+                      "|CLAIM_NEW: M1: base-acc: the same id again",
+        "t1-bugs:2": "NEEDS_HUMAN: which benchmark should the baseline use?",
+        "planner:c1": "PLAN:baseline=M1,ablation=M2|MILESTONE_STATUS: M2: active: the ablation starts"
+                      "|PROPOSE:add a milestone that checks the results replicate",
+        "t2-coder:*": "CLAIM_NEW: M2: abl-{step}: Removing the attention layer drops accuracy"
+                      "|CLAIM_EVIDENCE: abl-{step}: work/t2-coder-{step}.txt",
+        "t2-bugs:*": "CLAIM_STATUS: abl-{step}: contested: the split leaks test data",
+        "t1-science:c2": "CLAIM_STATUS: base-acc: contested: only one seed so far",
+        "planner:c2": "PLAN:baseline=none,ablation=M2",
+    }
+    r = Run(tmp, code, "a", py, rules, record=True)
+    r.start()
+    try:
+        ok = r.wait(r"needs you \(q1\)")
+        check(ok, "the bug reviewer's question reaches the human")
+        if ok:
+            check("Sent to t1-bugs" in r.cli("say", "#q1 Use the toy benchmark."), "the answer is delivered")
+        ok = r.wait(r"proposes a change to the milestones \(mp1\)")
+        check(ok, "the planner's milestone proposal reaches the human")
+        if ok:
+            check("Approved mp1" in r.cli("approve", "mp1", "replication matters"), "the proposal is approved")
+        check(r.wait(r"c03 done", 180), "the run gets through checkpoint c03")
+        rs = r.state().get("record", {})
+        check(rs.get("on") and [m["id"] for m in rs.get("milestones", [])] == ["M1", "M2", "M9"]
+              and rs.get("claims", {}).get("contested", 0) >= 2 and rs.get("proposals") == [],
+              "the dashboard state has the record summary")
+    finally:
+        r.stop()
+    p, rd = r.proj, r.proj / "research"
+    claims = {c["id"]: c for c in jsonl(rd / "claims.jsonl")}
+    b = claims.get("base-acc", {})
+    check(b.get("milestone") == "M1" and [h["status"] for h in b.get("history", [])] ==
+          ["proposed", "supported", "contested"], "base-acc: proposed, then supported, then contested")
+    check(b.get("status") == "contested" and b["history"][-1].get("checkpoint") == 2,
+          "the checkpoint review's contest is applied")
+    check(sorted(e["ref"] for e in b.get("evidence", [])) == ["work/t1-coder-1.txt", "work/t1-coder-2.txt"]
+          and all(e["kind"] == "file" for e in b.get("evidence", [])), "base-acc's evidence: two files")
+    abl = [c for k, c in claims.items() if k.startswith("abl-")]
+    check(bool(abl) and all(c["milestone"] == "M2" and c["status"] == "contested" and c["evidence"] for c in abl),
+          f"the parallel team's claims are recorded and contested ({len(abl)})")
+    check("no-such-claim" not in claims, "the unknown claim was not created")
+    fixes = [c for c in r.calls() if c.get("event") == "record_fix"]
+    check(len(fixes) == 1 and len(fixes[0]["removed"]) == 4 and fixes[0]["who"] == "t1-coder",
+          "the coder got one fix request for its four wrong lines")
+    log = text(r.log)
+    check("dropped a record line" not in log, "no record line had to be dropped after the fix")
+    cmd = text(rd / "CLAIMS.md")
+    check("**base-acc** (contested)" in cmd and "## M2: An ablation" in cmd, "CLAIMS.md is written")
+    ms = {m["id"]: m for m in load(code / "herdr_loop.py", "hl_x").parse_milestones(text(rd / "MILESTONES.md"))}
+    check(ms.get("M1", {}).get("status") == "active" and ms.get("M2", {}).get("status") == "active",
+          "milestone statuses were set by the planner")
+    check("M9" in ms, "the approved proposal replaced the milestones (M9 is there)")
+    dec = jsonl(rd / "decisions.jsonl")
+    kinds = [d["kind"] for d in dec]
+    check(kinds.count("milestone_status") >= 2 and "milestones_changed" in kinds, "decisions: milestone changes")
+    check(any(d["kind"] == "answer" and d["answer"] == "Use the toy benchmark." and d.get("milestone") == "M1"
+              for d in dec), "decisions: the human's answer, tied to the team's milestone")
+
+    # research/ is written only at checkpoints, and only by the loop
+    subjects = r.git("log", "--format=%H %s", "--", "research").splitlines()
+    rec = [s.split(" ", 1) for s in subjects if "project record" in s]
+    check(all("loop: update the project record at checkpoint c" in s or s.endswith(" init") for s in subjects),
+          "every commit touching research/ is the loop's (or the first one)")
+    only = all(all(f.startswith("research/") for f in r.git("show", "--name-only", "--format=", sha).splitlines())
+               for sha, _ in rec)
+    check(bool(rec) and only, f"the loop's record commits touch only research/ ({len(rec)} commits)")
+    tags = {int(t[-2:]): t for t in r.git("tag").splitlines() if re.search(r"-c\d\d$", t)}
+    timing = True
+    for sha, subj in rec:
+        k = int(subj[-2:])
+        inside = subprocess.run(["git", "merge-base", "--is-ancestor", sha, tags.get(k, "")], cwd=p).returncode == 0
+        before = k > 0 and subprocess.run(["git", "merge-base", "--is-ancestor", sha, tags.get(k - 1, "")],
+                                          cwd=p).returncode == 0
+        timing = timing and inside and not before
+    check(timing, "each record commit happened during its own checkpoint (in its tag, not in the one before)")
+    check(r.git("status", "--porcelain", "--", "research") == "", "research/ has no uncommitted changes")
+    check("was merged into the main branch" in log and "conflicts with the main branch" not in log,
+          "team t2's work merged without conflicts")
+    clone = p / ".herdr-loop" / "teams" / "t2" / "research" / "MILESTONES.md"
+    check(clone.exists() and "## M9" in clone.read_text(), "team t2's clone received the updated record")
+    check(any(c.get("event") == "plan_milestone_fix" for c in r.calls()),
+          "a workstream without a milestone got one fix request")
+    feed = jsonl(p / ".herdr-loop" / "feed.jsonl")
+    fk = {f["kind"] for f in feed}
+    check({"step", "checkpoint", "question", "answer", "proposal", "proposal_decided"} <= fk, "the feed has every kind")
+    s1 = next((f for f in feed if f["kind"] == "step" and f["step"] == 1), {})
+    check(s1.get("milestone") == "M1" and s1.get("record") and s1.get("commits") and s1.get("summary"),
+          "a step in the feed has its milestone, record lines, commits and summary")
+    t2 = [f for f in feed if f["kind"] == "step" and f["team"] == "t2"]
+    check(bool(t2) and all(f.get("milestone") == "M2" for f in t2), "the parallel team's steps carry its milestone")
+    check(all(f.get("milestone") == "M1" for f in feed if f["kind"] == "step" and f["team"] == "t1"),
+          "team t1's steps carry M1 (the untagged workstream was tagged after the fix request)")
+    c1 = next((f for f in feed if f["kind"] == "checkpoint" and f["id"] == 1), {})
+    check(c1.get("teams", {}).get("t2", {}).get("directive") == "D002" and c1["teams"]["t2"].get("milestone") == "M2",
+          "a checkpoint in the feed says which directive and milestone each team got")
+    order = [(f["kind"], f.get("id")) for f in feed if f["kind"] in ("step", "checkpoint")]
+    first_t2 = next(i for i, f in enumerate(feed) if f["kind"] == "step" and f["team"] == "t2") if t2 else 0
+    check(("checkpoint", 1) in order and feed.index(next(f for f in feed if f["kind"] == "checkpoint"
+                                                         and f["id"] == 1)) < first_t2,
+          "checkpoint c01 is in the feed before the steps that follow it")
+    proto = text(p / ".herdr-loop" / "PROTOCOL.md")
+    check("## The project record" in proto and "What counts as a claim" not in proto
+          and "A claim is a specific result" in proto, "PROTOCOL.md has the record section and rules/claims.md")
+    card = next(iter(sorted((p / ".herdr-loop" / "steps").glob("*/coder.task.md"))), None)
+    check(card is not None and "Your team's milestone: **M1" in card.read_text() and "## Record" in card.read_text(),
+          "the coder's task card names its milestone and the Record section")
+
+
+def run_without_record(tmp: Path, code: Path, py: str) -> None:
+    print("run without a project record", flush=True)
+    rules = {"t1-coder:1": "CLAIM_NEW: M1: x: record lines are ignored here", "planner:c1": "PLAN:baseline,ablation",
+             "planner:c2": "PLAN:baseline,ablation"}
+    r = Run(tmp, code, "b", py, rules, record=False)
+    r.start()
+    try:
+        check(r.wait(r"c03 done", 180), "the run gets through checkpoint c03")
+        check(r.state().get("record") == {"on": False}, "the dashboard state says there's no record")
+    finally:
+        r.stop()
+    p, log = r.proj, text(r.log)
+    check(not (p / "research").exists(), "no research/ folder appears")
+    check("## The project record" not in text(p / ".herdr-loop" / "PROTOCOL.md"), "PROTOCOL.md has no record")
+    cards = "".join(f.read_text() for f in p.rglob("*.task.md"))
+    check(not any(w in cards for w in ("## Record", "### Milestone", "project record", "milestones-proposed",
+                                         "CLAIMS.md", "MILESTONES.md")), "no task card mentions the record")
+    check("record change" not in log and not any(c.get("event") in ("record_fix", "plan_milestone_fix")
+                                                 for c in r.calls()), "record lines are ignored")
+    check("was merged into the main branch" in log, "the parallel team still merges")
+    check((p / ".herdr-loop" / "feed.jsonl").exists(), "the feed is kept")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--python", default=sys.executable)
+    ap.add_argument("--keep", action="store_true")
+    args = ap.parse_args()
+    tmp = Path(tempfile.mkdtemp(prefix="rl-"))
+    try:
+        code = setup_code(tmp)
+        unit(code)
+        run_with_record(tmp, code, args.python)
+        run_without_record(tmp, code, args.python)
+    finally:
+        if args.keep:
+            print(f"kept {tmp}")
+        else:
+            shutil.rmtree(tmp, ignore_errors=True)
+    print(f"\n{'FAILED: ' + str(len(FAILS)) if FAILS else 'all passed'}")
+    return 1 if FAILS else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

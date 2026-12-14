@@ -84,6 +84,7 @@ python3 herdr_loop.py run [--prompt "..."] [--fresh]    start or resume in the c
 python3 herdr_loop.py say "stop once the new model beats the baseline"
 python3 herdr_loop.py msg t2-coder "why did you switch optimizers?"
 python3 herdr_loop.py status | brief | pause | resume | stop [--now] | checkpoint | rollback c03
+python3 herdr_loop.py proposals | approve mp1 | reject mp1 "why"   the planner's proposed milestone changes
 python3 herdr_loop.py panel                                a text version of the dashboard
 ```
 
@@ -96,6 +97,37 @@ Loops started this way show up in the app too. `gui.sh` opens the app and can be
 - At every checkpoint, each parallel team's work is merged into your branch and the team's clone is brought up to date. If a merge conflicts, team t1's coder resolves it as part of its next step.
 - Each checkpoint is tagged `hl-<run>-cNN`, and *Roll back* resets everything to one. The abandoned work is kept under tags, and rollback refuses to run while you have uncommitted changes.
 
+## The project record (goals, milestones, claims)
+
+A project can keep a record of where it stands, organised by what it's trying to show rather than by when work happened. It lives in a `research/` folder in your repo, in git, so you and other tools can read it:
+
+```
+research/GOALS.md         the scientific goals, in your words
+research/MILESTONES.md    the milestones, each with a status and "done when" criteria
+research/claims.jsonl     the claims: specific results, each tied to a milestone, with its evidence and history
+research/CLAIMS.md        the same claims, readable (written by the loop)
+research/decisions.jsonl  your decisions: answers to questions, milestone changes
+```
+
+To use it, add `research/MILESTONES.md` to the project (and `GOALS.md` if you like). Each milestone is a section:
+
+```
+## M1: A trustworthy baseline
+- Status: active
+- Objective: Measure the baseline on held-out data.
+- Done when:
+  - held-out accuracy is reported with three seeds
+  - the split is checked for leakage
+```
+
+The status is one of planned, active, done, blocked or dropped. A running loop notices the file and starts using it at its agents' next tasks.
+
+What changes when a project has a record:
+- **Every workstream names the milestone it advances**, and so does every step that comes from it.
+- **Agents record claims as they go.** A coder proposes a claim when a step produces a result worth stating, and links its evidence: an entry in the experiment registry, a file or a commit. Only the science reviewer can mark a claim *supported* or *refuted*; either reviewer can mark it *contested*, with what would settle it. What counts as a claim, and when one is supported, is in `rules/claims.md`.
+- **The milestones stay yours.** The planner marks a milestone's status as work moves on, but it can't rewrite the milestones. It proposes changes instead, with its reasons, and you approve or reject them (`approve mp1` or `reject mp1 <why>`; the app will get buttons for this).
+- **Only the loop writes `research/`, and only at checkpoints.** Changes the agents ask for wait until the next checkpoint, when every team is paused. The loop then applies them and commits `research/` on its own, so a step never leaves those files half-changed and merges stay clean.
+
 ## Files
 
 In each project, `.herdr-loop/` (excluded from git):
@@ -106,6 +138,8 @@ PROTOCOL.md              the agents' rules (regenerated each run; your own rules
 NOTES.md, KICKOFF.md     your standing instructions and your description of the run
 NOTEBOOK.md, PLAN.md     the planner's summary and plan; directives/ has each team's directive history
 results.jsonl            experiment registry (parallel teams' results are copied in, tagged by team)
+feed.jsonl               what happened, in order: steps, checkpoints, questions and answers
+record-pending.json      changes to the project record waiting for the next checkpoint
 steps/NNNN/              t1's step reports, reviews and the task card each agent got
 checkpoints/cNN/         reviewer assessments and the planner's report
 inbox/                   your messages and the agents' replies
