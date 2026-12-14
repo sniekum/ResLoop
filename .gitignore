@@ -3,6 +3,7 @@ herdr_loop_config.py
 # personal notes for Claude Code
 CLAUDE.local.md
 HANDOFF.md
+REDESIGN_PLAN.md
 __pycache__/
 *.pyc
 .DS_Store
