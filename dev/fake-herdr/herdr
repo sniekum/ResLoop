@@ -204,7 +204,7 @@ if m:
     card = (cwd / card_rel).read_text()
     title = card.splitlines()[0]
     if "Message from the human" in title:
-        msg = re.search(r"^> (.*)$", card, re.M).group(1)
+        msg = (re.search(r"(?:The human wrote:|they ask:)\s*\n> (.*)$", card, re.M) or re.search(r"^> (.*)$", card, re.M)).group(1)
         reply = re.search(r"`([^`]+\.reply\.md)`", card).group(1)
         write(reply, f"(fake {who}) Got it: {msg}\n")
         if who == "planner":

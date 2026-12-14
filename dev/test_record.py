@@ -198,15 +198,20 @@ class Run:
     def git(self, *args, cwd=None) -> str:
         return subprocess.run(["git", *args], cwd=cwd or self.proj, capture_output=True, text=True).stdout.strip()
 
-    def state(self) -> dict:
-        """The dashboard state, asked over the loop's control socket (as the app does)."""
+    def send(self, cmd: str, *args) -> dict:
+        """One command over the loop's control socket (as the app sends it); its last response."""
         sock = next((self.dir / "s" / "herdr-loop").glob("*.sock"))
         s = socket.socket(socket.AF_UNIX)
         s.connect(str(sock))
-        s.sendall((json.dumps({"cmd": "state", "args": []}) + "\n").encode())
+        s.sendall((json.dumps({"cmd": cmd, "args": list(args)}) + "\n").encode())
         with s.makefile("r") as f:
             last = [json.loads(line) for line in f][-1]
         s.close()
+        return last
+
+    def state(self) -> dict:
+        """The dashboard state, asked over the loop's control socket (as the app does)."""
+        last = self.send("state")
         return last.get("state") or last
 
     def calls(self) -> list:
@@ -240,11 +245,16 @@ def run_with_record(tmp: Path, code: Path, py: str) -> None:
                       "|CLAIM_EVIDENCE: abl-{step}: work/t2-coder-{step}.txt",
         "t2-bugs:*": "CLAIM_STATUS: abl-{step}: contested: the split leaks test data",
         "t1-science:c2": "CLAIM_STATUS: base-acc: contested: only one seed so far",
-        "planner:c2": "PLAN:baseline=none,ablation=M2",
+        "planner:c2": "PLAN:baseline=none,ablation=M2|MILESTONE_STATUS: M1: done: the baseline is reported",
     }
     r = Run(tmp, code, "a", py, rules, record=True)
     r.start()
     try:
+        check(r.wait(r"planner: ", 60), "the loop is up")
+        out = r.send("order", json.dumps({"event": "milestone_done", "milestone": "M1", "then": "notify"}))
+        check(out.get("ok"), f"an order for when M1 is done is added ({out.get('msg')})")
+        out = r.send("order", json.dumps({"event": "milestone_done", "milestone": "M7", "then": "notify"}))
+        check(not out.get("ok") and "no milestone" in out.get("msg", ""), "an order for an unknown milestone is refused")
         ok = r.wait(r"needs you \(q1\)")
         check(ok, "the bug reviewer's question reaches the human")
         if ok:
@@ -281,8 +291,27 @@ def run_with_record(tmp: Path, code: Path, py: str) -> None:
     cmd = text(rd / "CLAIMS.md")
     check("**base-acc** (contested)" in cmd and "## M2: An ablation" in cmd, "CLAIMS.md is written")
     ms = {m["id"]: m for m in load(code / "herdr_loop.py", "hl_x").parse_milestones(text(rd / "MILESTONES.md"))}
-    check(ms.get("M1", {}).get("status") == "active" and ms.get("M2", {}).get("status") == "active",
+    check(ms.get("M1", {}).get("status") == "done" and ms.get("M2", {}).get("status") == "active",
           "milestone statuses were set by the planner")
+    check(re.search(r"standing order O\d+ \(when M1 is done → notify\) fired: M1 was marked done at checkpoint c02",
+                    log) is not None, "the order fired when checkpoint c02 marked M1 done")
+
+    # the Research Feed's view of the run
+    H = load(code / "herdr_loop.py", "hl_feed")
+    fv = H.feed_view(p, limit=500)
+    es = fv["entries"]
+    qs = [e for e in es if e["kind"] == "question"]
+    check(len(qs) == 1 and qs[0].get("answer") == "Use the toy benchmark." and not any(e["kind"] == "answer" for e in es),
+          "the feed pairs the answer with its question")
+    check(any(e["kind"] == "order_fired" for e in es) and all(e.get("run") for e in es), "the feed has the fired order, "
+          "and every entry its run")
+    check([e["t"] for e in es] == sorted((e["t"] for e in es), reverse=True), "the feed is newest first")
+    t2 = H.feed_view(p, team="t2", limit=500)["entries"]
+    check({e.get("team") for e in t2 if e["kind"] == "step"} == {"t2"} and any(e["kind"] == "checkpoint" for e in t2),
+          "filtering the feed by team keeps the checkpoints as dividers")
+    m2 = H.feed_view(p, milestone="M2", kind="steps", limit=500)["entries"]
+    check(m2 and all(e.get("milestone") == "M2" for e in m2 if e["kind"] == "step"), "filtering by milestone and kind")
+    check(H.feed_view(p, limit=3)["more"] and len(H.feed_view(p, limit=3)["entries"]) == 3, "the feed pages")
     check("M9" in ms, "the approved proposal replaced the milestones (M9 is there)")
     dec = jsonl(rd / "decisions.jsonl")
     kinds = [d["kind"] for d in dec]

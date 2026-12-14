@@ -65,7 +65,7 @@ class App:
         self.env = dict(os.environ, PATH=f"{code / 'dev' / 'fake-herdr'}{os.pathsep}{os.environ['PATH']}",
                         FAKE_DIR=str(tmp / "f"), XDG_STATE_HOME=str(tmp / "s"), XDG_CONFIG_HOME=str(tmp / "c"),
                         HERDR_SOCKET_PATH=str(tmp / "c" / "herdr" / "herdr.sock"), FAKE_DELAY="0.2",
-                        FAKE_RULES=json.dumps(rules))
+                        FAKE_RULES=json.dumps(rules), FAKE_NL=json.dumps(NL))
         for k in ("HERDR_SESSION", "HERDR_ENV"):
             self.env.pop(k, None)
         self.proc = subprocess.Popen([py, str(code / "herdr_loop.py"), "app", "--serve"], env=self.env,
@@ -182,10 +182,12 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
               if r.status >= 400 else None)
         pg.goto(app.url)
         pg.click(f'button.proj[data-proj="{toy}"]')
-        pg.wait_for_selector("#needs:not([hidden]) .q", timeout=30000)
+        pg.wait_for_selector(QSEL, timeout=30000)
         pg.wait_for_timeout(800)
         pg.screenshot(path=str(out / "overview.png"))
-        check(pg.locator("#needs .q .prose").count() == 1, "the question shows on the Overview")
+        check(pg.locator(QSEL).count() == 1, "the question shows on the Overview")
+        if pg.locator("#reqs").count():
+            check(pg.locator('#reqs [data-key="p:mp1"]').count() == 1, "the milestone proposal is a request too")
         pg.click("#tab-agents")
         pg.wait_for_selector(".xterm", timeout=20000)
         pg.wait_for_timeout(1500)
@@ -201,12 +203,14 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
         pg2 = ctx2.new_page()
         pg2.goto(app.url)
         pg2.click(f'button.proj[data-proj="{toy}"]')
-        pg2.wait_for_selector("#needs:not([hidden]) .q", timeout=30000)
+        pg2.wait_for_selector(QSEL, timeout=30000)
         pg2.wait_for_timeout(800)
         pg2.screenshot(path=str(out / "overview-dark.png"))
 
         if pg.evaluate("typeof loadExplorer") == "function":
             explorer_checks(pg, toy, fresh, out)
+        if pg.evaluate("typeof loadFeed") == "function":
+            overview_checks(pg, app, toy, out)
         if pg.evaluate("typeof renderContent") == "function":
             render_checks(pg, out)
         else:
@@ -351,6 +355,129 @@ def record_api_checks(app: App, toy: Path, fresh: Path) -> None:
     check(len(v["proposals"]) == 1 and v["proposals"][0]["diff"] == [
         {"id": "M9", "change": "added", "title": "Added by the planner", "fields": []}], "the proposal and what it adds")
     check(app.get("/api/record?repo=" + urllib.request.quote(str(fresh))) == {"on": False}, "no record, no view")
+
+
+QSEL = "#needs:not([hidden]) .q, #reqs .rq"  # the open question, before and after the requests center
+NL = {"remind the planner": [{"do": "tell", "to": "planner", "text": "Keep the ablation small."}]}
+
+
+def fake_calls(app: App) -> list:
+    p = app.tmp / "f" / "calls.jsonl"
+    return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
+
+
+def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
+    pg.click(f'button.proj[data-proj="{toy}"]')
+    pg.click("#tab-overview")
+    card = pg.locator("#reqs .rq").first
+    card.wait_for(timeout=20000)
+    ctx = card.locator(".ctx").inner_text()
+    check("team t1" in ctx and "baseline" in ctx and "M1" in ctx and "Do baseline well" in ctx,
+          f"a request shows its context: the team, its workstream, milestone and directive ({ctx!r})")
+    check(card.locator(".last-box summary").inner_text().startswith("What the team did last"),
+          "a request offers what the team did last")
+    # a follow-up gets a reply, without resetting the agent's context and without ending the wait
+    clears = sum(1 for c in fake_calls(app) if c.get("event") == "clear" and c.get("who") == "t1-coder")
+    card.locator("textarea").fill("Which benchmarks are you choosing between?")
+    card.locator("[data-fu]").click()
+    pg.wait_for_function("() => (document.querySelector('#reqs .rq .thread') || {}).innerText?.includes('Got it')",
+                         timeout=60000)
+    calls = fake_calls(app)
+    msg = [c for c in calls if c.get("event") == "message" and c.get("who") == "t1-coder"]
+    check(msg and not msg[-1]["fresh"] and "Which benchmarks" in msg[-1]["msg"]
+          and sum(1 for c in calls if c.get("event") == "clear" and c.get("who") == "t1-coder") == clears,
+          "a follow-up reaches the asking agent with its context kept, and its reply shows in the request")
+    check(pg.locator("#reqs .rq").count() == 1, "the question stays open after a follow-up")
+    pg.screenshot(path=str(out / "requests.png"))
+
+    # standing orders: add, edit (a replacement), a milestone order, cancel
+    pg.click("#order-add")
+    pg.fill("#of-when", "the ablation shows a clear drop")
+    pg.select_option("#of-then", "notify")
+    pg.click("#of-save")
+    pg.wait_for_selector("#orders li:has-text('the ablation shows a clear drop')", timeout=10000)
+    first = pg.locator("#orders li").first.locator("strong").inner_text()
+    pg.click(f'[data-oedit="{first}"]')
+    check(pg.input_value("#of-when") == "the ablation shows a clear drop" and pg.input_value("#of-then") == "notify",
+          "editing an order fills the form with it")
+    pg.select_option("#of-then", "pause")
+    pg.click("#of-save")
+    pg.wait_for_selector("#orders li:has-text('then pause')", timeout=10000)
+    hist = pg.locator("#orders-old").text_content()
+    check("replaced by" in hist and pg.locator("#orders li").count() == 1, f"an edit replaces the order ({hist!r})")
+    pg.click("#order-add")
+    pg.select_option("#of-kind", "milestone_done")
+    pg.select_option("#of-ms", "M2")
+    pg.select_option("#of-then", "notify")
+    pg.click("#of-save")
+    pg.wait_for_selector("#orders li:has-text('when M2 is done')", timeout=10000)
+    mid = pg.locator("#orders li:has-text('when M2 is done') strong").inner_text()
+    pg.click(f'[data-cancel="{mid}"]')
+    pg.wait_for_function(f"() => !document.querySelector('[data-cancel=\"{mid}\"]')", timeout=10000)
+    check("cancelled by you" in pg.locator("#orders-old").text_content(), "a cancelled order moves to the earlier orders")
+    pg.click("#order-add")
+    pg.select_option("#of-kind", "step_done")
+    pg.select_option("#of-then", "notify")
+    pg.click("#of-save")
+    pg.wait_for_selector("#orders li:has-text('after the next step')", timeout=10000)
+
+    # notes: add and remove
+    pg.fill("#note-text", "Report three seeds for every number.")
+    pg.click("#note-form button")
+    pg.wait_for_selector("#notes li:has-text('three seeds')", timeout=10000)
+    check("by you" in pg.locator("#notes li").first.inner_text(), "a note shows who added it")
+    pg.click("[data-note-rm]")
+    pg.click("#dlg-ok")
+    pg.wait_for_selector("#notes .none", timeout=10000)
+    check(True, "a note can be removed")
+
+    # a message to the planner shows what it changed; the queued message can be withdrawn
+    pg.select_option("#to", "planner")
+    pg.fill("#msg", "Please remind the planner to keep the ablation small.")
+    pg.click("#send")
+    pg.wait_for_selector("#convo .receipt li:has-text('queued a message')", timeout=60000)
+    check(True, "the planner's reply lists what it changed")
+    pg.wait_for_selector("#queued-box:not([hidden]) li:has-text('Keep the ablation small')", timeout=10000)
+    pg.click("[data-untell]")
+    pg.wait_for_selector("#queued-box[hidden]", state="attached", timeout=10000)
+    check(True, "a queued message can be withdrawn")
+    pg.screenshot(path=str(out / "instructions.png"))
+
+    # the feed: steps with their milestones, checkpoints, the open question, filters, what's new
+    pg.wait_for_selector("#feedsec:not([hidden]) .fe.step", timeout=10000)
+    check(pg.locator(".fe.step").count() >= 4 and pg.locator(".fe.cp").count() >= 2
+          and pg.locator(".fe.step .mschip").count() >= 4, "the feed shows steps with their milestones, and checkpoints")
+    check("Waiting for your answer" in pg.locator(".fe.ask").first.inner_text(), "the open question is in the feed")
+    check(pg.locator(".fe:has-text('You changed the record')").count() == 1, "your challenge of a claim is in the feed")
+    pg.select_option("#f-team", "t2")
+    pg.wait_for_function("() => [...document.querySelectorAll('.fe.step .fteam')].every(x => x.textContent === 't2')",
+                         timeout=10000)
+    teams = set(pg.locator(".fe.step .fteam").all_inner_texts())
+    check(teams == {"t2"}, f"filtering by team shows only its steps ({teams})")
+    pg.select_option("#f-team", "")
+    pg.select_option("#f-kind", "questions")
+    pg.wait_for_function("() => !document.querySelector('.fe.step')", timeout=10000)
+    check(pg.locator(".fe.step").count() == 0 and pg.locator(".fe.ask").count() >= 1, "filtering by kind")
+    pg.select_option("#f-kind", "")
+    pg.evaluate("localStorage.setItem('feedSeen:' + SEL, '0'); fdSeen = 0; loadFeed(true)")
+    pg.wait_for_function("() => /\\d+ new/.test(document.querySelector('#feed-new').textContent)", timeout=10000)
+    pg.locator("#feedsec").scroll_into_view_if_needed()
+    pg.screenshot(path=str(out / "feed.png"))
+    pg.click("#feed-read")
+    pg.wait_for_function("() => !document.querySelector('#feed-new').textContent", timeout=10000)
+    check(pg.locator(".fe.new").count() == 0, "marking the feed as read clears what's new")
+
+    # answering the question: the request goes, the feed records the answer, and the step order fires
+    card.locator("textarea").fill("Use the held-out benchmark.")
+    card.locator("[data-ans]").click()
+    pg.wait_for_selector(".fe.ask .fanswer:has-text('held-out benchmark')", timeout=60000)
+    check(True, "an answer is recorded with its question in the feed")
+    pg.wait_for_selector("#reqs [data-key^='o:'] [data-ack]", timeout=90000)
+    check(True, "a fired order becomes a request")
+    pg.screenshot(path=str(out / "fired.png"))
+    pg.click("#reqs [data-key^='o:'] [data-ack]")
+    pg.wait_for_selector("#reqs [data-key^='o:']", state="detached", timeout=10000)
+    check(pg.locator(".fe:has-text('Standing order')").count() >= 1, "a fired order is acknowledged, and is in the feed")
 
 
 def explorer_checks(pg, toy: Path, fresh: Path, out: Path) -> None:

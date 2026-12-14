@@ -33,6 +33,7 @@ async function loadExplorer(force = false) {
     xpSig = sig; XP = r; renderExplorer();
   } catch (e) { } finally { xpLoading = false; }
 }
+function openMilestone(id) { xpSel = id; store.set("xp:" + SEL, id); setView("explorer"); }
 function resetExplorer() { XP = null; xpSig = ""; xpRepo = null; $("#explorer").innerHTML = ""; }
 
 function renderExplorer() {

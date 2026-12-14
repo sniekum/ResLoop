@@ -138,7 +138,9 @@ RULE_FILES = {"everyone": "everyone.md", "writing": "writing.md", "planner": "pl
               "bugs": "bug-reviewer.md", "science": "science-reviewer.md", "claims": "claims.md",
               "milestones": "milestones.md"}
 ORDER_ACTIONS = ("stop", "pause", "notify", "checkpoint")
-ORDER_EVENTS = ("next_checkpoint", "directive_done", "step_done")
+ORDER_EVENTS = ("next_checkpoint", "directive_done", "step_done", "milestone_done")
+EVENT_TEXT = {"next_checkpoint": "at the next checkpoint", "directive_done": "when a team next finishes its directive",
+              "step_done": "after the next step", "milestone_done": "when {m} is done"}
 RECORD_DIR = "research"  # the project record, in the repository: goals, milestones, claims, decisions
 MILESTONE_STATUSES = ("planned", "active", "done", "blocked", "dropped")
 CLAIM_STATUSES = ("proposed", "supported", "contested", "refuted", "retracted")
@@ -573,6 +575,55 @@ def milestones_diff(old: str, new: str) -> list:
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg")
 
 
+FEED_KINDS = {"steps": ("step",), "checkpoints": ("checkpoint", "rollback"), "questions": ("question", "answer"),
+              "decisions": ("answer", "proposal", "proposal_decided", "human_change", "order_fired")}
+_feed_cache: dict = {}
+
+
+def feed_view(repo: Path, team: str = "", kind: str = "", milestone: str = "", limit: int = 60) -> dict:
+    """The Research Feed, newest first, from .herdr-loop/feed.jsonl alone (it works with no loop running).
+    Each question carries its answer. Filters: a team, a kind of entry (FEED_KINDS), a milestone; checkpoints stay
+    in every filtered view, as dividers."""
+    p = Path(repo) / LOOP / "feed.jsonl"
+    key = (mtime(p), p.stat().st_size if p.exists() else 0)
+    hit = _feed_cache.get(str(p))
+    if not hit or hit[0] != key:
+        rows = jsonl_dicts(p)
+        for i, e in enumerate(rows):
+            e["n"] = i
+        asked = {}
+        for e in rows:
+            if e.get("kind") == "question":
+                asked[(e.get("run"), e.get("id"))] = e
+            elif e.get("kind") == "answer":
+                q = asked.pop((e.get("run"), e.get("id")), None)
+                if q is not None:
+                    q["answer"], q["answered_t"], q["thread"] = e.get("answer"), e.get("t"), e.get("thread") or []
+                    e["paired"] = True
+        hit = _feed_cache[str(p)] = (key, rows)
+    rows = [e for e in hit[1] if not e.get("paired")]
+    teams = sorted({e["team"] for e in rows if e.get("team")})
+    want = FEED_KINDS.get(kind, ())
+
+    def keep(e):
+        k = e.get("kind")
+        if k in ("checkpoint", "rollback"):
+            return not want or k in want or kind in ("steps", "questions")
+        if want and k not in want:
+            return False
+        if team and e.get("team") != team and team_of(e.get("agent")) != team:
+            return False
+        if milestone and e.get("milestone") != milestone:
+            return False
+        return True
+
+    rows = [e for e in rows if keep(e)]
+    limit = max(1, min(int(limit or 60), 500))
+    ms = parse_milestones(read_text(Path(repo) / RECORD_DIR / "MILESTONES.md"))
+    return {"entries": rows[::-1][:limit], "more": len(rows) > limit, "teams": teams,
+            "milestones": {m["id"]: m["title"] for m in ms}, "total": len(hit[1])}
+
+
 def record_view(repo: Path) -> dict:
     """Everything the app's Explorer shows, from files alone (so it works whether or not a loop is running)."""
     p = Paths(repo)
@@ -949,6 +1000,7 @@ class Loop:
         self.stop_req, self.exiting, self.recheck = threading.Event(), threading.Event(), threading.Event()
         self.wakes: dict = {}
         self.replies: dict = {}
+        self.blocked: set = set()  # agents waiting on an approval in their terminal
         self.parked: dict = {}
         self.threads: dict = {}
         self.pool = cf.ThreadPoolExecutor(max_workers=16)
@@ -975,13 +1027,15 @@ class Loop:
             self.events.append((time.time(), msg))
         log.info(msg)
 
-    def alert(self, msg: str) -> None:
+    def alert(self, msg: str, notify: bool = True) -> None:
+        """Log it prominently; a system notification only when it needs the human (notify=False otherwise)."""
         self.ev(">>> " + msg)
-        notify_os(msg)
+        if notify:
+            notify_os(msg)
 
-    def say_convo(self, who: str, text: str) -> None:
+    def say_convo(self, who: str, text: str, **extra) -> None:
         with self.lock:
-            self.st["convo"].append({"t": time.time(), "who": who, "text": text[:4000]})
+            self.st["convo"].append(dict({"t": time.time(), "who": who, "text": text[:4000]}, **extra))
             self.st["convo"] = self.st["convo"][-60:]
             self.save()
 
@@ -1269,11 +1323,13 @@ class Loop:
                     time.sleep(5)
                     continue
             if st in ("idle", "done"):
+                self.blocked.discard(a.label)
                 return
             if st == "blocked":
                 if not blocked_told:
                     self.alert(f"{a.label} is waiting on an approval or a question in its terminal.")
                     blocked_told = True
+                    self.blocked.add(a.label)
                 try:
                     herdr("agent", "wait", a.name, "--until", "working", "--until", "idle", "--until", "done",
                           "--timeout", str(CHUNK_MS))
@@ -1281,8 +1337,9 @@ class Loop:
                     pass
                 continue
             blocked_told = False
+            self.blocked.discard(a.label)
             if time.time() > next_notify:
-                self.alert(f"{a.label} has been on one turn for {int((time.time() - started) / 60)} min.")
+                self.alert(f"{a.label} has been on one turn for {int((time.time() - started) / 60)} min.", False)
                 next_notify += TURN_NOTIFY_MIN * 60
 
     # ── the human typing in an agent's terminal (the app sends holds) ──
@@ -1343,8 +1400,9 @@ class Loop:
         except HerdrError as e:
             self.ev(f"couldn't reset {a.label}'s context ({e.code or e})")
 
-    def turn(self, a: Agent, card: Path, make_card, check, fix_msg: str, label: str, default=None):
-        """Run one task card. `check()` returns the result or None. Returns (result, malformed)."""
+    def turn(self, a: Agent, card: Path, make_card, check, fix_msg: str, label: str, default=None, keep=False):
+        """Run one task card. `check()` returns the result or None. Returns (result, malformed).
+        keep: never reset the agent's context for this turn, and leave a pending reset for its next task."""
         r = check()
         if r is not None:
             return r, False
@@ -1354,7 +1412,7 @@ class Loop:
             if r is not None:  # it was still finishing this when we (re)started
                 return r, False
             ast = self.st["agents"][a.id]
-            fresh = ast.get("fresh", True)
+            fresh = ast.get("fresh", True) and not keep
             if fresh and ast.get("turns", 0) > 0:
                 self.clear_context(a)
             self.refresh_rules()
@@ -1376,7 +1434,8 @@ class Loop:
             finally:
                 a.set("idle")
             with self.lock:
-                ast["fresh"] = False
+                if not keep:
+                    ast["fresh"] = False
                 ast["turns"] = ast.get("turns", 0) + 1
                 self.save()
         if r is None:
@@ -1421,16 +1480,17 @@ class Loop:
             qid = f"q{self.st['q_seq']}"
             question = strip_markers(section(read_text(out), "Question for the human")) or reason
             self.st["pending"].append({"id": qid, "agent": a.label, "reason": reason, "question": question[:3000],
-                                       "file": rel(out, self.repo), "since": time.time()})
+                                       "file": rel(out, self.repo), "since": time.time(), "thread": []})
             self.replies[qid] = queue.Queue()
             self.save()
         flagged = time.time()
         self.feed_add({"kind": "question", "id": qid, "agent": a.label, "team": a.team, "reason": reason,
-                       "question": question[:3000]})
+                       "question": question[:3000], "workstream": self.team(a.team).get("workstream") if a.team else None,
+                       "milestone": self.team(a.team).get("milestone") if a.team else None})
         end = "" if reason.rstrip().endswith((".", "?", "!")) else "."
         self.alert(f"{a.label} needs you ({qid}): {reason.rstrip()}{end} Answer it in the {APP_TITLE} app, or talk "
                    f"to '{a.name}' directly.")
-        self.say_convo(a.label, f"Question {qid}:\n\n{question}")
+        self.say_convo(a.label, f"Question {qid}:\n\n{question}", kind="question", qid=qid)
         a.set("waiting for you")
         try:
             while True:
@@ -1461,8 +1521,9 @@ class Loop:
             if not q:
                 raise ValueError(f"no open question {qid} (open: {', '.join(x['id'] for x in pend)})")
             self.replies[q["id"]].put(text)
-        self.say_convo("you", f"Answer to {q['id']}: {text}")
-        self.feed_add({"kind": "answer", "id": q["id"], "agent": q["agent"], "answer": text})
+        self.say_convo("you", f"Answer to {q['id']}: {text}", kind="answer", qid=q["id"])
+        self.feed_add({"kind": "answer", "id": q["id"], "agent": q["agent"], "answer": text,
+                       "thread": q.get("thread", [])})
         if self.record_on():  # the human's answers become decisions in the record
             team = q["agent"].split("-")[0] if q["agent"] != "planner" else None
             self.hold_record("", [{"do": "decision", "kind": "answer", "qid": q["id"], "agent": q["agent"],
@@ -1489,24 +1550,42 @@ class Loop:
         return value, detail
 
     # ── standing orders ──
-    def add_order(self, when=None, event=None, then="notify", label="") -> str:
+    def add_order(self, when=None, event=None, then="notify", label="", milestone=None, by="you", replaces=None) -> str:
         if then not in ORDER_ACTIONS:
             raise ValueError(f"'then' must be one of {', '.join(ORDER_ACTIONS)}")
         if event and event not in ORDER_EVENTS:
             raise ValueError(f"'event' must be one of {', '.join(ORDER_EVENTS)}")
         if not (when or event):
             raise ValueError("an order needs a 'when' condition or an 'event'")
+        if event == "milestone_done":
+            milestone = str(milestone or "").strip().upper()
+            if not any(m["id"] == milestone for m in self.milestones()):
+                raise ValueError(f"no milestone {milestone or '(none given)'} in the project record")
         with self.lock:
+            old = None
+            if replaces:
+                old = next((x for x in self.st["orders"] if x["id"].lower() == str(replaces).lower() and x["active"]),
+                           None)
+                if not old:
+                    raise ValueError(f"no active order {replaces} to replace")
             self.st["order_seq"] += 1
             oid = f"O{self.st['order_seq']}"
-            self.st["orders"].append({"id": oid, "when": when, "event": event, "then": then, "label": label,
-                                      "active": True, "created": time.time()})
+            o = {"id": oid, "when": when, "event": event, "then": then, "label": label, "active": True,
+                 "created": time.time(), "by": by}
+            if event == "milestone_done":
+                o["milestone"] = milestone
+            if old:
+                old["active"], old["replaced_by"], o["replaces"] = False, oid, old["id"]
+                old["cancelled"] = {"t": time.time(), "by": by}
+            self.st["orders"].append(o)
             self.save()
-        self.ev(f"standing order {oid}: " + (f"when {when}" if when else f"at {event}") + f" -> {then}")
+        self.ev(f"standing order {oid}: {self.order_text(o)}" + (f" (replaces {old['id']})" if old else ""))
         return oid
 
     def order_text(self, o: dict) -> str:
-        return (f"when {o['when']}" if o.get("when") else f"at the {o['event'].replace('_', ' ')}") + f" → {o['then']}"
+        head = f"when {o['when']}" if o.get("when") else \
+            EVENT_TEXT.get(o["event"], "at the " + o["event"].replace("_", " ")).format(m=o.get("milestone", "?"))
+        return head + f" → {o['then']}"
 
     def orders_block(self) -> list:
         conds = [o for o in self.st["orders"] if o["active"] and o.get("when")]
@@ -1521,10 +1600,11 @@ class Loop:
         for oid, why in re.findall(r"ORDER_MET\s*:\s*(O\d+)\s*:?\s*(.*)", read_text(path).replace("`", "")):
             self.fire_order(oid, f"{a.label}: {why.strip()}")
 
-    def fire_event(self, event: str) -> None:
+    def fire_event(self, event: str, why: str = "") -> None:
         for o in list(self.st["orders"]):
             if o["active"] and o.get("event") == event:
-                self.fire_order(o["id"], event.replace("_", " "))
+                self.fire_order(o["id"], why or {"step_done": "a step finished", "next_checkpoint": "a checkpoint ran",
+                                                 "directive_done": "a team finished its directive"}.get(event, event))
 
     def fire_order(self, oid: str, why: str) -> None:
         with self.lock:
@@ -1535,7 +1615,8 @@ class Loop:
             o["fired"] = {"t": time.time(), "why": why}
             self.save()
         self.alert(f"standing order {oid} ({self.order_text(o)}) fired: {why}")
-        self.say_convo("loop", f"Standing order {oid} fired ({self.order_text(o)}): {why}")
+        self.say_convo("loop", f"Standing order {oid} fired ({self.order_text(o)}): {why}", kind="order")
+        self.feed_add({"kind": "order_fired", "id": oid, "text": self.order_text(o), "why": why})
         self.do_action(o["then"], f"standing order {oid}")
 
     def do_action(self, what: str, why: str) -> str:
@@ -1717,6 +1798,8 @@ class Loop:
             self.p.claims.write_text("".join(json.dumps(c) + "\n" for c in claims.values()))
         if ms_text != ms_old:
             self.p.milestones.write_text(ms_text)
+        was = {m["id"]: m.get("status") for m in parse_milestones(ms_old)}
+        newly_done = [m["id"] for m in parse_milestones(ms_text) if m.get("status") == "done" and was.get(m["id"]) != "done"]
         if decisions:
             with self.p.decisions.open("a") as f:
                 f.writelines(json.dumps(d) + "\n" for d in decisions)
@@ -1737,6 +1820,10 @@ class Loop:
                     note = self.sync_clone(tid)
                     if note:
                         self.ev(note)
+        for mid in newly_done:
+            for o in list(self.st["orders"]):
+                if o["active"] and o.get("event") == "milestone_done" and o.get("milestone") == mid:
+                    self.fire_order(o["id"], f"{mid} was marked done at checkpoint c{k:02d}")
         return changes
 
     def commit_record(self, msg: str) -> bool:
@@ -1847,7 +1934,7 @@ class Loop:
         """One line in the lasting feed of what happened (steps, checkpoints, questions, answers)."""
         try:
             with self.lock, self.p.feed.open("a") as f:
-                f.write(json.dumps(dict(entry, t=time.time())) + "\n")
+                f.write(json.dumps(dict(entry, t=time.time(), run=self.st.get("run_id"))) + "\n")
         except OSError as e:
             log.error("couldn't write to the feed: %s", e)
 
@@ -2597,7 +2684,7 @@ class Loop:
             # record changes from the abandoned work go too (the human's own decisions stay)
             save_json(self.p.pending, {"events": [c for c in self.pending_record() if c.get("by") == "human"]})
         self.feed_add({"kind": "rollback", "to": k, "kept_under": stamp})
-        self.alert(f"rolled back to c{k:02d}; the abandoned work is kept under tags {stamp}*. Re-planning.")
+        self.alert(f"rolled back to c{k:02d}; the abandoned work is kept under tags {stamp}*. Re-planning.", False)
 
     def archive_old(self) -> None:
         def pack(items: list, dest: Path, base: Path) -> None:
@@ -2786,10 +2873,23 @@ class Loop:
         '{"do": "order", "when": "<condition in plain words>", "then": "stop|pause|notify|checkpoint"}: the agents '
         'check the condition at every step and report when it is met',
         '{"do": "order", "event": "next_checkpoint|directive_done|step_done", "then": "stop|pause|notify"}',
+        '{"do": "order", "event": "milestone_done", "milestone": "M2", "then": "stop|pause|notify"}: when a checkpoint '
+        'marks that milestone done (projects with a project record)',
+        'Orders add up: a new one never replaces an old one by itself. If the human changes an existing order, add the '
+        'new one with "replaces": "O2"; if they drop one, cancel it.',
         '{"do": "cancel_order", "id": "O2"} · {"do": "set", "checkpoint_every": 8} · {"do": "restart", "agent": "..."}',
     ]
 
-    def message_card(self, a: Agent, mid: str, text: str, reply: Path, actions, fresh: bool) -> str:
+    def message_card(self, a: Agent, mid: str, text: str, reply: Path, actions, fresh: bool, q=None) -> str:
+        if q:  # a follow-up on the agent's own open question
+            L = self.header(a, "Message from the human: a follow-up on your question", fresh)
+            return "\n".join(L + [
+                f"You asked the human a question ({q['id']}, in `{self.R(a, self.repo / q['file'])}`) and you're "
+                "waiting for their answer. Before they answer, they ask:", "",
+                "> " + text.replace("\n", "\n> "), "",
+                "Reply so they can answer well: what you need and why, and what each option would mean. This isn't "
+                "their answer yet, so don't go on with your task, and don't change your report or its last line.", "",
+                f"Write your reply to `{self.R(a, reply)}`. {self.reminder} Lead with the direct answer. Then stop."]) + "\n"
         L = self.header(a, "Message from the human", fresh)
         L += ["The human wrote:", "", "> " + text.replace("\n", "\n> "), ""]
         if a.role == "planner":
@@ -2814,25 +2914,41 @@ class Loop:
                   "Then stop."]
         return "\n".join(L) + "\n"
 
-    def converse(self, a: Agent, text: str):
-        """Send a message to one agent and wait for its reply (generator of responses)."""
+    def converse(self, a: Agent, text: str, qid: str = ""):
+        """Send a message to one agent and wait for its reply (generator of responses). With qid: a follow-up on
+        that agent's open question, kept with the question and answered without resetting the agent's context."""
+        q = None
         with self.lock:
+            if qid:
+                q = next((x for x in self.st["pending"] if x["id"] == qid), None)
+                if not q:
+                    raise ValueError(f"no open question {qid}")
+                a = self.find_agent(q["agent"])
+                q.setdefault("thread", []).append({"who": "you", "text": text[:4000], "t": time.time()})
             self.st["msg_seq"] += 1
             mid = f"m{self.st['msg_seq']:04d}"
             self.save()
         inbox = self.loop_dir(a.team) / "inbox"
         card, reply, actions = inbox / f"{mid}.task.md", inbox / f"{mid}.reply.md", inbox / f"{mid}.actions.json"
-        self.say_convo("you", (f"@{a.label} " if a.role != "planner" else "") + text)
+        if not q:
+            self.say_convo("you", (f"@{a.label} " if a.role != "planner" else "") + text, kind="msg", to=a.label)
         if a.lock.locked():
             yield {"msg": f"{a.label} is busy ({a.activity}); your message goes in when it finishes..."}
         else:
             yield {"msg": f"{a.label} is thinking..."}
-        if a.role == "planner":
+        if a.role == "planner" and not q:
             self.write_status_md()
-        res, bad = self.turn(a, card, lambda f: self.message_card(a, mid, text, reply, actions, f),
+        res, bad = self.turn(a, card, lambda f: self.message_card(a, mid, text, reply, actions, f, q),
                              lambda: True if reply.exists() else None,
-                             f"Please write your reply to `{self.R(a, reply)}` now.", "message from the human")
+                             f"Please write your reply to `{self.R(a, reply)}` now.", "message from the human",
+                             keep=bool(q))
         answer = read_text(reply).strip() or "(no reply)"
+        if q:
+            with self.lock:
+                q["thread"].append({"who": a.label, "text": answer[:6000], "t": time.time()})
+                self.save()
+            yield {"ok": True, "msg": f"{a.label}: {answer}"}
+            return
         done = []
         if a.role == "planner" and actions.exists():
             acts = None
@@ -2847,7 +2963,8 @@ class Loop:
                     self.followup(a, f"`{self.R(a, actions)}` isn't valid JSON ({e}). Rewrite it as "
                                      '{"actions": [...]} and stop.')
             done = self.apply_actions(acts or [])
-        self.say_convo(a.label, answer + (("\n\nDone: " + "; ".join(done)) if done else ""))
+        self.say_convo(a.label, answer + (("\n\nDone: " + "; ".join(done)) if done else ""), kind="msg", done=done,
+                       reply=answer[:4000])
         yield {"ok": True, "msg": f"{a.label}: {answer}" + (("\n\nDone: " + "; ".join(done)) if done else "")}
 
     def apply_actions(self, acts: list) -> list:
@@ -2879,14 +2996,16 @@ class Loop:
                         self.save()
                     done.append("queued a message for " + ", ".join(x.label for x in targets))
                 elif do == "note":
-                    self.add_note(str(act.get("text", "")))
+                    self.add_note(str(act.get("text", "")), by="planner")
                     done.append("added a standing note")
                 elif do == "order":
-                    oid = self.add_order(act.get("when"), act.get("event"), str(act.get("then", "notify")).lower())
+                    oid = self.add_order(act.get("when"), act.get("event"), str(act.get("then", "notify")).lower(),
+                                         milestone=act.get("milestone"), by="planner", replaces=act.get("replaces"))
                     o = next(x for x in self.st["orders"] if x["id"] == oid)
-                    done.append(f"added standing order {oid} ({self.order_text(o).replace(' → ', ', then ')})")
+                    done.append(f"added standing order {oid} ({self.order_text(o).replace(' → ', ', then ')})"
+                                + (f", replacing {o['replaces']}" if o.get("replaces") else ""))
                 elif do == "cancel_order":
-                    done.append(self.cancel_order(str(act.get("id", ""))))
+                    done.append(self.cancel_order(str(act.get("id", "")), by="planner"))
                 elif do == "set" and "checkpoint_every" in act:
                     with self.lock:
                         self.st["checkpoint_every"] = max(1, int(act["checkpoint_every"]))
@@ -2906,7 +3025,7 @@ class Loop:
             self.ev("action: " + d)
         return done
 
-    def add_note(self, text: str) -> None:
+    def add_note(self, text: str, by: str = "you") -> None:
         if not text.strip():
             raise ValueError("empty note")
         with self.lock:
@@ -2914,18 +3033,58 @@ class Loop:
             with self.p.notes.open("a") as f:
                 if new:
                     f.write("# Standing instructions from the human\n\n")
-                f.write(f"- ({time.strftime('%Y-%m-%d')}) {text.strip()}\n")
+                via = ", through the planner" if by == "planner" else ""
+                f.write(f"- ({time.strftime('%Y-%m-%d')}{via}) {' '.join(text.split())}\n")
         for tid in self.active_teams():
             self.mirror_shared(tid)
 
-    def cancel_order(self, oid: str) -> str:
+    def notes_list(self) -> list:
+        """NOTES.md's notes, one per bullet line, for the app."""
+        out = []
+        for line in read_text(self.p.notes).splitlines():
+            m = re.match(r"^- \((\d{4}-\d{2}-\d{2})(, through the planner)?\) (.*)$", line)
+            if m:
+                out.append({"n": len(out) + 1, "date": m.group(1), "by": "planner" if m.group(2) else "you",
+                            "text": m.group(3)})
+            elif line.startswith("- "):
+                out.append({"n": len(out) + 1, "date": "", "by": "", "text": line[2:]})
+        return out
+
+    def remove_note(self, n: int) -> str:
+        with self.lock:
+            lines, k, gone = read_text(self.p.notes).splitlines(), 0, None
+            for i, line in enumerate(lines):
+                if line.startswith("- "):
+                    k += 1
+                    if k == n:
+                        gone = lines.pop(i)
+                        break
+            if gone is None:
+                raise ValueError(f"no note {n}")
+            self.p.notes.write_text("\n".join(lines) + "\n")
+        for tid in self.active_teams():
+            self.mirror_shared(tid)
+        return "Removed the note. Every agent re-reads the notes with its next task."
+
+    def cancel_order(self, oid: str, by: str = "you") -> str:
         with self.lock:
             o = next((x for x in self.st["orders"] if x["id"].lower() == oid.lower() and x["active"]), None)
             if not o:
                 raise ValueError(f"no active order {oid}")
-            o["active"] = False
+            o["active"], o["cancelled"] = False, {"t": time.time(), "by": by}
             self.save()
         return f"cancelled {o['id']}"
+
+    def orders_view(self) -> dict:
+        """For the app: active orders, fired ones not yet acknowledged, and the history."""
+        def one(o):
+            return dict({k: o[k] for k in ("id", "when", "event", "then", "milestone", "by", "created", "fired",
+                                           "cancelled", "replaced_by", "replaces", "acked") if o.get(k) is not None},
+                        text=self.order_text(o))
+        os_ = self.st["orders"]
+        return {"active": [one(o) for o in os_ if o["active"]],
+                "fired": [one(o) for o in os_ if o.get("fired") and not o.get("acked")],
+                "history": [one(o) for o in os_ if not o["active"]][-15:]}
 
     # ── status ──
     def status(self) -> dict:
@@ -2998,7 +3157,36 @@ class Loop:
                                      "plan": c.get("plan")} for c in self.st["checkpoints"][-12:]]
         s["summaries"] = self.summaries()
         s["record"] = self.record_summary()
+        with self.lock:
+            s["convo"] = [dict(c, **{k: v for k, v in raw.items() if k in ("kind", "to", "done", "reply", "qid")})
+                          for c, raw in zip(s["convo"], self.st["convo"][-40:])]
+            s["requests"] = [self.request_context(q) for q in self.st["pending"]]
+            s["orders_view"] = self.orders_view()
+            s["notes"] = self.notes_list()
+            s["queued"] = [{"agent": self.agents[aid].label, "n": i + 1, "text": t}
+                           for aid, ts in self.st["tells"].items() if aid in self.agents for i, t in enumerate(ts)]
+            s["blocked"] = sorted(self.blocked)
         return s
+
+    def request_context(self, q: dict) -> dict:
+        """An open question with what the human needs to answer it: where the asker's team is, its directive, the
+        report the question is in, and the team's last step."""
+        out = dict({k: q.get(k) for k in ("id", "agent", "reason", "question", "file", "since")},
+                   thread=q.get("thread", []))
+        a = self.agents.get(q["agent"].replace("-", ".", 1)) if q["agent"] != "planner" else self.agents["planner"]
+        out["role"] = a.role if a else ""
+        out["report"] = read_text(self.repo / q["file"])[:12000] if q.get("file") else ""
+        tid = a.team if a else None
+        if tid and tid in self.st["teams"]:
+            t = self.team(tid)
+            ms = next((m for m in self.milestones() if m["id"] == t.get("milestone")), None) if self.record_on() else None
+            n = t.get("last_step")
+            out.update(team=tid, workstream=t.get("workstream"), step=t.get("step") or n,
+                       milestone=t.get("milestone"), milestone_title=ms["title"] if ms else None,
+                       objective=heading_body(read_text(self.loop_dir(tid) / "DIRECTIVE.md"), "Objective")[:2000],
+                       last_step=n, last_summary=strip_markers(section(read_text(self.step_dir(tid, n) / "coder.md"),
+                                                                       "For the human"))[:4000] if n else "")
+        return out
 
     # ── the dashboard (a local web page) ──
     def start_gui(self) -> None:
@@ -3118,6 +3306,10 @@ class Loop:
                 if len(args) < 2:
                     raise ValueError("usage: @<agent> <message>")
                 yield from self.converse(self.find_agent(args[0]), " ".join(args[1:]))
+            elif cmd == "followup":  # from the app: a question about an open question, before answering it
+                if len(args) < 2 or not " ".join(args[1:]).strip():
+                    raise ValueError("usage: followup <question id> <message>")
+                yield from self.converse(self.agents["planner"], " ".join(args[1:]).strip(), qid=args[0].lstrip("#"))
             elif cmd == "tell":
                 targets = self.find_agents(args[0])
                 with self.lock:
@@ -3133,6 +3325,33 @@ class Loop:
                 yield ok("\n".join(os_) or "No standing orders.")
             elif cmd == "cancel":
                 yield ok(self.cancel_order(args[0]))
+            elif cmd == "order":  # from the app: {"when"|"event", "then", "milestone"?, "replaces"?}
+                o = json.loads(args[0]) if args else {}
+                if not isinstance(o, dict):
+                    raise ValueError("expected an order as JSON")
+                when = " ".join(str(o.get("when") or "").split()) or None
+                oid = self.add_order(when, o.get("event") or None, str(o.get("then", "notify")).lower(),
+                                     milestone=o.get("milestone"), by="you", replaces=o.get("replaces"))
+                yield ok(f"Added standing order {oid}." + (f" It replaces {o['replaces']}." if o.get("replaces") else ""))
+            elif cmd == "ack":  # the human has seen that an order fired
+                with self.lock:
+                    o = next((x for x in self.st["orders"] if x["id"].lower() == args[0].lower()), None)
+                    if not o:
+                        raise ValueError(f"no order {args[0]}")
+                    o["acked"] = True
+                    self.save()
+                yield ok("OK.")
+            elif cmd == "note_remove":
+                yield ok(self.remove_note(int(args[0])))
+            elif cmd == "untell":  # withdraw a queued message: untell <agent> <n> (1-based)
+                a, n = self.find_agent(args[0]), int(args[1])
+                with self.lock:
+                    q = self.st["tells"].get(a.id, [])
+                    if not 1 <= n <= len(q):
+                        raise ValueError(f"no queued message {n} for {a.label}")
+                    q.pop(n - 1)
+                    self.save()
+                yield ok(f"Withdrawn; {a.label} won't get it.")
             elif cmd == "proposals":
                 ps = [p for p in self.st.get("proposals", []) if p["status"] == "pending"]
                 yield ok("\n\n".join(f"{p['id']} (from checkpoint c{p['checkpoint']:02d}):\n{p['why']}" for p in ps)

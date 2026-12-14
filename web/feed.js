@@ -1,0 +1,136 @@
+// The Research Feed on the Overview: every step, checkpoint, question and decision, newest first, from
+// .herdr-loop/feed.jsonl (through /api/feed, so it works when no loop is running). Entries since you last looked are
+// marked new.
+
+let FD = null, fdSig = "", fdRepo = null, fdLimit = 60, fdSeen = 0, fdOpen = new Set(), fdLoading = false, fdAgain = false;
+const STEP_STATUS = {STEP_DONE: "Step done", DIRECTIVE_DONE: "Directive done", WAITING: "Waiting on a job", NEEDS_HUMAN: "Asked you"};
+const VERDICT = {OK: ["fine", "ok"], CHANGES: ["asked for changes", "warn"], OFF_TRACK: ["says it's off track", "bad"], NEEDS_HUMAN: ["asked you", "warn"]};
+const fdWhen = (t) => t ? new Date(t * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"}) : "";
+const cpName = (k) => "c" + String(k).padStart(2, "0");
+
+async function loadFeed(force = false) {
+  if (!SEL) return;
+  if (fdLoading) { if (force) fdAgain = true; return; }   // a filter changed mid-load: load again right after
+  fdLoading = true;
+  try {
+    const want = SEL;
+    if (fdRepo !== SEL) { fdRepo = SEL; fdLimit = 60; fdOpen = new Set(); fdSeen = null; for (const f of ["#f-team", "#f-ms"]) { $(f).innerHTML = ""; delete $(f).dataset.sig; } $("#f-kind").value = ""; force = true; }
+    const q = `repo=${encodeURIComponent(SEL)}&team=${encodeURIComponent($("#f-team").value || "")}&kind=${encodeURIComponent($("#f-kind").value)}`
+      + `&milestone=${encodeURIComponent($("#f-ms").value || "")}&limit=${fdLimit}`;
+    const r = await get("/api/feed?" + q);
+    if (want !== SEL || !r || !r.entries) return;
+    const newest = r.entries.length ? r.entries[0].t : 0;
+    if (fdSeen === null) { const s = store.get("feedSeen:" + SEL, null); fdSeen = s === null ? newest : s; }
+    if (VIEW === "overview" && !document.hidden && newest) store.set("feedSeen:" + SEL, Math.max(newest, store.get("feedSeen:" + SEL, 0)));
+    const pending = (ST && ST.running && ST.state.pending || []).map(x => x.id).join();
+    const sig = JSON.stringify([r.total, r.entries.length, r.entries[0] && r.entries[0].n, fdSeen, q, pending, ST && ST.running && ST.state.run]);
+    if (!force && sig === fdSig) return;
+    fdSig = sig; FD = r; renderFeed();
+  } catch (e) { } finally { fdLoading = false; if (fdAgain) { fdAgain = false; loadFeed(true); } }
+}
+function resetFeed() { FD = null; fdSig = ""; fdRepo = null; $("#feed").innerHTML = ""; $("#feedsec").hidden = true; }
+
+function fillSelect(sel, first, items) {
+  const html = `<option value="">${first}</option>` + items.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join("");
+  if (sel.dataset.sig !== html) { const cur = sel.value; sel.dataset.sig = html; sel.innerHTML = html; sel.value = items.some(([v]) => v === cur) ? cur : ""; }
+  sel.hidden = !items.length;
+}
+
+function renderFeed() {
+  const sec = $("#feedsec"), box = $("#feed");
+  sec.hidden = !(FD.total || (ST && ST.running));
+  if (sec.hidden) return;
+  fillSelect($("#f-team"), "All teams", FD.teams.map(t => [t, "Team " + t]));
+  fillSelect($("#f-ms"), "All milestones", Object.entries(FD.milestones).map(([id, t]) => [id, `${id} ${t}`]));
+  const nNew = FD.entries.filter(e => e.t > fdSeen).length;
+  $("#feed-new").textContent = nNew ? `${nNew} new` : "";
+  $("#feed-read").hidden = !nNew;
+  const scroller = $("#v-overview"), top = scroller.scrollTop;
+  box.innerHTML = FD.entries.length ? FD.entries.map(entryHtml).join("")
+    : `<div class="hint">${FD.total ? "Nothing matches these filters." : "Nothing yet. Each step, checkpoint, question and decision appears here as it happens."}</div>`;
+  scroller.scrollTop = top;
+  $("#feed-more").hidden = !FD.more;
+  for (const d of box.querySelectorAll("details[data-open]")) d.ontoggle = () => { d.open ? fdOpen.add(d.dataset.open) : fdOpen.delete(d.dataset.open); };
+}
+
+const msChip = (id) => id ? `<button class="link mschip" data-xms="${esc(id)}" title="${esc(FD.milestones[id] || "")}">${esc(id)}${FD.milestones[id] ? " " + esc(FD.milestones[id]) : ""}</button>` : "";
+const det = (key, summary, body) => `<details data-open="${esc(key)}"${fdOpen.has(key) ? " open" : ""}><summary>${summary}</summary>${body}</details>`;
+const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+function longProse(key, text, opts) {
+  if (!text) return "";
+  const long = text.length > 700 || text.split("\n").length > 12;
+  return `<div class="prose fsum${long && !fdOpen.has(key) ? " clamp" : ""}">${md(text, opts)}</div>`
+    + (long ? `<button class="quiet more-btn" data-fmore="${esc(key)}">${fdOpen.has(key) ? "Show less" : "Show all"}</button>` : "");
+}
+function recordLineText(line) {
+  const m = /^(CLAIM_NEW|CLAIM_EVIDENCE|CLAIM_STATUS|MILESTONE_STATUS)\s*:\s*(.*)$/.exec(String(line).trim());
+  if (!m) return line;
+  const p = m[2].split(/\s*:\s*/);
+  if (m[1] === "CLAIM_NEW") return `New claim for ${p[0]}: ${p.slice(2).join(": ")}`;
+  if (m[1] === "CLAIM_EVIDENCE") return `Evidence for ${p[0]}: ${p.slice(1).join(": ")}`;
+  if (m[1] === "CLAIM_STATUS") return `Mark ${p[0]} ${p[1] || ""}${p.length > 2 ? ": " + p.slice(2).join(": ") : ""}`;
+  return `Set ${p[0]} to ${p[1] || ""}${p.length > 2 ? ": " + p.slice(2).join(": ") : ""}`;
+}
+
+function entryHtml(e) {
+  const isNew = e.t > fdSeen ? " new" : "", key = "e" + e.n;
+  const time = `<span class="ftime">${esc(fdWhen(e.t))}</span>`;
+  switch (e.kind) {
+    case "step": {
+      const st = STEP_STATUS[e.status] || "", v = Object.entries(e.verdicts || {}).map(([r, x]) => {
+        const [w, c] = VERDICT[x] || [String(x).toLowerCase(), ""]; return `<span class="vpill ${c}">${esc(nice[r] || r)}: ${esc(w)}</span>`; }).join("");
+      const res = e.results || [], com = e.commits || [], rec = e.record || [];
+      const bits = [com.length && plural(com.length, "commit"), res.length && plural(res.length, "experiment"), rec.length && plural(rec.length, "change") + " to the record"].filter(Boolean);
+      return `<article class="fe step${isNew}"><div class="fhead"><span class="fteam">${esc(e.team)}</span><strong>Step ${esc(e.step)}</strong>
+          <span class="ws">${esc(e.workstream || "")}</span>${msChip(e.milestone)}${st ? `<span class="spill ${e.status === "DIRECTIVE_DONE" ? "good" : ""}">${esc(st)}</span>` : ""}${v}${time}</div>
+        ${longProse(key, e.summary)}
+        ${bits.length ? det(key + "d", bits.join(" · "), `
+          ${com.length ? `<ul class="flist">${com.map(c => `<li><code>${esc(c.slice(0, 7))}</code> ${esc(c.slice(8))}</li>`).join("")}</ul>` : ""}
+          ${res.length ? `<ul class="flist">${res.map(r => `<li>Experiment <code>${esc(r.id)}</code>${r.hypothesis ? ` <span class="hint">hypothesis:</span> ${esc(r.hypothesis)}` : ""}${r.metrics ? ` <span class="hint">measured:</span> <code>${esc(typeof r.metrics === "string" ? r.metrics : JSON.stringify(r.metrics))}</code>` : ""}</li>`).join("")}</ul>` : ""}
+          ${rec.length ? `<ul class="flist">${rec.map(l => `<li>${esc(recordLineText(l))} <span class="hint">(waits for the next checkpoint)</span></li>`).join("")}</ul>` : ""}`) : ""}
+      </article>`;
+    }
+    case "checkpoint": {
+      const teams = Object.entries(e.teams || {});
+      return `<article class="fe cp${isNew}"><div class="fhead"><span class="cpmark">Checkpoint ${esc(cpName(e.id))}</span>
+          <span class="hint">${esc(e.reason || "")}</span>${e.plan === "COMPLETE" ? `<span class="spill good">Goals complete</span>` : ""}${time}</div>
+        ${longProse(key, e.digest)}
+        ${teams.length ? `<ul class="flist">${teams.map(([t, w]) => `<li><span class="fteam">${esc(t)}</span> ${esc(w.workstream || "")} ${msChip(w.milestone)}${w.new_directive ? ` <span class="hint">new directive ${esc(w.directive || "")}</span>` : ""}</li>`).join("")}</ul>` : ""}
+        ${(e.merge_notes || []).length ? `<ul class="flist hint">${e.merge_notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
+        ${(e.record || []).length ? det(key + "r", `The project record: ${plural(e.record.length, "change")} applied`, `<ul class="flist">${e.record.map(l => `<li>${esc(recordLineText(l))}</li>`).join("")}</ul>`) : ""}
+      </article>`;
+    }
+    case "question": {
+      const open = ST && ST.running && ST.state.run === e.run && (ST.state.pending || []).some(q => q.id === e.id);
+      const th = e.thread || [];
+      return `<article class="fe ask${isNew}"><div class="fhead"><mark>${esc(whoIs(e.agent))} asked you</mark><span class="qid">${esc(e.id)}</span>${msChip(e.milestone)}${time}</div>
+        ${longProse(key, e.question)}
+        ${th.length ? det(key + "t", plural(th.filter(m => m.who === "you").length, "follow-up"), th.map(m => `<div class="m ${m.who === "you" ? "me" : ""}"><div class="who"><strong>${m.who === "you" ? "You" : esc(whoIs(m.who))}</strong></div><div class="prose">${md(m.text)}</div></div>`).join("")) : ""}
+        ${e.answer !== undefined ? `<div class="fanswer"><strong>You answered</strong> <span class="hint">${esc(fdWhen(e.answered_t))}</span><div class="prose">${md(e.answer)}</div></div>`
+          : open ? `<div class="hint">Waiting for your answer, under Requests above.</div>` : `<div class="hint">Settled in its terminal, or the run stopped first.</div>`}
+      </article>`;
+    }
+    case "answer":
+      return `<article class="fe ask${isNew}"><div class="fhead"><strong>You answered ${esc(e.id)}</strong> <span class="hint">to ${esc(whoIs(e.agent))}</span>${time}</div><div class="prose">${md(e.answer)}</div></article>`;
+    case "proposal":
+      return `<article class="fe dec${isNew}"><div class="fhead"><strong>The planner proposed changing the milestones</strong><span class="qid">${esc(e.id)}</span>${time}</div>${longProse(key, e.why)}</article>`;
+    case "proposal_decided":
+      return `<article class="fe dec${isNew}"><div class="fhead"><strong>You ${e.approved ? "approved" : "rejected"} milestone proposal ${esc(e.id)}</strong>${time}</div>${e.why ? `<p>${esc(e.why)}</p>` : ""}</article>`;
+    case "human_change":
+      return `<article class="fe dec${isNew}"><div class="fhead"><strong>You changed the record</strong>${time}</div><p>${esc(recordLineText(e.line))} <span class="hint">(at the next checkpoint)</span></p></article>`;
+    case "order_fired":
+      return `<article class="fe dec${isNew}"><div class="fhead"><strong>Standing order ${esc(e.id)} fired</strong>${time}</div><p>${esc(String(e.text || "").replace(" → ", ", then "))}${e.why ? ` <span class="hint">Why: ${esc(e.why)}</span>` : ""}</p></article>`;
+    case "rollback":
+      return `<article class="fe cp${isNew}"><div class="fhead"><span class="cpmark">Rolled back to ${esc(cpName(e.to))}</span><span class="hint">the work after it is kept under git tags</span>${time}</div></article>`;
+  }
+  return "";
+}
+
+for (const id of ["#f-team", "#f-kind", "#f-ms"]) $(id).onchange = () => { fdLimit = 60; loadFeed(true); };
+$("#feed-more").onclick = () => { fdLimit += 60; loadFeed(true); };
+$("#feed-read").onclick = () => { if (FD && FD.entries.length) { fdSeen = Math.max(fdSeen, FD.entries[0].t); store.set("feedSeen:" + SEL, fdSeen); } loadFeed(true); };
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-fmore]"); if (!b) return;
+  const k = b.dataset.fmore; fdOpen.has(k) ? fdOpen.delete(k) : fdOpen.add(k); renderFeed();
+});
+setInterval(() => { if (VIEW === "overview") loadFeed(); }, 4000);

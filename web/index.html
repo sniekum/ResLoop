@@ -41,10 +41,17 @@
    <div id="v-overview" class="view">
     <div id="banners"></div>
     <div id="dash" hidden>
+     <section id="requests" class="requests"><h2>Requests <span id="req-count" class="hint"></span></h2><div id="reqs"></div></section>
      <div class="cols">
       <div>
-       <section id="needs" hidden><h2>Needs you</h2><div id="qs"></div></section>
-       <section><h2>Conversation</h2>
+       <section><h2>Teams</h2><div id="planner" class="planner"></div><div id="teams"></div></section>
+       <section><h2>Checkpoints</h2><div id="cps"></div></section>
+       <section><details><summary><strong>Activity log</strong></summary><div id="events" class="events"></div></details></section>
+      </div>
+      <div>
+       <section id="instr"><h2>Instructions</h2>
+        <p class="hint">What you've told the loop, and what it did about it.</p>
+        <h3>Messages</h3>
         <div id="convo" class="convo"></div>
         <form id="composer">
          <div class="row"><label for="to">To</label><select id="to"></select></div>
@@ -52,18 +59,44 @@
          <div class="row end"><span id="busy" class="busy">The planner can act on requests; other agents just reply.</span>
           <button type="submit" class="primary" id="send">Send</button></div>
         </form>
+        <h3>Standing orders <button type="button" class="quiet" id="order-add">Add an order…</button></h3>
+        <div class="hint">Conditions the loop acts on when they come true. Each one fires once.</div>
+        <div id="orders"></div>
+        <form id="order-form" class="subform" hidden>
+         <div class="row"><label for="of-kind">When</label><select id="of-kind">
+          <option value="when">a condition is true (the agents check it at every step)</option>
+          <option value="next_checkpoint">at the next checkpoint</option>
+          <option value="step_done">after the next step</option>
+          <option value="directive_done">when a team next finishes its directive</option>
+          <option value="milestone_done">when a milestone is done</option></select></div>
+         <input type="text" id="of-when" placeholder="e.g. the new model beats the baseline on the held-out set">
+         <div class="row" id="of-ms-row" hidden><label for="of-ms">Milestone</label><select id="of-ms"></select></div>
+         <div class="row"><label for="of-then">Then</label><select id="of-then">
+          <option value="pause">pause the loop</option><option value="notify">notify me</option>
+          <option value="stop">stop the loop</option><option value="checkpoint">re-plan (run a checkpoint)</option></select></div>
+         <div class="row end"><span class="busy" id="of-busy"></span><button type="button" id="of-cancel">Cancel</button><button type="submit" class="primary" id="of-save">Add order</button></div>
+        </form>
+        <details id="orders-old-box" hidden><summary>Earlier orders</summary><div id="orders-old"></div></details>
+        <h3>Notes for every agent</h3>
+        <div class="hint">Standing instructions every agent re-reads with its next task.</div>
+        <div id="notes"></div>
+        <form id="note-form" class="row"><input type="text" id="note-text" placeholder="e.g. Always report three seeds" style="flex:1;min-width:200px"><button type="submit">Add note</button></form>
+        <div id="queued-box" hidden><h3>Waiting to be delivered</h3>
+         <div class="hint">One-off messages each agent gets with its next task.</div><div id="queued"></div></div>
        </section>
-      </div>
-      <div>
-       <section><h2>Teams</h2><div id="planner" class="planner"></div><div id="teams"></div></section>
-       <section><h2>Standing orders</h2><div id="orders"></div></section>
-       <section><h2>Latest summaries</h2><div id="sums"></div></section>
-       <section><h2>Checkpoints</h2><div id="cps"></div></section>
-       <section><details><summary><strong>Activity log</strong></summary><div id="events" class="events"></div></details></section>
       </div>
      </div>
     </div>
     <div id="start" class="start" hidden></div>
+    <section id="feedsec" class="feedsec" hidden>
+     <div class="feedhead"><h2>Research Feed <span id="feed-new" class="newcount"></span></h2>
+      <div class="row filters"><select id="f-team" aria-label="Team"></select><select id="f-kind" aria-label="Kind">
+        <option value="">Everything</option><option value="steps">Steps</option><option value="checkpoints">Checkpoints</option>
+        <option value="questions">Questions and answers</option><option value="decisions">Decisions and changes</option></select>
+       <select id="f-ms" aria-label="Milestone"></select><button type="button" class="quiet" id="feed-read">Mark all as read</button></div></div>
+     <div id="feed"></div>
+     <div class="row"><button type="button" id="feed-more" hidden>Show older</button></div>
+    </section>
    </div>
    <div id="v-explorer" class="view" hidden><div id="explorer"></div></div>
    <div id="v-agents" class="view" hidden>
@@ -99,6 +132,7 @@
 <script src="/web/core.js"></script>
 <script src="/web/render.js"></script>
 <script src="/web/overview.js"></script>
+<script src="/web/feed.js"></script>
 <script src="/web/explorer.js"></script>
 <script src="/web/agents.js"></script>
 <script src="/web/shell.js"></script>

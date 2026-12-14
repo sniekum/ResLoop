@@ -687,6 +687,10 @@ def make_handler(conf: dict):
                     return self._json(setup_info(known_project(q.get("repo", ""))))
                 if u.path == "/api/record":  # the Explorer: goals, milestones, claims, sub-goals (from files)
                     return self._json(H.record_view(known_project(q.get("repo", ""))))
+                if u.path == "/api/feed":  # the Research Feed (from files)
+                    return self._json(H.feed_view(known_project(q.get("repo", "")), q.get("team", ""),
+                                                  q.get("kind", ""), q.get("milestone", ""),
+                                                  int(q.get("limit") or 60)))
                 if u.path == "/api/file":  # an image in a project, for agent content (see web/render.js)
                     try:
                         f = project_image(known_project(q.get("repo", "")), q.get("path", ""))
@@ -730,7 +734,7 @@ def make_handler(conf: dict):
                 if path == "/api/cmd":
                     cmd, args = str(body.get("cmd", "")), [str(a) for a in body.get("args", [])]
                     sock = loop_sock(repo)
-                    if cmd in ("say", "msg"):
+                    if cmd in ("say", "msg", "followup"):
                         return self._json({"ok": True, "job": run_job(sock, cmd, args)})
                     out = []
                     ask(sock, cmd, args, timeout=30, on_resp=out.append)

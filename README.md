@@ -61,11 +61,33 @@ Edit them freely: each agent picks up the change with its next task, even mid-ru
 **The loop doesn't live in the window.** Each loop runs as its own background process, so closing the app never stops a run, and reopening it reconnects. The app also starts herdr's background server if it isn't running. If the computer sleeps, everything pauses until it wakes. After a restart, open the app and press *Resume run*.
 
 **Overview** (while a run is going):
-- **Needs you**, at the top, highlighted: each question an agent has for you, with a box to answer it. If you talk it through in the agent's terminal instead, the question disappears by itself once it's resolved.
-- **Conversation**: everything between you and the agents. The **planner** can act on what you ask ("stop once the new model beats the baseline", "pause after the next checkpoint", "try approach B in parallel"); other agents just reply.
+- **Requests**, at the top, highlighted: everything that needs you, from any agent.
+  - **Questions.** Each one comes with its context: the asking team's workstream and milestone, its directive, its report so far, and what the team did last.
+    - *Ask a follow-up* to get a reply from the agent before you answer. Its context is kept, and it keeps waiting.
+    - *Send answer* lets it continue. Your answer is recorded as a decision, tied to the team's milestone.
+    - If you settle it in the agent's terminal instead, the question disappears by itself.
+  - **Milestone proposals** from the planner, which you review in the Explorer.
+  - **Fired standing orders**, until you press OK.
+  - **An agent waiting in its terminal** (for example, to approve a command), and **a team stopped by an error**.
 - **Teams**: what every agent is doing. Hover over one to open its terminal, message it, or reset its context.
+- **Instructions**: what you've told the loop, and what it did about it.
+  - **Messages.** The **planner** can act on what you ask ("stop once the new model beats the baseline", "pause after the next checkpoint", "try approach B in parallel"); other agents just reply. Under each planner reply, a receipt lists what it changed, or says nothing changed.
+  - **Standing orders**: conditions the loop acts on (pause, stop, notify you, or re-plan).
+    - Add them directly or through the planner. *When a condition is true* is checked by the agents at every step. The other choices fire on an event: the next checkpoint, the next step, a team finishing its directive, or a milestone being marked done.
+    - Orders add up; a new one never silently replaces an old one. *Edit* replaces an order with a new one, and *Cancel* drops it.
+    - Each fires once, then moves to *Earlier orders*, which also shows what replaced or cancelled each one.
+  - **Notes for every agent** (NOTES.md), which you can add and remove. Messages waiting to be delivered with an agent's next task can be withdrawn.
+- **Checkpoints** (with Roll back) and an **activity log**.
 - **Pause / Resume**, **Re-plan now** (a checkpoint after the teams' current steps) and **Stop** (after the current turns, or right now) at the top.
-- **Standing orders** (with Cancel), **latest summaries**, **checkpoints** (with Roll back), and an **activity log**.
+
+**Research Feed**, below the Overview (also when no loop is running): every step, checkpoint, question and decision, newest first.
+- **Each step** shows its team, workstream and milestone, the reviewers' verdicts, the coder's summary, and its commits, experiments and proposed record changes.
+- **Checkpoints** are dividers with the planner's summary and each team's new assignment.
+- **Questions** appear with your answers.
+- **Filters:** a team, a kind of entry, a milestone.
+- **What's new:** entries since you last looked are marked, until you press *Mark all as read*.
+
+System notifications come only for what needs you: questions, proposals, fired orders, an agent waiting in its terminal, and errors that stop work.
 
 **Explorer** tab: where the project stands by its goals and milestones rather than by steps (for projects with a [project record](#the-project-record-goals-milestones-claims)).
 - **Goals**, then each **milestone** with its status and a count of its claims and sub-goals.
