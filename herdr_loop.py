@@ -245,8 +245,8 @@ def notify_os(msg: str) -> None:
     print("\a", end="", flush=True)
     if NOTIFY_MACOS and shutil.which("osascript"):
         subprocess.run(["osascript", "-e", "on run argv", "-e",
-                        'display notification (item 1 of argv) with title "herdr loop"',
-                        "-e", "end run", msg[:250]], capture_output=True)
+                        "display notification (item 1 of argv) with title (item 2 of argv)",
+                        "-e", "end run", msg[:250], APP_TITLE], capture_output=True)
 
 
 def mtime(p: Path) -> float:
