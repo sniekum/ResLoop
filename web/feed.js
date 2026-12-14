@@ -120,6 +120,14 @@ function entryHtml(e) {
       return `<article class="fe dec${isNew}"><div class="fhead"><strong>You changed the record</strong>${time}</div><p>${esc(recordLineText(e.line))} <span class="hint">(at the next checkpoint)</span></p></article>`;
     case "order_fired":
       return `<article class="fe dec${isNew}"><div class="fhead"><strong>Standing order ${esc(e.id)} fired</strong>${time}</div><p>${esc(String(e.text || "").replace(" → ", ", then "))}${e.why ? ` <span class="hint">Why: ${esc(e.why)}</span>` : ""}</p></article>`;
+    case "slides": {
+      const parts = [(e.changed || []).length && `changed ${e.changed.join(", ")}`, (e.added || []).length && `new: ${e.added.join(", ")}`,
+        (e.removed || []).length && `removed ${e.removed.join(", ")}`].filter(Boolean);
+      return `<article class="fe dec${isNew}"><div class="fhead"><strong>The slides were updated</strong><span class="hint">version ${esc(e.v)}</span>
+          <button class="link" data-slopen="${esc(e.v)}">Open them</button>${time}</div>
+        ${(e.requests || []).length ? `<p><span class="hint">You asked:</span> ${e.requests.map(esc).join("; ")}</p>` : ""}
+        ${parts.length ? `<p class="hint">${esc(parts.join("; "))}</p>` : ""}</article>`;
+    }
     case "rollback":
       return `<article class="fe cp${isNew}"><div class="fhead"><span class="cpmark">Rolled back to ${esc(cpName(e.to))}</span><span class="hint">the work after it is kept under git tags</span>${time}</div></article>`;
   }
@@ -130,6 +138,7 @@ for (const id of ["#f-team", "#f-kind", "#f-ms"]) $(id).onchange = () => { fdLim
 $("#feed-more").onclick = () => { fdLimit += 60; loadFeed(true); };
 $("#feed-read").onclick = () => { if (FD && FD.entries.length) { fdSeen = Math.max(fdSeen, FD.entries[0].t); store.set("feedSeen:" + SEL, fdSeen); } loadFeed(true); };
 document.addEventListener("click", (e) => {
+  const o = e.target.closest("[data-slopen]"); if (o) { setView("slides"); return; }
   const b = e.target.closest("[data-fmore]"); if (!b) return;
   const k = b.dataset.fmore; fdOpen.has(k) ? fdOpen.delete(k) : fdOpen.add(k); renderFeed();
 });

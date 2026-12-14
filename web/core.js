@@ -43,7 +43,7 @@ const tell = (title, body) => ask({title, body, cancel: null});
 
 // ── state ──
 let OV = null, SEL = store.get("sel", null), VIEW = store.get("view", "overview"), ST = null, startSig = "", seenQ = new Set(), firstLoad = true;
-const nice = {coder: "Coder", bugs: "Bug reviewer", science: "Science reviewer", planner: "Planner"};
+const nice = {coder: "Coder", bugs: "Bug reviewer", science: "Science reviewer", planner: "Planner", reporter: "Reporter"};
 const kindName = {agy: "Antigravity", codex: "Codex", claude: "Claude Code"};
 const phaseText = {coder: "coding", review: "reviewing", wait: "waiting on a job"};
-const agentTitle = (a) => a.team ? `${a.team} · ${nice[a.role] || a.role}` : "Planner";
+const agentTitle = (a) => a.team ? `${a.team} · ${nice[a.role] || a.role}` : nice[a.role] || a.role;

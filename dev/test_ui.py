@@ -209,6 +209,8 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
 
         if pg.evaluate("typeof loadExplorer") == "function":
             explorer_checks(pg, toy, fresh, out)
+        if pg.evaluate("typeof loadSlides") == "function":
+            slides_checks(pg, app, toy, out, b)
         if pg.evaluate("typeof loadFeed") == "function":
             overview_checks(pg, app, toy, out)
         if pg.evaluate("typeof renderContent") == "function":
@@ -364,6 +366,64 @@ NL = {"remind the planner": [{"do": "tell", "to": "planner", "text": "Keep the a
 def fake_calls(app: App) -> list:
     p = app.tmp / "f" / "calls.jsonl"
     return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
+
+
+def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
+    pg.click(f'button.proj[data-proj="{toy}"]')
+    pg.click("#tab-slides")
+    pg.wait_for_selector(".sl .slide", timeout=60000)
+    titles = pg.locator(".sli .slt").all_inner_texts()
+    check(titles[:5] == ["The question", "How it works", "Where things stand", "The numbers", "Roadmap"],
+          f"the deck's slides are listed ({titles})")
+    vers = pg.locator("#sl-ver option").count() - 1
+    check(vers >= 2, f"each checkpoint made a version of the deck ({vers})")
+    check(pg.locator(".sli:has-text('Where things stand') .slbadge").inner_text() == "changed",
+          "the slide that changed in the latest version is marked")
+    pg.click(".sli:has-text('The question')")
+    check(pg.locator(".slide .katex").count() == 1, "a slide renders math")
+    pg.keyboard.press("ArrowRight")
+    pg.wait_for_selector(".slide .mmd svg", timeout=20000)
+    check(pg.locator(".sli.sel .slt").inner_text() == "How it works", "the arrow keys move between slides, and a diagram is drawn")
+    pg.keyboard.press("ArrowRight")
+    pg.keyboard.press("ArrowRight")
+    pg.wait_for_function("() => { const i = document.querySelector('.slide img'); return i && i.complete && i.naturalWidth > 0 }",
+                         timeout=10000)
+    check(pg.locator(".slide table").count() == 1, "a slide shows a table, and a figure from the repository")
+    pg.screenshot(path=str(out / "slides.png"))
+    pg.select_option("#sl-ver", "1")
+    pg.wait_for_function("() => document.querySelector('#sl-ver').value === '1' && document.querySelector('.slide')", timeout=10000)
+    pg.click(".sli:has-text('Where things stand')")
+    check("Update 1." in pg.locator(".slide").inner_text(), "an earlier version of the deck can be shown")
+    pg.select_option("#sl-ver", "0")
+    pg.wait_for_function("() => document.querySelector('#sl-ver').value === '0'", timeout=10000)
+    pg.click(".sli:has-text('Where things stand')")
+    pg.click('.slide a.xlink[data-xclaim="base-acc"]')
+    pg.wait_for_selector('#v-explorer:not([hidden]) .claim details[open] [data-challenge], #v-explorer:not([hidden]) .claim details[open] .hist',
+                         timeout=10000)
+    check(pg.locator(".xi.sel").inner_text().startswith("M1"), "a claim link in a slide opens the claim in the Explorer")
+    pg.click("#tab-slides")
+    pg.wait_for_selector(".sl .slide", timeout=10000)
+    n0 = pg.locator("#sl-ver option").count()
+    pg.click("[data-slask]")
+    pg.fill("#dlg-input", "Add a slide that sums up the open questions.")
+    pg.click("#dlg-ok")
+    pg.wait_for_function(f"() => document.querySelectorAll('#sl-ver option').length > {n0}", timeout=60000)
+    pg.wait_for_selector(".sli:has-text('Your request')", timeout=10000)
+    pg.click(".sli:has-text('Your request')")
+    check("sums up the open questions" in pg.locator(".slide").inner_text()
+          and "sums up the open questions" in pg.locator(".slchg").text_content(),
+          "a change you ask for reaches the reporter, and the new version says what you asked")
+    # the print view: every slide, diagrams drawn, then the print dialog
+    pp = browser.new_page(viewport={"width": 1280, "height": 900})
+    pp.add_init_script("window.print = () => { window.__printed = true; }")
+    pp.goto(app.url + "&print=slides&repo=" + urllib.request.quote(str(toy), safe=""))
+    pp.wait_for_function("() => window.__printed === true", timeout=30000)
+    check(pp.locator("#print-deck .slide").count() == len(pg.locator(".sli").all()) and
+          pp.locator("#print-deck .mmd svg").count() == 1 and pp.locator(".app").is_hidden(),
+          "the print view has every slide, with its diagram, and nothing else")
+    pp.screenshot(path=str(out / "slides-print.png"))
+    pp.close()
+    pg.click("#tab-overview")
 
 
 def overview_checks(pg, app: App, toy: Path, out: Path) -> None:

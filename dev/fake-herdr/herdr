@@ -169,7 +169,7 @@ cwd = Path(me["cwd"])
 parts = name.split("-")
 role = ROLE_ALIAS.get(parts[-1], parts[-1])
 team = parts[-2] if re.fullmatch(r"t\d+", parts[-2]) else "t1"
-who = "planner" if role == "planner" else f"{team}-{role}"
+who = role if role in ("planner", "reporter") else f"{team}-{role}"
 fcntl.flock(lockf, fcntl.LOCK_UN)
 time.sleep(float(os.environ.get("FAKE_DELAY", "0")))
 fcntl.flock(lockf, fcntl.LOCK_EX)
@@ -190,7 +190,42 @@ def sh(*cmd):
     return subprocess.run(list(cmd), cwd=cwd, capture_output=True, text=True)
 
 
-DEFAULT = {"STATUS": "STEP_DONE", "VERDICT": "OK", "ASSESSMENT": "ON_TRACK", "PLAN": "CONTINUE"}
+DEFAULT = {"STATUS": "STEP_DONE", "VERDICT": "OK", "ASSESSMENT": "ON_TRACK", "PLAN": "CONTINUE", "DECK": "UPDATED"}
+DECK = """## The question
+Does the new loss $\\mathcal{L}_{new}$ beat the baseline on held-out data? See [M1](#M1).
+
+---
+
+## How it works
+
+```mermaid
+flowchart LR
+  A[Data] --> B[Model] --> C{Better?}
+```
+
+---
+
+## Where things stand
+- Update {n}.
+- The baseline claim [base-acc](#claim-base-acc) is in the record.
+
+---
+
+## The numbers
+
+| Method | Accuracy |
+|---|---:|
+| Baseline | 0.81 |
+| New loss | 0.90 |
+
+![The accuracy plot](/figs/plot.png)
+
+---
+
+## Roadmap
+- [M1](#M1): a trustworthy baseline
+- [M2](#M2): an ablation
+"""
 HUMAN = ("## For the human\n### Context\n- We're on milestone 1 (a trustworthy baseline); the current directive is "
          "to make the evaluation reliable.\n- This step: {what}.\n### What happened\n- {what} worked; the main idea "
          "is that a held-out set is data the model never sees while training.\n")
@@ -213,7 +248,21 @@ if m:
         logcall({"event": "message", "who": who, "msg": msg, "fresh": "Fresh context" in card})
         out(agent())
     outrel = re.search(r"^- `([^`]+)`(?:, with:|\.)$", card, re.M).group(1)
-    key = re.search(r"^\s{4}(STATUS|VERDICT|ASSESSMENT|PLAN):", card, re.M).group(1)
+    key = re.search(r"^\s{4}(STATUS|VERDICT|ASSESSMENT|PLAN|DECK):", card, re.M).group(1)
+    if role == "reporter":  # write or update the deck; a request from the human becomes its own slide
+        n = bump("deck")
+        deckp = re.search(r"One Markdown file: `([^`]+)`", card).group(1)
+        deck = DECK.replace("{n}", str(n))
+        asks = re.findall(r"^> (.*)$", card.split("## The human asked for these changes", 1)[1], re.M) \
+            if "## The human asked for these changes" in card else []
+        old = (cwd / deckp).read_text() if (cwd / deckp).exists() else ""
+        prev = re.search(r"(?ms)^## Your request\n.*?(?=\n---\n|\Z)", old)
+        if asks or prev:
+            deck += "\n---\n\n## Your request\n" + "".join(f"- {x}\n" for x in asks) if asks else "\n---\n\n" + prev.group(0) + "\n"
+        write(deckp, deck)
+        logcall({"event": "deck", "n": n, "asks": asks, "fresh": "Fresh context" in card})
+        write(outrel, f"## For the human\n- Updated the deck (update {n}).\nDECK: UPDATED\n")
+        out(agent())
     sm, cm = re.search(r"step (\d+)$", title), re.search(r"checkpoint c(\d+)$", title)
     rk = f"{who}:{int(sm.group(1))}" if sm else f"{who}:c{int(cm.group(1))}"
     rule = rules.get(rk) or (rules.get(f"{who}:*") if sm else "") or ""

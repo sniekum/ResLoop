@@ -6,6 +6,7 @@
 <link rel="stylesheet" href="/vendor/katex/katex.min.css">
 <link rel="stylesheet" href="/web/app.css">
 </head><body>
+<div id="print-deck" hidden></div>
 <div class="app">
  <aside>
   <div class="brand">ResLoop</div>
@@ -36,6 +37,7 @@
    <nav class="tabs" role="tablist">
     <button role="tab" id="tab-overview" aria-selected="true">Overview</button>
     <button role="tab" id="tab-explorer" aria-selected="false">Explorer</button>
+    <button role="tab" id="tab-slides" aria-selected="false">Slides</button>
     <button role="tab" id="tab-agents" aria-selected="false">Agents</button>
    </nav>
    <div id="v-overview" class="view">
@@ -99,6 +101,7 @@
     </section>
    </div>
    <div id="v-explorer" class="view" hidden><div id="explorer"></div></div>
+   <div id="v-slides" class="view" hidden><div id="slides"></div></div>
    <div id="v-agents" class="view" hidden>
     <div class="agentsview">
      <div class="alist" id="alist"></div>
@@ -134,6 +137,7 @@
 <script src="/web/overview.js"></script>
 <script src="/web/feed.js"></script>
 <script src="/web/explorer.js"></script>
+<script src="/web/slides.js"></script>
 <script src="/web/agents.js"></script>
 <script src="/web/shell.js"></script>
 </body></html>

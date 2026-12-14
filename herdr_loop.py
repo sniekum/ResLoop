@@ -64,6 +64,9 @@ TEAM_ROLES = {                     # every team has these three agents
     "science": {"kind": "claude", "args": []},   # science reviewer: methodology, validity, claims
 }
 AGENT_ARGS: dict = {}              # shortcut: {"planner": [...], "coder": [...], "bugs": [...], "science": [...]}
+REPORTER = {"kind": "claude", "args": []}  # keeps the slides (projects with a project record); without args of its
+                                           # own, it uses those of another agent of the same kind
+SLIDES_AFTER_CHECKPOINT = True     # the reporter updates the slides after every checkpoint (and whenever you ask)
 MAX_TEAMS = 3                      # most workstreams the planner may run in parallel
 CHECKPOINT_EVERY = 5               # steps (per team) between scheduled checkpoints
 TRIGGER_NO_COMMIT_STEPS = 3        # early checkpoint: a team's coder made no commit this many steps in a row
@@ -107,8 +110,13 @@ def _load_user_config() -> None:
         k = legacy.get(k, k) if legacy.get(k) not in g["AGENT_ARGS"] else k
         if k == "planner":
             g["PLANNER"] = {**g["PLANNER"], "args": list(args)}
+        elif k == "reporter":
+            g["REPORTER"] = {**g["REPORTER"], "args": list(args)}
         elif k in g["TEAM_ROLES"]:
             g["TEAM_ROLES"][k] = {**g["TEAM_ROLES"][k], "args": list(args)}
+    if not g["REPORTER"]["args"]:  # e.g. the permission flags that keep an agent from stopping to ask
+        same = [r["args"] for r in (g["PLANNER"], *g["TEAM_ROLES"].values()) if r["kind"] == g["REPORTER"]["kind"]]
+        g["REPORTER"] = {**g["REPORTER"], "args": list(next((x for x in same if x), []))}
 
 
 _load_user_config()
@@ -116,7 +124,8 @@ _load_user_config()
 LOOP = ".herdr-loop"
 LEAD = "t1"
 REVIEW_ROLES = ("bugs", "science")
-ROLE_TITLE = {"planner": "PLANNER", "coder": "CODER", "bugs": "BUG REVIEWER", "science": "SCIENCE REVIEWER"}
+ROLE_TITLE = {"planner": "PLANNER", "coder": "CODER", "bugs": "BUG REVIEWER", "science": "SCIENCE REVIEWER",
+              "reporter": "REPORTER"}
 SHARED_FILES = ("PROTOCOL.md", "NOTEBOOK.md", "NOTES.md", "KICKOFF.md", "PLAN.md")
 CHUNK_MS = 120_000
 MARKERS = {
@@ -124,6 +133,7 @@ MARKERS = {
     "VERDICT": ["OK", "CHANGES", "OFF_TRACK", "NEEDS_HUMAN"],
     "ASSESSMENT": ["ON_TRACK", "DRIFTING", "STUCK", "NEEDS_HUMAN"],
     "PLAN": ["CONTINUE", "COMPLETE", "NEEDS_HUMAN"],
+    "DECK": ["UPDATED", "UNCHANGED"],
 }
 MARKER_HINTS = {
     "DIRECTIVE_DONE": "your directive's 'Done when' criteria are met; cite the evidence",
@@ -136,7 +146,7 @@ MARKER_HINTS = {
 DEFAULT_REMINDER = 'Follow "Writing for the human" in PROTOCOL.md.'
 RULE_FILES = {"everyone": "everyone.md", "writing": "writing.md", "planner": "planner.md", "coder": "coder.md",
               "bugs": "bug-reviewer.md", "science": "science-reviewer.md", "claims": "claims.md",
-              "milestones": "milestones.md"}
+              "milestones": "milestones.md", "reporter": "reporter.md"}
 ORDER_ACTIONS = ("stop", "pause", "notify", "checkpoint")
 ORDER_EVENTS = ("next_checkpoint", "directive_done", "step_done", "milestone_done")
 EVENT_TEXT = {"next_checkpoint": "at the next checkpoint", "directive_done": "when a team next finishes its directive",
@@ -575,6 +585,49 @@ def milestones_diff(old: str, new: str) -> list:
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg")
 
 
+def split_slides(text: str) -> list:
+    """A deck's slides as [(title, text)]. Slides are separated by a line of just `---` outside code blocks; a slide's
+    title is its first heading."""
+    parts, cur, fence = [], [], False
+    for line in text.splitlines():
+        if line.lstrip().startswith(("```", "~~~")):
+            fence = not fence
+        if not fence and line.strip() == "---":
+            parts.append(cur)
+            cur = []
+        else:
+            cur.append(line)
+    parts.append(cur)
+    out = []
+    for lines in parts:
+        body = "\n".join(lines).strip()
+        if body:
+            m = re.search(r"^#{1,3}\s+(.+?)\s*#*$", body, re.M)
+            out.append((m.group(1).strip() if m else body.splitlines()[0][:80], body))
+    return out
+
+
+def slides_diff(old: str, new: str) -> dict:
+    """Which slides (by title) a new version of the deck changed, added and removed."""
+    a, b = dict(split_slides(old)), split_slides(new)
+    titles = {t for t, _ in b}
+    return {"changed": [t for t, x in b if t in a and a[t] != x], "added": [t for t, _ in b if t not in a],
+            "removed": [t for t in a if t not in titles]}
+
+
+def slides_view(repo: Path, v: int = 0) -> dict:
+    """The Slides tab: the deck (or one earlier version of it) and its versions, from files alone."""
+    root = Path(repo)
+    sd = root / LOOP / "slides"
+    vs = jsonl_dicts(sd / "versions.jsonl")
+    if v:
+        deck = read_text(sd / "versions" / f"v{int(v):03d}.md")
+    else:
+        deck = read_text(sd / "deck.md") or read_text(root / RECORD_DIR / "slides" / "deck.md")
+        v = vs[-1]["v"] if vs else 0
+    return {"on": (root / RECORD_DIR / "MILESTONES.md").exists(), "deck": deck, "v": v, "versions": vs[::-1][:60]}
+
+
 FEED_KINDS = {"steps": ("step",), "checkpoints": ("checkpoint", "rollback"), "questions": ("question", "answer"),
               "decisions": ("answer", "proposal", "proposal_decided", "human_change", "order_fired")}
 _feed_cache: dict = {}
@@ -844,6 +897,10 @@ class Paths:
         self.decisions = self.record / "decisions.jsonl"
         self.pending = self.root / "record-pending.json"  # record changes held for the next checkpoint
         self.feed = self.root / "feed.jsonl"              # one line per step, checkpoint, question and answer
+        self.slides = self.root / "slides"                # the reporter's deck, its versions and its task cards
+        self.deck = self.slides / "deck.md"
+        self.deck_versions = self.slides / "versions.jsonl"
+        self.record_deck = self.record / "slides" / "deck.md"  # the copy committed with the record
 
     def cp(self, k: int) -> Path:
         return self.cps / f"c{k:02d}"
@@ -861,7 +918,7 @@ class Agent:
 
     @property
     def label(self) -> str:
-        return "planner" if self.team is None else f"{self.team}-{self.role}"
+        return self.role if self.team is None else f"{self.team}-{self.role}"
 
 
 # ─────────────────────────────── protocol ───────────────────────────────
@@ -1001,6 +1058,7 @@ class Loop:
         self.wakes: dict = {}
         self.replies: dict = {}
         self.blocked: set = set()  # agents waiting on an approval in their terminal
+        self.deck_wake, self.deck_busy = threading.Event(), False
         self.parked: dict = {}
         self.threads: dict = {}
         self.pool = cf.ThreadPoolExecutor(max_workers=16)
@@ -1231,7 +1289,7 @@ class Loop:
             return False
 
     def start_agent(self, a: Agent, pane: str) -> None:
-        args = PLANNER["args"] if a.role == "planner" else TEAM_ROLES.get(a.role, {}).get("args", [])
+        args = {"planner": PLANNER, "reporter": REPORTER}.get(a.role, TEAM_ROLES.get(a.role, {})).get("args", [])
         cmd = ["agent", "start", a.name, "--kind", a.kind, "--pane", pane, "--timeout", "120000"]
         if args:
             cmd += ["--", *args]
@@ -1803,6 +1861,10 @@ class Loop:
         if decisions:
             with self.p.decisions.open("a") as f:
                 f.writelines(json.dumps(d) + "\n" for d in decisions)
+        deck = read_text(self.p.deck)
+        if deck.strip() and read_text(self.p.record_deck) != deck:  # the latest slides, committed with the record
+            self.p.record_deck.parent.mkdir(parents=True, exist_ok=True)
+            self.p.record_deck.write_text(deck)
         md = render_claims_md(list(claims.values()), parse_milestones(ms_text))
         if read_text(self.p.claims_md) != md:
             self.p.claims_md.write_text(md)
@@ -1965,6 +2027,139 @@ class Loop:
                        "summary": strip_markers(section(read_text(d / "coder.md"), "For the human")),
                        "commits": commits, "results": self.results_since(tid, t.get("results_mark") or 0),
                        "record": [c["line"] for c in self.pending_record() if str(c.get("src", "")).startswith(src)]})
+
+    # ── slides: the reporter keeps a deck about where the project stands, built from the record ──
+    def ensure_reporter(self) -> Agent:
+        with self.lock:
+            if "reporter" not in self.st["agents"]:
+                self.st["agents"]["reporter"] = {"name": f"{self.st['prefix']}-reporter", "kind": REPORTER["kind"],
+                                                 "role": "reporter", "team": None, "fresh": True, "turns": 0,
+                                                 "pane": None}
+                self.save()
+            self.rebuild_agents()
+        a = self.agents["reporter"]
+        self.ensure_group([a], f"loop:{self.st['prefix']}:reporter", self.repo)
+        return a
+
+    def request_slides(self, reason: str, request: str = "") -> None:
+        with self.lock:
+            self.st.setdefault("deck_requests", []).append({"t": time.time(), "reason": reason,
+                                                            "request": request.strip()[:4000]})
+            self.save()
+        self.deck_wake.set()
+
+    def deck_worker(self) -> None:
+        """Runs the reporter on its own, so the slides never hold up the teams or a checkpoint."""
+        while not self.exiting.is_set():
+            self.deck_wake.wait(5)
+            self.deck_wake.clear()
+            if (self.stop_req.is_set() or self.st.get("paused") or not self.st.get("deck_requests")
+                    or not self.record_on()):
+                continue
+            with self.lock:
+                reqs, self.st["deck_requests"] = self.st["deck_requests"], []
+                self.deck_busy = True
+                self.save()
+            try:
+                self.update_slides(reqs)
+            except Exception as e:  # never take the loop down for the slides
+                log.error("slides:\n%s", traceback.format_exc())
+                self.alert(f"the reporter couldn't update the slides: {e}", notify=False)
+            finally:
+                self.deck_busy = False
+
+    def deck_changes(self, since: float) -> str:
+        """What happened since the last version of the deck, for the reporter."""
+        if not since:
+            return "# What changed\n\nThis is the first version of the deck: build it from the project record.\n"
+        L, steps = ["# What changed since the last version of the deck", ""], {}
+        for e in jsonl_dicts(self.p.feed):
+            if e.get("t", 0) <= since:
+                continue
+            k = e.get("kind")
+            if k == "step":
+                steps.setdefault(e.get("milestone") or "no milestone", []).append(e)
+            elif k == "checkpoint":
+                L += [f"## Checkpoint c{e['id']:02d}", strip_markers(e.get("digest") or "").strip() or "(no summary)"]
+                if e.get("record"):
+                    L += ["", "Changes to the record:"] + [f"- {x}" for x in e["record"]]
+                L.append("")
+            elif k == "answer":
+                L += [f"- The human answered {e.get('agent')}'s question {e.get('id')}: {e.get('answer', '')[:500]}"]
+            elif k in ("proposal_decided", "human_change"):
+                L += [f"- The human {'approved' if e.get('approved') else 'rejected'} milestone proposal {e.get('id')}"
+                      if k == "proposal_decided" else f"- The human changed the record: {e.get('line')}"]
+        if steps:
+            L += ["", "## Steps since then, by milestone"]
+            for m, es in sorted(steps.items()):
+                L.append(f"- {m}: {len(es)} step(s), by team(s) " + ", ".join(sorted({x.get('team', '?') for x in es})))
+        return "\n".join(L) + "\n"
+
+    def update_slides(self, reqs: list) -> None:
+        a = self.ensure_reporter()
+        self.p.slides.mkdir(parents=True, exist_ok=True)
+        if not self.p.deck.exists() and self.p.record_deck.exists():  # a new run starts from the committed deck
+            shutil.copy2(self.p.record_deck, self.p.deck)
+        before, vs = read_text(self.p.deck), jsonl_dicts(self.p.deck_versions)
+        (self.p.slides / "changes.md").write_text(self.deck_changes(vs[-1]["t"] if vs else 0))
+        with self.lock:
+            self.st["deck_seq"] = self.st.get("deck_seq", 0) + 1
+            n = self.st["deck_seq"]
+            self.save()
+        card, out = self.p.slides / f"u{n:03d}.task.md", self.p.slides / f"u{n:03d}.report.md"
+        requests = [r["request"] for r in reqs if r.get("request")]
+        v, _, bad = self.marker_turn(a, card, lambda f: self.reporter_card(a, f, requests, out), out, "DECK",
+                                     "UNCHANGED", "updating the slides")
+        after = read_text(self.p.deck)
+        note = strip_markers(section(read_text(out), "For the human"))[:3000]
+        if not after.strip() or after == before:
+            self.ev("the reporter left the slides as they were")
+            return
+        ver = (vs[-1]["v"] if vs else 0) + 1
+        (self.p.slides / "versions").mkdir(exist_ok=True)
+        (self.p.slides / "versions" / f"v{ver:03d}.md").write_text(after)
+        entry = dict(slides_diff(before, after), v=ver, t=time.time(), reasons=[r["reason"] for r in reqs],
+                     requests=requests, note=note, slides=len(split_slides(after)))
+        with self.p.deck_versions.open("a") as f:
+            f.write(json.dumps(entry) + "\n")
+        self.feed_add(dict({k: entry[k] for k in ("v", "changed", "added", "removed", "requests")}, kind="slides"))
+        self.ev(f"the reporter updated the slides (version {ver}: {len(entry['changed'])} changed, "
+                f"{len(entry['added'])} new, {len(entry['removed'])} removed)")
+
+    def reporter_card(self, a: Agent, fresh: bool, requests: list, out: Path) -> str:
+        R = lambda p: self.R(a, p)
+        rd = self.repo / RECORD_DIR
+        L = ["# Update the slides", "",
+             f"_Task card from herdr_loop.py, {time.strftime('%Y-%m-%d %H:%M')}. You are the **REPORTER** of an "
+             "automated research loop: you keep the slide deck that shows the human where the project stands._", ""]
+        if fresh:
+            L += ["**Fresh context.** This is your first task, or your context was just reset.", ""]
+        L += ["## Your rules", self.rules["reporter"], "", "## Writing for the human", self.rules["writing"], "",
+              "## Read", f"- `{R(rd / 'GOALS.md')}`: the project's scientific goals",
+              f"- `{R(rd / 'MILESTONES.md')}`: the milestones and their status",
+              f"- `{R(rd / 'CLAIMS.md')}`: the claims and their evidence (`{R(rd / 'claims.jsonl')}` has each one's "
+              "history)",
+              f"- `{R(self.p.results)}`: the experiment registry, for the numbers behind the evidence",
+              f"- `{R(self.p.slides / 'changes.md')}`: what happened since the last version of the deck",
+              f"- `{R(self.p.deck)}`: the deck so far" + ("" if self.p.deck.exists() else " (it doesn't exist yet)"), ""]
+        if requests:
+            L += ["## The human asked for these changes"] + ["> " + r.replace("\n", "\n> ") + "\n" for r in requests]
+        L += ["## The deck's format",
+              f"- One Markdown file: `{R(self.p.deck)}`. Write it in place. Slides are separated by a line with just "
+              "`---`, with a blank line on each side.",
+              "- Each slide starts with `## <title>`, and titles are unique: the app tracks what changed by title.",
+              "- Math: `$...$` inline and `$$...$$` on lines of their own.",
+              "- Diagrams: a ```` ```mermaid ```` block (a small flowchart for boxes and arrows).",
+              "- Tables: Markdown tables. Callouts: `> [!NOTE]`, `> [!WARNING]`.",
+              "- Figures: images already in the repository, by their path from the repository root starting with "
+              "`/`, like `![Accuracy by seed](/results/figs/acc.png)`. Images from the web aren't shown.",
+              "- Link a milestone as `[M2](#M2)` and a claim as `[base-acc](#claim-base-acc)`: in the app they open "
+              "the Explorer.",
+              "- Keep each slide readable at a glance: about six bullets at most, or one figure, diagram or table.",
+              "- Change nothing else: not the record, not the code, and don't commit.", ""]
+        L += self.write_block(a, out, "DECK", ["`## For the human`: a few plain bullets on what you changed in the "
+                                               "deck and why, or why nothing needed changing."])
+        return "\n".join(L) + "\n"
 
     def record_summary(self) -> dict:
         """For the dashboard: the milestones, claim counts, held changes and open proposals."""
@@ -2639,6 +2834,8 @@ class Loop:
                        "merge_notes": cp.get("merge_notes") or [],
                        "digest": strip_markers(section(read_text(self.p.cp(k) / "planner.md"), "For the human")),
                        "record": [c.get("line") or c["do"].replace("_", " ") for c in applied]})
+        if SLIDES_AFTER_CHECKPOINT and self.record_on():
+            self.request_slides(f"checkpoint c{k:02d}")
         for tid in self.active_teams():
             try:
                 self.ensure_team_agents(tid)
@@ -2792,9 +2989,12 @@ class Loop:
                 except (HerdrError, RuntimeError) as e:
                     self.alert(f"couldn't restart agents: {e}")
             if self.st.get("phase") == "done":
+                if self.record_on() and (self.deck_busy or self.st.get("deck_requests")):
+                    time.sleep(1)  # the final slides first
+                    continue
                 self.ev("run complete (use `run --fresh` to start a new one)")
                 return
-            if self.stop_req.is_set() and self.all_parked() and not self.st["pending"]:
+            if self.stop_req.is_set() and self.all_parked() and not self.st["pending"] and not self.deck_busy:
                 raise StopLoop("stop requested")
             if self.st.get("checkpoint") and not self.st.get("paused") and self.all_parked():
                 try:
@@ -2839,6 +3039,8 @@ class Loop:
             finally:
                 self.starting = False
             threading.Thread(target=self.console, daemon=True).start()
+            threading.Thread(target=self.deck_worker, daemon=True, name="slides").start()
+            self.deck_wake.set()  # requests left from before a stop
             print(f"\nDashboard: {self.gui_url}\n(or run `{Path(sys.argv[0]).name} app`). You can also type plain "
                   "language here, or /help.\n", flush=True)
             self.main_loop()
@@ -3166,6 +3368,8 @@ class Loop:
             s["queued"] = [{"agent": self.agents[aid].label, "n": i + 1, "text": t}
                            for aid, ts in self.st["tells"].items() if aid in self.agents for i, t in enumerate(ts)]
             s["blocked"] = sorted(self.blocked)
+            s["slides"] = {"busy": self.deck_busy, "queued": len(self.st.get("deck_requests", [])),
+                           "requests": [r["request"] for r in self.st.get("deck_requests", []) if r.get("request")]}
         return s
 
     def request_context(self, q: dict) -> dict:
@@ -3341,6 +3545,11 @@ class Loop:
                     o["acked"] = True
                     self.save()
                 yield ok("OK.")
+            elif cmd == "slides":  # update the slides now, with the human's request if there is one
+                if not self.record_on():
+                    raise ValueError("the slides need a project record (research/MILESTONES.md)")
+                self.request_slides("you asked", " ".join(args))
+                yield ok("The reporter will update the slides" + (" with your change." if args else "."))
             elif cmd == "note_remove":
                 yield ok(self.remove_note(int(args[0])))
             elif cmd == "untell":  # withdraw a queued message: untell <agent> <n> (1-based)
@@ -3799,7 +4008,8 @@ def archive_previous(p: Paths) -> list:
             old = "old"
         dest = p.archive / f"run-{old}"
         dest.mkdir(exist_ok=True)
-        keep = {"NOTES.md", "archive", "teams", p.results.name if p.results.parent == p.root else ""}
+        keep = {"NOTES.md", "archive", "teams", "feed.jsonl", "slides",
+                p.results.name if p.results.parent == p.root else ""}
         for f in list(p.root.iterdir()):
             if f.name not in keep:
                 shutil.move(str(f), str(dest / f.name))

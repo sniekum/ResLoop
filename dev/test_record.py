@@ -78,6 +78,10 @@ def unit(code: Path) -> None:
     check("twice" in (H.milestones_problem(MILESTONES + "## M1: again\n") or ""), "duplicate ids are a problem")
     check("unknown status" in (H.milestones_problem("## M1: x\n- Status: someday\n") or ""), "bad status")
     check("no `## M" in (H.milestones_problem("# nothing\n") or ""), "no milestones is a problem")
+    deck = "## One\nfirst\n\n---\n\n## Two\n```\n---\n```\n\n---\n\n## Three\nthird\n"
+    check([t for t, _ in H.split_slides(deck)] == ["One", "Two", "Three"], "a deck splits into slides, not inside code")
+    check(H.slides_diff(deck, deck.replace("third", "3rd").replace("## One\nfirst\n\n---\n\n", "") + "\n---\n\n## Four\n")
+          == {"changed": ["Three"], "added": ["Four"], "removed": ["One"]}, "what changed between two versions of a deck")
     t2 = H.set_milestone_status(MILESTONES, "M2", "active")
     check(H.parse_milestones(t2)[1]["status"] == "active" and H.parse_milestones(t2)[0]["status"] == "planned",
           "set_milestone_status changes only that milestone")
@@ -283,6 +287,17 @@ def run_with_record(tmp: Path, code: Path, py: str) -> None:
     check(bool(abl) and all(c["milestone"] == "M2" and c["status"] == "contested" and c["evidence"] for c in abl),
           f"the parallel team's claims are recorded and contested ({len(abl)})")
     check("no-such-claim" not in claims, "the unknown claim was not created")
+
+    # the slides: the reporter updates them after checkpoints, on its own; they're committed with the record
+    vs = jsonl(p / ".herdr-loop" / "slides" / "versions.jsonl")
+    check(len(vs) >= 2 and vs[0]["added"] and "Where things stand" in vs[-1]["changed"],
+          f"the reporter made a deck and updated it after checkpoints ({len(vs)} versions)")
+    starts = [c for c in r.calls() if c.get("cmd") == "agent start" and c["args"][0].endswith("-reporter")]
+    check(len(starts) == 1 and "claude" in starts[0]["args"], "the reporter is one agent, of the configured kind")
+    check(text(rd / "slides" / "deck.md").startswith("## The question")
+          and "research/slides/deck.md" in r.git("log", "--name-only", "--format=", "--", "research/slides"),
+          "the deck is committed with the record")
+    check(any(e.get("kind") == "slides" for e in jsonl(p / ".herdr-loop" / "feed.jsonl")), "the feed has the slides")
     fixes = [c for c in r.calls() if c.get("event") == "record_fix"]
     check(len(fixes) == 1 and len(fixes[0]["removed"]) == 4 and fixes[0]["who"] == "t1-coder",
           "the coder got one fix request for its four wrong lines")
@@ -382,6 +397,9 @@ def run_without_record(tmp: Path, code: Path, py: str) -> None:
         r.stop()
     p, log = r.proj, text(r.log)
     check(not (p / "research").exists(), "no research/ folder appears")
+    check(not (p / ".herdr-loop" / "slides").exists()
+          and not any(c.get("cmd") == "agent start" and c["args"][0].endswith("-reporter") for c in r.calls()),
+          "no reporter and no slides")
     check("## The project record" not in text(p / ".herdr-loop" / "PROTOCOL.md"), "PROTOCOL.md has no record")
     cards = "".join(f.read_text() for f in p.rglob("*.task.md"))
     check(not any(w in cards for w in ("## Record", "### Milestone", "project record", "milestones-proposed",

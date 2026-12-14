@@ -69,6 +69,8 @@ function fixLinks(root, repo, base) {
     const href = a.getAttribute("href");
     if (/^(https?|mailto):/i.test(href)) { a.setAttribute("target", "_blank"); a.setAttribute("rel", "noopener noreferrer"); continue; }
     a.removeAttribute("href");   // a file in the project (shown as its path) or an anchor: not a navigation away from the app
+    const x = /^#(?:(M\d+)|claim-([\w.-]+))$/.exec(href);   // [M2](#M2), [base-acc](#claim-base-acc): open the Explorer
+    if (x) { if (x[1]) a.dataset.xms = x[1]; else a.dataset.xclaim = x[2]; a.className = "xlink"; a.title = "Open in the Explorer"; continue; }
     const path = !SCHEME.test(href) && !href.startsWith("#") ? joinPath(base, href.split("#")[0]) : null;
     if (path) { a.dataset.path = path; a.className = "file"; a.title = path; }
   }

@@ -135,20 +135,22 @@ $("#addp").onclick = addProject; $("#addp2").onclick = addProject;
 // ── views and refresh ──
 function setView(v) {
   VIEW = v; store.set("view", v);
-  for (const x of ["overview", "explorer", "agents"]) { $("#tab-" + x).setAttribute("aria-selected", v === x); $("#v-" + x).hidden = v !== x; }
+  for (const x of ["overview", "explorer", "slides", "agents"]) { $("#tab-" + x).setAttribute("aria-selected", v === x); $("#v-" + x).hidden = v !== x; }
   if (v === "explorer") loadExplorer(true);
+  if (v === "slides") loadSlides(true);
   if (v === "overview") loadFeed(true);
   if (v === "agents" && ST) renderAgents(); else showTerm(null);
 }
 $("#tab-overview").onclick = () => setView("overview");
 $("#tab-agents").onclick = () => setView("agents");
 $("#tab-explorer").onclick = () => setView("explorer");
+$("#tab-slides").onclick = () => setView("slides");
 function selectProject(p) {
   if (p === SEL) return;
   SEL = p; store.set("sel", p); ST = null; startSig = ""; firstLoad = true; seenQ = new Set(); $("#reqs").innerHTML = "";
   $("#start").innerHTML = ""; $("#start").hidden = true; $("#dash").hidden = true; $("#banners").innerHTML = "";
   $("#state").textContent = ""; $("#sub").textContent = ""; $("#pname").textContent = p.split("/").pop();
-  showTerm(null); resetExplorer(); resetFeed(); renderSidebar(); refreshProject();
+  showTerm(null); resetExplorer(); resetFeed(); resetSlides(); renderSidebar(); refreshProject();
 }
 function renderProject() {
   if (!ST) return;
@@ -161,6 +163,7 @@ function renderProject() {
   const n = agentsNow().length; $("#tab-agents").textContent = n ? `Agents (${n})` : "Agents";
   if (VIEW === "agents") renderAgents();
   if (VIEW === "explorer" && xpRepo !== SEL) loadExplorer(true);
+  if (VIEW === "slides" && slRepo !== SEL) loadSlides(true);
   if (VIEW === "overview" && fdRepo !== SEL) loadFeed(true);
 }
 let refreshing = false;
@@ -178,5 +181,6 @@ async function refreshAll() {
   $("#empty").hidden = !!SEL; $("#project").hidden = !SEL; $("#project").style.display = SEL ? "flex" : "none";
   if (SEL) await refreshProject();
 }
-setView(VIEW);
-refreshAll(); setInterval(refreshAll, 3000); setInterval(refreshProject, 2000);
+const PRINT = new URLSearchParams(location.search);
+if (PRINT.get("print") === "slides") printDeck(PRINT.get("repo") || "");   // the slides' print view, in a browser
+else { setView(VIEW); refreshAll(); setInterval(refreshAll, 3000); setInterval(refreshProject, 2000); }

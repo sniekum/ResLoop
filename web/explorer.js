@@ -34,6 +34,8 @@ async function loadExplorer(force = false) {
   } catch (e) { } finally { xpLoading = false; }
 }
 function openMilestone(id) { xpSel = id; store.set("xp:" + SEL, id); setView("explorer"); }
+let xpFocus = null;   // a claim to open and show once the record has loaded
+function openClaim(id) { xpFocus = id; setView("explorer"); }
 function resetExplorer() { XP = null; xpSig = ""; xpRepo = null; $("#explorer").innerHTML = ""; }
 
 function renderExplorer() {
@@ -53,6 +55,8 @@ function renderExplorer() {
     return;
   }
   const ids = XP.milestones.map(m => m.id);
+  const focus = xpFocus && XP.claims[xpFocus];
+  if (focus) { xpSel = focus.milestone; store.set("xp:" + SEL, xpSel); xpOpen.add("claim:" + xpFocus); }
   if (!xpSel || !(["goals", "unlinked", "decisions"].includes(xpSel) || ids.includes(xpSel)))
     xpSel = (XP.milestones.find(m => m.status === "active") || XP.milestones[0] || {id: "goals"}).id;
   const detail = box.querySelector(".xdetail"), scroll = detail ? detail.scrollTop : 0;
@@ -66,6 +70,7 @@ function renderExplorer() {
     </nav><div class="xdetail">${proposalsHtml()}${pendingHtml()}${detailHtml()}</div></div>`;
   box.querySelector(".xdetail").scrollTop = scroll;
   for (const d of box.querySelectorAll("details[data-open]")) d.ontoggle = () => { d.open ? xpOpen.add(d.dataset.open) : xpOpen.delete(d.dataset.open); };
+  if (focus) { const el = box.querySelector(`[data-open="claim:${CSS.escape(xpFocus)}"]`); if (el) el.closest(".claim").scrollIntoView({block: "center"}); xpFocus = null; }
 }
 
 function counts(m) {

@@ -35,7 +35,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -687,6 +687,8 @@ def make_handler(conf: dict):
                     return self._json(setup_info(known_project(q.get("repo", ""))))
                 if u.path == "/api/record":  # the Explorer: goals, milestones, claims, sub-goals (from files)
                     return self._json(H.record_view(known_project(q.get("repo", ""))))
+                if u.path == "/api/slides":  # the Slides tab (from files)
+                    return self._json(H.slides_view(known_project(q.get("repo", "")), int(q.get("v") or 0)))
                 if u.path == "/api/feed":  # the Research Feed (from files)
                     return self._json(H.feed_view(known_project(q.get("repo", "")), q.get("team", ""),
                                                   q.get("kind", ""), q.get("milestone", ""),
@@ -952,6 +954,15 @@ def run_window(url: str) -> bool:
             except Exception as e:
                 log_error(f"paste: {e}")
                 return None
+
+        def open_print(self, repo):
+            """Open the slides' print view in the browser (the window itself can't print)."""
+            try:
+                repo = known_project(str(repo))
+            except ValueError:
+                return False
+            webbrowser.open(url + "&print=slides&repo=" + quote(str(repo), safe=""))
+            return True
 
         def pick_folder(self):
             w = holder.get("w")

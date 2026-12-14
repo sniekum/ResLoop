@@ -178,7 +178,7 @@ $("#note-form").onsubmit = async (e) => {
   const r = await runCmd("note", [t]); if (r.ok) { $("#note-text").value = ""; toast("Note added"); } else tell("Couldn't add it", `<p>${esc(r.msg)}</p>`);
 };
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-oedit],[data-ack],[data-note-rm],[data-untell],[data-xms],[data-xopen],[data-resume]"); if (!b) return;
+  const b = e.target.closest("[data-oedit],[data-ack],[data-note-rm],[data-untell],[data-xms],[data-xclaim],[data-xopen],[data-resume]"); if (!b) return;
   const d = b.dataset;
   if (d.oedit) { const o = ((ST.state.orders_view || {}).active || []).find(x => x.id === d.oedit); if (o) openOrderForm(o); return; }
   if (d.ack) { await runCmd("ack", [d.ack]); return; }
@@ -186,6 +186,7 @@ document.addEventListener("click", async (e) => {
       const r = await runCmd("note_remove", [d.noteRm]); if (!r.ok) tell("Couldn't remove it", `<p>${esc(r.msg)}</p>`); } return; }
   if (d.untell) { const r = await runCmd("untell", [d.untell, d.n]); toast(r.ok ? "Withdrawn" : "Couldn't withdraw it"); return; }
   if (d.xms) { openMilestone(d.xms); return; }
+  if (d.xclaim) { openClaim(d.xclaim); return; }
   if (d.xopen) { setView("explorer"); return; }
   if (d.resume) { await runCmd("resume"); return; }
 });

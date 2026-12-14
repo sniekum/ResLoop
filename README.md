@@ -139,6 +139,7 @@ research/MILESTONES.md    the milestones, each with a status and "done when" cri
 research/claims.jsonl     the claims: specific results, each tied to a milestone, with its evidence and history
 research/CLAIMS.md        the same claims, readable (written by the loop)
 research/decisions.jsonl  your decisions: answers to questions, milestone changes
+research/slides/deck.md   the slides (see below), as of the last checkpoint
 ```
 
 To use it, add `research/MILESTONES.md` to the project (and `GOALS.md` if you like). Each milestone is a section:
@@ -160,6 +161,22 @@ What changes when a project has a record:
 - **The milestones stay yours.** The planner marks a milestone's status as work moves on, but it can't rewrite the milestones. It proposes changes instead, with its reasons, and you approve or reject them (`approve mp1` or `reject mp1 <why>`; the app will get buttons for this).
 - **Only the loop writes `research/`, and only at checkpoints.** Changes the agents ask for wait until the next checkpoint, when every team is paused. The loop then applies them and commits `research/` on its own, so a step never leaves those files half-changed and merges stay clean.
 
+### Slides
+
+A project with a record also gets a slide deck about where it stands, in the app's **Slides** tab.
+- **Who makes it:** a separate **reporter** agent, built from the record: the goals, the milestones and the claims with their evidence. It follows an outline like a status talk: the question, terms, the evidence standard, the approach, each milestone's claims and evidence, an honest scorecard, next steps and the roadmap. Its rules are in `rules/reporter.md`.
+- **When it updates:**
+  - after every checkpoint (`SLIDES_AFTER_CHECKPOINT`);
+  - when you press *Update now*;
+  - when you *Ask for a change*, such as "add a slide comparing the two ablations".
+
+  It changes only the slides whose milestones or claims changed, and it works on its own, so the teams never wait for it.
+- **What a slide can hold:** math, small diagrams, tables, and figures already in the repository. Links to a milestone or a claim open it in the Explorer.
+- **History:** every version is kept. The tab marks the slides that changed in each one, says what changed, and shows the reporter's note. You can go back to any earlier version.
+- **Print or save as PDF:** in the app's window, this opens the slides in your browser to print.
+- **Where it's kept:** the deck is a Markdown file, `.herdr-loop/slides/deck.md`, with its versions next to it. It's copied into `research/slides/deck.md` and committed with the record at each checkpoint.
+- **Which agent:** the reporter is Claude Code by default (`REPORTER` in `herdr_loop_config.py`). Without flags of its own, it uses those of another agent of the same kind.
+
 ## Files
 
 In each project, `.herdr-loop/` (excluded from git):
@@ -170,7 +187,8 @@ PROTOCOL.md              the agents' rules (regenerated each run; your own rules
 NOTES.md, KICKOFF.md     your standing instructions and your description of the run
 NOTEBOOK.md, PLAN.md     the planner's summary and plan; directives/ has each team's directive history
 results.jsonl            experiment registry (parallel teams' results are copied in, tagged by team)
-feed.jsonl               what happened, in order: steps, checkpoints, questions and answers
+feed.jsonl               what happened, in order: steps, checkpoints, questions and answers (kept across runs)
+slides/                  the reporter's deck (deck.md), its versions, and the reporter's task cards
 record-pending.json      changes to the project record waiting for the next checkpoint
 steps/NNNN/              t1's step reports, reviews and the task card each agent got
 checkpoints/cNN/         reviewer assessments and the planner's report

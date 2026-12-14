@@ -22,6 +22,11 @@ AGENT_ARGS = {
     "science": ["--permission-mode", "auto"],                                 # claude
 }
 
+# The reporter makes the slides in projects with a project record (research/MILESTONES.md). Without flags of its
+# own (AGENT_ARGS "reporter"), it uses those of another agent of the same kind.
+# REPORTER = {"kind": "claude", "args": []}
+# SLIDES_AFTER_CHECKPOINT = True   # also update the slides after every checkpoint, not only when you ask
+
 MAX_TEAMS = 3            # most workstreams the planner may run in parallel (1 turns parallelism off)
 CHECKPOINT_EVERY = 5     # steps per team between scheduled checkpoints
 
