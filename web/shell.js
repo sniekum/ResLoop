@@ -28,7 +28,7 @@ function renderSidebar() {
     !h.found ? "herdr isn't installed or isn't on PATH" : h.state === "started" ? "herdr: started in the background" :
     ok ? "herdr: running" : "herdr: not checked yet"}</span>`;
   const waiting = OV.projects.reduce((n, p) => n + (p.pending || 0), 0);
-  document.title = (waiting ? `(${waiting}) ` : "") + "ResLoop";
+  document.title = (waiting ? `(${waiting}) ` : "") + "Sloop";
 }
 
 // ── header ──

@@ -1,4 +1,4 @@
-# Notes for working on ResLoop
+# Notes for working on Sloop
 
 Read README.md first (what it does, for users). This file is for changing the code.
 

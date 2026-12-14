@@ -1,10 +1,10 @@
 #!/bin/sh
-# Installs the ResLoop app. Run it once from a terminal (and again after you update or move this folder):
+# Installs the Sloop app. Run it once from a terminal (and again after you update or move this folder):
 #   sh install_app.sh
 # It sets up:
 #   - a private Python environment with pywebview (the app's own window), in ~/.local/share/herdr-loop/venv
-#   - a `resloop` command in ~/.local/bin
-#   - on a Mac, "ResLoop.app" in ~/Applications, so it opens from Spotlight, Launchpad or the Dock
+#   - a `sloop` command in ~/.local/bin
+#   - on a Mac, "Sloop.app" in ~/Applications, so it opens from Spotlight, Launchpad or the Dock
 # Nothing else on your system changes. To remove it, delete those three things.
 set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -43,23 +43,25 @@ if ! command -v herdr >/dev/null 2>&1; then
 fi
 
 mkdir -p "$HOME/.local/bin"
-LAUNCH="$HOME/.local/bin/resloop"
+LAUNCH="$HOME/.local/bin/sloop"
 cat > "$LAUNCH" <<EOF
 #!/bin/sh
-# Opens the ResLoop app (installed by $DIR/install_app.sh)
+# Opens the Sloop app (installed by $DIR/install_app.sh)
 exec "$VENV/bin/python" "$DIR/herdr_loop.py" app "\$@"
 EOF
 chmod +x "$LAUNCH"
-echo "Installed the command: resloop"
-OLD="$HOME/.local/bin/research-loop"   # from before the project was renamed ResLoop
-if [ -f "$OLD" ] && grep -q "Research Loop app" "$OLD"; then rm -f "$OLD"; echo "Removed the old research-loop command"; fi
+echo "Installed the command: sloop"
+for OLD in "$HOME/.local/bin/research-loop" "$HOME/.local/bin/resloop"; do   # from before the project was renamed
+  if [ -f "$OLD" ] && grep -q -e "Research Loop app" -e "ResLoop app" "$OLD"; then rm -f "$OLD"; echo "Removed the old ${OLD##*/} command"; fi
+done
 
 if [ "$(uname)" = "Darwin" ]; then
-  OLDAPP="$HOME/Applications/Research Loop.app"   # from before the rename
-  if [ -d "$OLDAPP" ] && grep -q "dev.herdr-loop.research-loop" "$OLDAPP/Contents/Info.plist" 2>/dev/null; then
-    rm -rf "$OLDAPP"; echo "Removed the old Research Loop.app"
-  fi
-  APP="$HOME/Applications/ResLoop.app"
+  for OLDAPP in "$HOME/Applications/Research Loop.app" "$HOME/Applications/ResLoop.app"; do   # from before the renames
+    if [ -d "$OLDAPP" ] && grep -q -e "dev.herdr-loop.research-loop" -e "dev.resloop.app" "$OLDAPP/Contents/Info.plist" 2>/dev/null; then
+      rm -rf "$OLDAPP"; echo "Removed the old ${OLDAPP##*/}"
+    fi
+  done
+  APP="$HOME/Applications/Sloop.app"
   rm -rf "$APP"
   mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
   cp "$DIR/icon.icns" "$APP/Contents/Resources/AppIcon.icns"
@@ -67,10 +69,10 @@ if [ "$(uname)" = "Darwin" ]; then
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>CFBundleName</key><string>ResLoop</string>
-  <key>CFBundleDisplayName</key><string>ResLoop</string>
-  <key>CFBundleIdentifier</key><string>dev.resloop.app</string>
-  <key>CFBundleExecutable</key><string>resloop</string>
+  <key>CFBundleName</key><string>Sloop</string>
+  <key>CFBundleDisplayName</key><string>Sloop</string>
+  <key>CFBundleIdentifier</key><string>dev.sloop.app</string>
+  <key>CFBundleExecutable</key><string>sloop</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>4.0</string>
@@ -81,15 +83,15 @@ if [ "$(uname)" = "Darwin" ]; then
 EOF
   # Apps opened from the Dock get a bare PATH; keep this terminal's, so herdr and the agent CLIs are found.
   ESCAPED_PATH=$(printf '%s' "$PATH" | sed 's/"/\\"/g')
-  cat > "$APP/Contents/MacOS/resloop" <<EOF
+  cat > "$APP/Contents/MacOS/sloop" <<EOF
 #!/bin/sh
 export PATH="$ESCAPED_PATH"
 exec "$VENV/bin/python" "$DIR/herdr_loop.py" app >>"$STATE/app-launch.log" 2>&1
 EOF
-  chmod +x "$APP/Contents/MacOS/resloop"
+  chmod +x "$APP/Contents/MacOS/sloop"
   touch "$APP"
   echo "Installed $APP"
-  echo "Open it from Spotlight (ResLoop), or drag it from ~/Applications to your Dock."
+  echo "Open it from Spotlight (Sloop), or drag it from ~/Applications to your Dock."
 else
-  echo "Open it with: resloop"
+  echo "Open it with: sloop"
 fi

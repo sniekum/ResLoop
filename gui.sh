@@ -1,5 +1,5 @@
 #!/bin/sh
-# Opens the ResLoop app. Optional: bind it to a herdr key (the app also has its own icon after install_app.sh):
+# Opens the Sloop app. Optional: bind it to a herdr key (the app also has its own icon after install_app.sh):
 #   [[keys.command]]
 #   key = "prefix+alt+l"
 #   type = "shell"
@@ -7,8 +7,8 @@
 DIR="$(cd "$(dirname "$0")" && pwd)"
 LOGDIR="${XDG_STATE_HOME:-$HOME/.local/state}/herdr-loop"
 mkdir -p "$LOGDIR"
-if [ "$(uname)" = "Darwin" ] && [ -d "$HOME/Applications/ResLoop.app" ]; then
-  open "$HOME/Applications/ResLoop.app" && exit 0
+if [ "$(uname)" = "Darwin" ] && [ -d "$HOME/Applications/Sloop.app" ]; then
+  open "$HOME/Applications/Sloop.app" && exit 0
 fi
 VENV_PY="${HERDR_LOOP_VENV:-$HOME/.local/share/herdr-loop/venv}/bin/python"
 for cand in "$VENV_PY" "$HERDR_LOOP_PYTHON" python3 /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3; do
@@ -19,6 +19,6 @@ for cand in "$VENV_PY" "$HERDR_LOOP_PYTHON" python3 /opt/homebrew/bin/python3 /u
   fi
 done
 msg="herdr loop: no working Python 3.9+ found (set HERDR_LOOP_PYTHON)"
-command -v osascript >/dev/null 2>&1 && osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "ResLoop"' -e 'end run' "$msg"
+command -v osascript >/dev/null 2>&1 && osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "Sloop"' -e 'end run' "$msg"
 echo "$msg" | tee "$LOGDIR/gui.log"
 exit 1

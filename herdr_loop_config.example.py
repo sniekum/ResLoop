@@ -1,4 +1,4 @@
-# Settings for herdr_loop.py and the ResLoop app.
+# Settings for herdr_loop.py and the Sloop app.
 # Copy this file to herdr_loop_config.py (next to herdr_loop.py) and edit it. Anything you set here overrides
 # the defaults at the top of herdr_loop.py, and herdr_loop_config.py is never part of updates.
 
@@ -50,7 +50,7 @@ APP_PORT = 8765
 
 # The agents' rules (how they write for you, the planner's stance, what reviewers look for) are Markdown files in
 # rules/. To keep your own versions somewhere else, point this at a folder with the same file names.
-# RULES_DIR = "~/my-resloop-rules"
+# RULES_DIR = "~/my-sloop-rules"
 
 # More settings (early-checkpoint triggers, context resets, background-job waits, notifications, archiving)
 # are listed with their defaults at the top of herdr_loop.py; any of them can be set here too.

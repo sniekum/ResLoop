@@ -1,4 +1,4 @@
-# ResLoop
+# Sloop
 
 An app for running automated research with coding agents on [herdr](https://herdr.dev). A planner and teams of agents (a coder and two reviewers) work toward goals you set. You watch, steer and step in from one window, with a live terminal into every agent.
 
@@ -26,13 +26,13 @@ Everything written for you (step summaries, questions, replies) opens with a sho
 ## Install
 
 ```
-git clone <this repository> ~/tools/ResLoop
-cd ~/tools/ResLoop
+git clone <this repository> ~/tools/Sloop
+cd ~/tools/Sloop
 cp herdr_loop_config.example.py herdr_loop_config.py    # then read and edit it
 sh install_app.sh
 ```
 
-`install_app.sh` creates a private Python environment with [pywebview](https://pywebview.flowrl.com) (which gives the app its own window), a `resloop` command in `~/.local/bin`, and on a Mac **ResLoop.app** in `~/Applications` (the one in your home folder). Open it from Spotlight, or drag it to your Dock. Run the installer again if you move the folder or your PATH changes: the app keeps the PATH your terminal had at install time, so it can find herdr and the agent tools.
+`install_app.sh` creates a private Python environment with [pywebview](https://pywebview.flowrl.com) (which gives the app its own window), a `sloop` command in `~/.local/bin`, and on a Mac **Sloop.app** in `~/Applications` (the one in your home folder). Open it from Spotlight, or drag it to your Dock. Run the installer again if you move the folder or your PATH changes: the app keeps the PATH your terminal had at install time, so it can find herdr and the agent tools.
 
 Without the installer, `python3 herdr_loop.py app` works too. It opens in your browser if pywebview isn't installed.
 

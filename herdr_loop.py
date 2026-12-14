@@ -96,7 +96,7 @@ NOTIFY_MACOS = True
 GUI_PORT = 0                       # each loop's own dashboard port on 127.0.0.1 (0 = a stable port per repo)
 APP_PORT = 8765                    # the app's port on 127.0.0.1 (a nearby free one if it's taken)
 TYPING_HOLD_SEC = 60               # an agent you type to gets no loop tasks until this long after your last key
-APP_TITLE = "ResLoop"
+APP_TITLE = "Sloop"
 RULES_DIR = ""                     # folder with the agents' rules (rules/*.md); empty = rules/ next to this script
 # ═════════════════════════════════════════════════════════════════════════════════
 

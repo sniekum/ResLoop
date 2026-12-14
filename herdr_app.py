@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-herdr_app.py: the ResLoop app. One window for everything: your projects, starting and resuming
+herdr_app.py: the Sloop app. One window for everything: your projects, starting and resuming
 runs, the dashboard, and live terminals into every agent.
 
     python3 herdr_loop.py app             # opens the app window (pywebview), or your browser without it
@@ -490,7 +490,7 @@ CHAT_DRAFT = re.compile(r"^[ \t>*_`-]*(SLIDES|PLANNER):[ \t]*(.+?)[ \t*_`]*$", r
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 CHAT_INTRO = """# A question about a research project
 
-You're helping a researcher keep track of their own research project. AI agents run it with ResLoop: a planner sets \
+You're helping a researcher keep track of their own research project. AI agents run it with Sloop: a planner sets \
 the plan, and teams (a coder with a bug reviewer and a science reviewer) take steps toward it. At checkpoints the \
 reviewers assess progress and the planner re-plans. Answer the researcher's questions from what's in this folder.
 
@@ -516,7 +516,7 @@ When they ask for a change, don't make it: draft it for them to send, as a line 
 One line per draft. They see each draft and decide whether to send it."""
 RECORD_INTRO = """# The goals and milestones of a research project
 
-You're helping a researcher {task}. AI agents work on the project with ResLoop, and this record is what they work \
+You're helping a researcher {task}. AI agents work on the project with Sloop, and this record is what they work \
 toward: the **goals** (what the project is trying to show) and the **milestones** (the steps toward them, each with \
 criteria for when it's done). It lives in `research/GOALS.md` and `research/MILESTONES.md`.
 
@@ -831,7 +831,7 @@ def record_save(repo: Path, body: dict) -> dict:
             timeout=30, on_resp=out.append)
         last = out[-1] if out else {"ok": False, "msg": "no answer from the loop"}
         return {"ok": bool(last.get("ok")), "msg": last.get("msg", ""), "held": True}
-    r = H.write_record(repo, goals, ms, "Set the project's goals and milestones (from the ResLoop app)")
+    r = H.write_record(repo, goals, ms, "Set the project's goals and milestones (from the Sloop app)")
     if not r["changed"]:
         return {"ok": True, "msg": "Nothing changed."}
     return {"ok": True, "msg": "Saved" + (" and committed to git." if r["commit"] == "committed"
