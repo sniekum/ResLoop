@@ -215,6 +215,8 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
             chat_checks(pg, app, toy, fresh, out)
         if pg.evaluate("typeof loadFeed") == "function":
             overview_checks(pg, app, toy, out)
+        if pg.evaluate("typeof openRecordEditor") == "function":
+            record_checks(pg, app, toy, fresh, out)
         if pg.evaluate("typeof renderContent") == "function":
             render_checks(pg, out)
         else:
@@ -335,9 +337,10 @@ RULES = {
     "t2-coder:*": "CLAIM_NEW: M2: abl-{step}: Removing the attention layer drops accuracy"
                   "|CLAIM_EVIDENCE: abl-{step}: work/t2-coder-{step}.txt",
     "planner:c2": "PLAN:baseline=M1,ablation=M2",
-    # steps are numbered across teams, and each team takes two between checkpoints, so t1's steps before c02 are
-    # at most 5 and 6: a question from step 7 on comes after c02
-    **{f"t1-coder:{n}": "NEEDS_HUMAN: which benchmark should the baseline use?" for n in range(7, 16)},
+    # steps are numbered across teams, and the run checkpoints every 3 steps: c02 is due when the first team has taken
+    # 3 steps since c01 (at worst t1 takes 4, 6, 8 and t2 5, 7, 9, finishing its step), so the last step before c02 is
+    # at most 9, and a question from step 10 on comes after c02
+    **{f"t1-coder:{n}": "NEEDS_HUMAN: which benchmark should the baseline use?" for n in range(10, 20)},
 }
 
 
@@ -358,7 +361,8 @@ def record_api_checks(app: App, toy: Path, fresh: Path) -> None:
           "steps and the parallel team's sub-goals are tied to their milestones")
     check(len(v["proposals"]) == 1 and v["proposals"][0]["diff"] == [
         {"id": "M9", "change": "added", "title": "Added by the planner", "fields": []}], "the proposal and what it adds")
-    check(app.get("/api/record?repo=" + urllib.request.quote(str(fresh))) == {"on": False}, "no record, no view")
+    check(app.get("/api/record?repo=" + urllib.request.quote(str(fresh))) == {"on": False, "candidates": ["MILESTONES.md", "README.md"]},
+          "no record: no view, but the documents a record could be imported from")
 
 
 QSEL = "#needs:not([hidden]) .q, #reqs .rq"  # the open question, before and after the requests center
@@ -506,6 +510,86 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
           "each project has its own conversations; drafts wait for a running loop")
     pg.click("#chat-close")
     pg.click(f'button.proj[data-proj="{toy}"]')
+
+
+def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
+    def titles():
+        return [pg.locator(f"#re-ms .mse >> nth={i} >> [data-f=title]").input_value() for i in range(pg.locator("#re-ms .mse").count())]
+
+    # a new project: from the start form to a conversation that drafts the goals and milestones
+    pg.click(f'button.proj[data-proj="{fresh}"]')
+    pg.click("#tab-overview")
+    pg.click("#start [data-gosetup]")
+    pg.wait_for_selector("#explorer .choice", timeout=10000)
+    (fresh / "docs").mkdir(exist_ok=True)
+    (fresh / "docs" / "PLAN.md").write_text("# Plan\n\n## Measure the baseline\n\n## Try the new loss\n")
+    pg.fill("#imp-other", "docs/PLAN.md")
+    pg.click('[data-resetup="import"]')
+    pg.wait_for_function("() => document.querySelectorAll('#re-ms .mse').length === 2", timeout=30000)
+    check(titles() == ["Measure the baseline", "Try the new loss"]
+          and pg.input_value('#re-ms .mse[data-i="0"] [data-f="source"]') == "docs/PLAN.md#measure-the-baseline",
+          "importing a document drafts milestones from it, each linked back to its source")
+    pg.click("#re-cancel")
+    pg.wait_for_selector("#explorer:not([hidden]) .choice", timeout=5000)
+    pg.click('[data-resetup="setup"]')
+    pg.wait_for_function("() => document.querySelectorAll('#re-ms .mse').length === 2", timeout=30000)
+    check(titles() == ["A trustworthy baseline", "The new loss"] and "new loss beats" in pg.input_value("#re-goals"),
+          "the model's drafts go into the editor: a card per milestone, and the goals")
+    pg.fill("#re-text", "Add another one, please.")
+    pg.press("#re-text", "Enter")
+    pg.wait_for_function("() => document.querySelectorAll('#re-ms .mse').length === 3", timeout=30000)
+    check("I can see your editor (2 milestones" in pg.locator("#re-msgs .cm").last.inner_text(),
+          "the model sees what's in the editor, and its next draft replaces it")
+    # editing by hand: a title, a new milestone moved up, a missing title, Markdown
+    pg.fill('#re-ms .mse[data-i="1"] [data-f="title"]', "A better loss")
+    pg.click("#re-add")
+    check(pg.locator('#re-ms .mse[data-i="3"] .mid').inner_text() == "M4", "a new milestone gets the next free id")
+    pg.wait_for_selector("#re-status.err:has-text('M4 needs a title')", timeout=5000)
+    check(pg.locator("#re-save").is_disabled(), "it can't be saved while a milestone has no title")
+    pg.fill('#re-ms .mse[data-i="3"] [data-f="title"]', "Robustness")
+    pg.fill('#re-ms .mse[data-i="3"] [data-f="done_when"]', "three seeds agree\nthe test split is untouched")
+    pg.click('#re-ms .mse[data-i="3"] [data-mv="-1"]')
+    pg.wait_for_selector("#re-status:not(.err):has-text('4 milestones')", timeout=5000)
+    check(titles() == ["A trustworthy baseline", "A better loss", "Robustness", "Ablations"], "milestones can be edited and reordered")
+    pg.screenshot(path=str(out / "record-editor.png"))
+    pg.click("#re-mode")
+    raw = pg.input_value("#re-raw")
+    check("## M4: Robustness\n- Status: planned\n- Done when:\n  - three seeds agree\n  - the test split is untouched" in raw,
+          "the Markdown view is the file's format")
+    pg.fill("#re-raw", raw.replace("## M1:", "## M3:"))
+    pg.click("#re-mode")
+    pg.wait_for_selector("#re-status.err:has-text('twice')", timeout=5000)
+    check(pg.locator("#re-raw").count() == 1, "a broken Markdown edit is caught, and stays in the Markdown view")
+    pg.fill("#re-raw", raw)
+    pg.click("#re-mode")
+    pg.wait_for_selector("#re-ms .mse", timeout=5000)
+    # saving with no loop running: written and committed
+    pg.click("#re-save")
+    pg.wait_for_selector("#explorer:not([hidden]) .xi[data-xsel='M4']", timeout=10000)
+    log = subprocess.run(["git", "log", "-1", "--name-only", "--format=%s"], cwd=fresh, capture_output=True, text=True).stdout
+    check("goals and milestones" in log and "research/MILESTONES.md" in log and "research/GOALS.md" in log
+          and "## M4: Robustness" in (fresh / "research" / "MILESTONES.md").read_text(),
+          "saving with no loop running writes the record and commits it")
+    pg.click("[data-reedit]")
+    pg.wait_for_selector("#re-ms .mse", timeout=10000)
+    check(titles() == ["A trustworthy baseline", "A better loss", "Robustness", "Ablations"], "editing starts from the saved record")
+    pg.click("#re-cancel")
+    pg.wait_for_selector("#explorer:not([hidden])", timeout=5000)
+    # a running loop: the edit waits for the next checkpoint
+    pg.click(f'button.proj[data-proj="{toy}"]')
+    pg.click("#tab-explorer")
+    pg.click("[data-reedit]")
+    pg.wait_for_selector("#re-ms .mse", timeout=10000)
+    pg.click("#re-add")
+    pg.fill('#re-ms .mse:last-of-type [data-f="title"]', "Replication by hand")
+    pg.wait_for_selector("#re-status:not(.err)", timeout=5000)
+    pg.click("#re-save")
+    pg.fill("#dlg-input", "We need to check the numbers by hand.")
+    pg.click("#dlg-ok")
+    pg.wait_for_function("() => !document.querySelector('#explorer').hidden && (document.querySelector('#explorer .pendingbar') || {})"
+                         ".textContent?.includes('Your edit of the milestones')", timeout=10000)
+    check("Replication by hand" not in (toy / "research" / "MILESTONES.md").read_text(),
+          "with the loop running, the edit waits for the next checkpoint, shown in the Explorer")
 
 
 def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
@@ -661,8 +745,8 @@ def explorer_checks(pg, toy: Path, fresh: Path, out: Path) -> None:
     pg.click('[data-xsel="decisions"]')
     check(pg.locator(".decisions li").count() >= 2, "your decisions are listed")
     pg.click(f'button.proj[data-proj="{fresh}"]')
-    pg.wait_for_selector("#explorer h2:text('No project record yet')", timeout=10000)
-    check(True, "a project without a record explains how to start one")
+    pg.wait_for_selector("#explorer h2:text('Set up the goals and milestones')", timeout=10000)
+    check(pg.locator("#explorer .choice").count() == 3, "a project without a record offers three ways to set one up")
     pg.click("#tab-overview")
 
 

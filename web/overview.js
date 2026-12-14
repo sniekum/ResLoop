@@ -194,7 +194,7 @@ function setBusy(text, isErr = true) { const b = $("#busy"); b.textContent = tex
 
 // ── overview: start or resume ──
 function renderStart(u) {
-  const sig = JSON.stringify([SEL, u.exists, u.git, u.branch, u.goal_files, u.run && [u.run.id, u.run.phase], !!u.starting, !!u.old_loop, !!u.failed]);
+  const sig = JSON.stringify([SEL, u.exists, u.git, u.branch, u.goal_files, u.record, u.run && [u.run.id, u.run.phase], !!u.starting, !!u.old_loop, !!u.failed]);
   if (sig === startSig) { const o = $("#lastout"); if (o) o.textContent = u.output || ""; return; }
   startSig = sig;
   const el = $("#start"), r = u.run, resumable = r && r.phase !== "done";
@@ -226,7 +226,9 @@ function renderStart(u) {
       <div class="who"><strong>${esc(m.who === "you" ? "You" : m.who)}</strong> on ${esc(m.t)}</div><div class="prose">${md(m.text)}</div></div>`).join("")}</section>`;
   }
   const goals = u.goal_files.map(g => `<li><label><input type="checkbox" class="goal" value="${esc(g)}" checked> <code>${esc(g)}</code></label></li>`).join("");
-  const form = `<div class="field"><label for="kick">What should this run achieve?</label>
+  const form = (u.record ? `<div class="field hint">The agents work toward the project's goals and milestones (see the Explorer).</div>`
+      : `<div class="field note">This project has no goals and milestones yet. <button class="link" data-gosetup>Set them up</button> first if you like: the agents then work toward them, and the Explorer and Slides follow progress by milestone.</div>`)
+    + `<div class="field"><label for="kick">What should this run achieve?</label>
       <div class="hint">Optional. The planner reads this with your goal files and works out the milestones and the first plan.</div>
       <textarea id="kick" rows="5" placeholder="e.g. Find out whether the new loss beats the baseline on the held-out set, and write up why."></textarea></div>
     <div class="field"><label>Goal files</label>

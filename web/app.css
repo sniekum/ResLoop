@@ -264,6 +264,30 @@ button.link:hover{text-decoration:underline}
 .proposal{border-color:var(--hl);border-width:2px}
 .decisions li{font-size:14px}
 
+/* the goals and milestones editor */
+#record-ed{height:100%}
+.re{display:grid;grid-template-columns:380px minmax(0,1fr);height:100%}
+.re.solo{grid-template-columns:minmax(0,1fr)}
+.re-conv{display:flex;flex-direction:column;gap:8px;min-height:0;border-right:1px solid var(--rule);background:var(--sheet);padding:12px 14px}
+.re-conv form textarea{width:100%;box-sizing:border-box;resize:vertical}.re-conv form .busy{flex:1}
+.re-edit{overflow-y:auto;padding:16px 28px 40px;max-width:980px}
+.re-head{display:flex;align-items:center;gap:8px;position:sticky;top:-16px;background:var(--paper);padding:10px 0;z-index:1}
+.re-head h2{margin:0}.re-head .grow{flex:1}
+.re-edit h3{margin:22px 0 2px;display:flex;align-items:center;gap:8px}
+.re-edit textarea,.re-edit input[type=text]{width:100%;box-sizing:border-box}
+#re-goals,#re-raw{font:13px/1.5 var(--mono);margin-top:6px}
+.mse{border:1px solid var(--rule);border-radius:9px;background:var(--sheet);padding:10px 12px;margin:10px 0;display:flex;flex-direction:column;gap:6px}
+.mse label{font-size:13px;color:var(--soft);display:flex;flex-direction:column;gap:2px}
+.mse-h{display:flex;align-items:center;gap:8px}.mse-h input{flex:1;font-weight:600}.mse-h select{width:auto}
+.mid{font:600 13px var(--mono);min-width:30px}
+.mse-2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+#re-add{margin-top:4px}
+.choices{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:14px 0}
+.choice{border:1px solid var(--rule);border-radius:9px;background:var(--sheet);padding:12px 14px;display:flex;flex-direction:column;gap:8px;align-items:flex-start}
+.choice h3{margin:0}.choice p{margin:0}.choice input[type=text]{width:100%;box-sizing:border-box}.choice ul{margin:0}
+.xedit{width:100%;margin:0 0 10px}
+@media (max-width:1100px){.choices{grid-template-columns:1fr}.re{grid-template-columns:320px minmax(0,1fr)}}
+
 /* the chat, beside any tab */
 .pbody{flex:1;display:flex;min-height:0}
 .pbody > .view{flex:1;min-width:0}

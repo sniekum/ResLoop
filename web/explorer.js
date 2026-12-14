@@ -41,17 +41,26 @@ function resetExplorer() { XP = null; xpSig = ""; xpRepo = null; $("#explorer").
 function renderExplorer() {
   const box = $("#explorer");
   if (!XP) { box.innerHTML = ""; return; }
-  if (!XP.on) {
-    box.innerHTML = `<div class="start"><section><h2>No project record yet</h2><div class="prose">
-      <p>A project record says what the project is trying to show: its <strong>goals</strong>, its <strong>milestones</strong>, and the <strong>claims</strong> the agents establish along the way, each with the evidence behind it. This tab shows where things stand by milestone rather than by step.</p>
-      <p>To start one, add <code>research/MILESTONES.md</code> to the project, with a section for each milestone, like this:</p>
-      <pre><code>## M1: A trustworthy baseline
-- Status: active
-- Objective: Measure the baseline on held-out data.
-- Done when:
-  - held-out accuracy is reported with three seeds
-  - the split is checked for leakage</code></pre>
-      <p>Add <code>research/GOALS.md</code> too, with the scientific question and what success looks like. A running loop starts using them at its agents' next tasks.</p></div></section></div>`;
+  reSync();
+  if (!XP.on && XP.held) {
+    box.innerHTML = `<div class="start"><section><h2>The goals and milestones are on their way</h2><p class="prose">You've saved them, and they go into the project at the loop's next checkpoint. This tab shows them from then on.</p></section></div>`;
+    return;
+  }
+  if (!XP.on) {   // set one up: a conversation, an import, or the form
+    const cands = XP.candidates || [];
+    box.innerHTML = `<div class="start"><section><h2>Set up the goals and milestones</h2><div class="prose">
+      <p>A project record says what the project is trying to show: its <strong>goals</strong>, its <strong>milestones</strong>, and the <strong>claims</strong> the agents establish along the way, each with the evidence behind it. The agents work toward the milestones, and this tab shows where things stand by milestone rather than by step.</p></div>
+      <div class="choices">
+       <div class="choice"><h3>Draft them with a model</h3><p class="hint">It reads the project, asks you what it needs to know, and drafts both. You edit them before saving.</p>
+        <button class="primary" data-resetup="setup">Start the conversation</button></div>
+       <div class="choice"><h3>Import your documents</h3><p class="hint">A model turns your own planning documents into goals and milestones, each linked back to where it came from.</p>
+        ${cands.length ? `<ul class="plain">${cands.map(f => `<li><label><input type="checkbox" class="imp" value="${esc(f)}"> <code>${esc(f)}</code></label></li>`).join("")}</ul>` : ""}
+        <input type="text" id="imp-other" placeholder="${cands.length ? "Others, e.g." : "Their paths, e.g."} docs/plan.md">
+        <button data-resetup="import">Import</button></div>
+       <div class="choice"><h3>Write them yourself</h3><p class="hint">Start from an empty form: a card per milestone, and the goals in your own words.</p>
+        <button data-resetup="write">Open the editor</button></div>
+      </div>
+      <p class="hint">They're saved in the project, as <code>research/GOALS.md</code> and <code>research/MILESTONES.md</code>. A running loop starts using them at its next checkpoint.</p></section></div>`;
     return;
   }
   const ids = XP.milestones.map(m => m.id);
@@ -62,6 +71,7 @@ function renderExplorer() {
   const detail = box.querySelector(".xdetail"), scroll = detail ? detail.scrollTop : 0;
   const un = XP.unlinked, nUn = un.steps_total + un.results_total + un.claims.length + un.subgoals.length;
   box.innerHTML = `<div class="xp"><nav class="xlist">
+      <button class="xedit" data-reedit>Edit goals and milestones</button>
       <button class="xi${xpSel === "goals" ? " sel" : ""}" data-xsel="goals"><span class="xt">Goals</span></button>
       <h3>Milestones</h3>${XP.milestones.map(msItem).join("")}
       <h3>Also</h3>
@@ -109,7 +119,8 @@ function pendingText(c) {
     case "claim_evidence": return `New evidence for ${c.claim}: ${c.kind === "result" ? "experiment " : c.kind === "commit" ? "commit " : ""}${c.ref}`;
     case "claim_status": return `Mark ${c.claim} ${(CL_STATUS[c.status] || c.status).toLowerCase()}${why}`;
     case "milestone_status": return `Set ${c.milestone} to ${(MS_STATUS[c.status] || c.status).toLowerCase()}${why}`;
-    case "milestones_replace": return `Replace the milestones with proposal ${c.proposal} (approved)`;
+    case "milestones_replace": return c.proposal ? `Replace the milestones with proposal ${c.proposal} (approved)` : `Your edit of the milestones${why}`;
+    case "goals_replace": return `Your edit of the goals${why}`;
   }
   if (c.kind === "answer") return `Record your answer to ${c.qid || "a question"}`;
   if (c.kind === "proposal_rejected") return `Record that proposal ${c.proposal} was rejected`;
@@ -185,7 +196,8 @@ function newClaimHtml(c) {
 function decisionsHtml(ds) {
   const text = (d) => d.kind === "answer" ? `You answered ${esc(d.agent || "an agent")}${d.qid ? ` (${esc(d.qid)})` : ""}: ${esc(d.answer || "")}`
     : d.kind === "milestone_status" ? `${esc(whoName(d.by))} set ${esc(d.milestone)} to ${esc(MS_STATUS[d.status] || d.status)}${d.why ? ": " + esc(d.why) : ""}`
-    : d.kind === "milestones_changed" ? `The milestones changed (proposal ${esc(d.proposal || "")} approved)${d.why ? ": " + esc(d.why) : ""}`
+    : d.kind === "milestones_changed" ? (d.proposal ? `The milestones changed (proposal ${esc(d.proposal)} approved)` : "You edited the milestones") + (d.why ? ": " + esc(d.why) : "")
+    : d.kind === "goals_changed" ? "You edited the goals" + (d.why ? ": " + esc(d.why) : "")
     : d.kind === "proposal_rejected" ? `You rejected milestone proposal ${esc(d.proposal || "")}${d.why ? ": " + esc(d.why) : ""}`
     : esc(d.kind || "decision");
   return `<ul class="plain decisions">${ds.map(d => `<li><span class="grow">${text(d)}</span><span class="hint">${esc(when(d.t))}</span></li>`).join("")}</ul>`;

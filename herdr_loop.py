@@ -152,7 +152,7 @@ MARKER_HINTS = {
 DEFAULT_REMINDER = 'Follow "Writing for the human" in PROTOCOL.md.'
 RULE_FILES = {"everyone": "everyone.md", "writing": "writing.md", "planner": "planner.md", "coder": "coder.md",
               "bugs": "bug-reviewer.md", "science": "science-reviewer.md", "claims": "claims.md",
-              "milestones": "milestones.md", "reporter": "reporter.md"}
+              "milestones": "milestones.md", "reporter": "reporter.md", "setup": "setup.md"}
 ORDER_ACTIONS = ("stop", "pause", "notify", "checkpoint")
 ORDER_EVENTS = ("next_checkpoint", "directive_done", "step_done", "milestone_done")
 EVENT_TEXT = {"next_checkpoint": "at the next checkpoint", "directive_done": "when a team next finishes its directive",
@@ -447,6 +447,38 @@ def set_milestone_status(text: str, mid: str, status: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def milestones_parts(text: str) -> dict:
+    """MILESTONES.md for the app's editor: the text before the first milestone, the milestones, and any problem."""
+    m = re.search(MS_HEAD, text, re.I | re.M)
+    return {"preamble": (text[:m.start()] if m else text).strip(), "milestones": parse_milestones(text),
+            "problem": milestones_problem(text)}
+
+
+def write_record(repo: Path, goals: str, milestones: str, msg: str) -> dict:
+    """The goals and milestones from the app, with no loop running: written to research/ and committed (those files
+    only). With a loop running, they go through Loop.record_edit instead, so research/ changes only at checkpoints."""
+    prob = milestones_problem(milestones)
+    if prob:
+        raise ValueError(f"the milestones can't be used: {prob}")
+    d = repo / RECORD_DIR
+    d.mkdir(exist_ok=True)
+    changed = []
+    for name, text in (("GOALS.md", goals), ("MILESTONES.md", milestones)):
+        text = text.strip() + "\n" if text.strip() else ""
+        if text and read_text(d / name) != text:
+            (d / name).write_text(text)
+            changed.append(f"{RECORD_DIR}/{name}")
+    note = ""
+    if changed and is_git(repo):
+        try:
+            git(repo, "add", "--", *changed)
+            git(repo, "commit", "-q", "-m", msg, "--", *changed)
+            note = "committed"
+        except RuntimeError as e:
+            note = "not committed: " + " ".join(str(e).split())[:200]
+    return {"changed": changed, "commit": note}
+
+
 def plan_milestone(body: str):
     """The milestone id (M<n>) a plan workstream names in its `### Milestone` section, or None."""
     lines = body.splitlines()
@@ -687,7 +719,11 @@ def record_view(repo: Path) -> dict:
     """Everything the app's Explorer shows, from files alone (so it works whether or not a loop is running)."""
     p = Paths(repo)
     if not p.milestones.exists():
-        return {"on": False}
+        try:  # a first record from the app, waiting for the running loop's next checkpoint
+            held = any(e.get("do") == "milestones_replace" for e in json.loads(p.pending.read_text()).get("events", []))
+        except (OSError, json.JSONDecodeError, AttributeError):
+            held = False
+        return {"on": False, "candidates": discover_goal_files(repo), **({"held": True} if held else {})}
     ms = parse_milestones(read_text(p.milestones))
     ids = {m["id"] for m in ms}
     claims = {c["id"]: c for c in jsonl_dicts(p.claims) if c.get("id") and c.get("milestone")}
@@ -780,7 +816,7 @@ def record_view(repo: Path) -> dict:
     proposals = [dict(x, diff=milestones_diff(x.get("base", ""), x.get("text", "")))
                  for x in st.get("proposals", []) if x.get("status") == "pending"]
     return {
-        "on": True, "goals": read_text(p.goals), "milestones": ms, "claims": claims, "subgoals": subs,
+        "on": True, "goals": read_text(p.goals), "milestones_text": read_text(p.milestones), "milestones": ms, "claims": claims, "subgoals": subs,
         "pending": [brief(x) for x in pend], "decisions": decisions[-50:], "proposals": proposals,
         "unlinked": {
             "steps": [dict({k: f.get(k) for k in ("team", "step", "workstream", "directive", "t")},
@@ -1837,7 +1873,7 @@ class Loop:
                 if b and m["status"] != b and prop.get(m["id"]) == b:
                     new = set_milestone_status(new, m["id"], m["status"])
             ms_text = new
-            decisions.append(dict(stamp, kind="milestones_changed", proposal=c["proposal"], why=c.get("why", "")))
+            decisions.append(dict(stamp, kind="milestones_changed", proposal=c.get("proposal", ""), why=c.get("why", "")))
         elif do == "decision":
             decisions.append(dict(stamp, **{k: c[k] for k in ("kind", "qid", "agent", "question", "answer",
                                                                "milestone", "proposal", "why") if k in c}))
@@ -1847,21 +1883,29 @@ class Loop:
 
     def apply_record(self, k: int) -> list:
         """At a checkpoint: apply the held changes to research/ and commit it. Returns the changes applied."""
-        if not self.record_on():
-            return []
         with self.lock:
             changes = sorted(self.pending_record(), key=lambda c: c.get("t", 0))
-        claims, ms_old = self.load_claims(), read_text(self.p.milestones)
-        ms_text, decisions, skipped = ms_old, [], []
+        if not self.record_on() and not any(c.get("do") == "milestones_replace" for c in changes):
+            return []  # (a record set up from the app while the loop runs starts here)
+        claims, ms_old, goals_old = self.load_claims(), read_text(self.p.milestones), read_text(self.p.goals)
+        ms_text, goals, decisions, skipped = ms_old, goals_old, [], []
         for c in changes:
             try:
+                if c.get("do") == "goals_replace":
+                    goals = c["text"]
+                    decisions.append({"by": c.get("by", "human"), "t": c.get("t", time.time()), "kind": "goals_changed",
+                                      "why": c.get("why", "")})
+                    continue
                 ms_text = self.apply_change(c, claims, ms_text, decisions)
             except (ValueError, KeyError) as e:
                 skipped.append(f"{c.get('line') or c.get('do')}: {e}")
+        self.p.record.mkdir(exist_ok=True)
         if changes:
             self.p.claims.write_text("".join(json.dumps(c) + "\n" for c in claims.values()))
         if ms_text != ms_old:
             self.p.milestones.write_text(ms_text)
+        if goals != goals_old:
+            self.p.goals.write_text(goals)
         was = {m["id"]: m.get("status") for m in parse_milestones(ms_old)}
         newly_done = [m["id"] for m in parse_milestones(ms_text) if m.get("status") == "done" and was.get(m["id"]) != "done"]
         if decisions:
@@ -1997,6 +2041,43 @@ class Loop:
         self.feed_add({"kind": "human_change", "line": c["line"]})
         self.ev(f"the human: {c['line']}")
         return "Noted. It goes into the record at the next checkpoint, and the planner has been told."
+
+    def record_edit(self, ch: dict) -> str:
+        """The goals and milestones as the human edited them in the app (or set them up, if there's no record yet):
+        held for the next checkpoint like an approved proposal, so a status changed meanwhile stays changed."""
+        why = " ".join(str(ch.get("why") or "").split())
+        changes, what = [], []
+        if ch.get("milestones") is not None:
+            ms, base = str(ch["milestones"]).strip() + "\n", read_text(self.p.milestones)
+            prob = milestones_problem(ms)
+            if prob:
+                raise ValueError(f"the milestones can't be used: {prob}")
+            if ms.strip() != base.strip():
+                diff = milestones_diff(base, ms)
+                summary = "; ".join(f"{d['id']} {d['change']}" for d in diff) if base else "set up for the first time"
+                changes.append({"do": "milestones_replace", "text": ms, "base": base, "why": why,
+                                "line": f"The human edited the milestones ({summary})"})
+                what.append(f"the milestones ({summary})")
+        if ch.get("goals") is not None and str(ch["goals"]).strip() != read_text(self.p.goals).strip():
+            if not self.record_on() and not changes:
+                raise ValueError("a project record needs milestones; add at least one")
+            changes.append({"do": "goals_replace", "text": str(ch["goals"]).strip() + "\n", "why": why,
+                            "line": "The human edited the goals"})
+            what.append("the goals")
+        if not changes:
+            return "Nothing changed."
+        for c in changes:
+            c.update(by="human", t=time.time(), eid=secrets.token_hex(6))
+        self.hold_record("", changes)
+        with self.lock:
+            self.st["tells"].setdefault("planner", []).append(
+                f"The human edited {' and '.join(what)}" + (f": {why}" if why else "")
+                + f". The new version takes effect at the next checkpoint (read {RECORD_DIR}/ then).")
+            self.save()
+        for c in changes:
+            self.feed_add({"kind": "human_change", "line": c["line"]})
+            self.ev(f"the human: {c['line']}")
+        return "Saved. It goes into the record at the next checkpoint, and the planner has been told."
 
     def feed_add(self, entry: dict) -> None:
         """One line in the lasting feed of what happened (steps, checkpoints, questions, answers)."""
@@ -3573,6 +3654,8 @@ class Loop:
                          or "No open milestone proposals.")
             elif cmd in ("approve", "reject"):
                 yield ok(self.decide_proposal(args[0], cmd == "approve", " ".join(args[1:]).strip()))
+            elif cmd == "record_edit":  # from the app's editor: {"goals": text, "milestones": text, "why": ""}
+                yield ok(self.record_edit(json.loads(args[0])))
             elif cmd == "record_change":  # from the app: {"do": "claim_status"|"milestone_status", ..., "why"}
                 yield ok(self.human_change(json.loads(args[0])))
             elif cmd == "restart":

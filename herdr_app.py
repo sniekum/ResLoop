@@ -367,6 +367,7 @@ def setup_info(repo: Path) -> dict:
             d["branch"] = None
         d["dirty"] = H.dirty(repo)
     d["goal_files"] = H.discover_goal_files(repo)
+    d["record"] = (repo / H.RECORD_DIR / "MILESTONES.md").exists()
     st = read_state(repo)
     if st:
         d["agents"] = agents_from_state(st)
@@ -513,6 +514,39 @@ When they ask for a change, don't make it: draft it for them to send, as a line 
 `PLANNER: <a message to the planner, in the researcher's voice>`
 
 One line per draft. They see each draft and decide whether to send it."""
+RECORD_INTRO = """# The goals and milestones of a research project
+
+You're helping a researcher {task}. AI agents work on the project with ResLoop, and this record is what they work \
+toward: the **goals** (what the project is trying to show) and the **milestones** (the steps toward them, each with \
+criteria for when it's done). It lives in `research/GOALS.md` and `research/MILESTONES.md`.
+
+**You can read this folder but not change it.** The researcher edits your drafts in the app and saves them there.
+
+Whenever you write or change a draft, put the whole of it in your reply, in a fenced block tagged `goals` or \
+`milestones`. The researcher's editor takes them from there. The milestones must follow this format exactly:
+
+```milestones
+# Milestones
+
+## M1: <short title>
+- Status: active
+- Objective: <one or two sentences, on one line>
+- Done when:
+  - <a criterion a reviewer could check>
+  - <another>
+- Depends on: <milestone ids, if any>
+- Source: <where it came from, if imported>
+
+## M2: <short title>
+- Status: planned
+...
+```
+
+A status is one of planned, active, done, blocked or dropped. Anything else under a milestone is kept as a note."""
+RECORD_TASKS = {"setup": "set up the goals and milestones of their project",
+                "import": "turn their own planning documents into the goals and milestones of their project",
+                "edit": "change the goals and milestones of their project (the current ones are in `research/`)"}
+RECORD_BLOCK = re.compile(r"^```[ \t]*(goals|milestones)[^\n]*\n(.*?)^```[ \t]*$", re.M | re.S)
 
 
 def chat_file(repo: Path) -> Path:
@@ -525,7 +559,8 @@ def chat_load(repo: Path) -> dict:
     except (OSError, ValueError):
         d = {}
     d.setdefault("threads", [])
-    d.setdefault("current", "")
+    d.setdefault("current", "")         # the chat's conversation
+    d.setdefault("current_record", "")  # the record editor's
     return d
 
 
@@ -611,8 +646,12 @@ def chat_parse(kind: str, out: str) -> tuple:
         ("" if ok else str(d.get("error") or d.get("status")))
 
 
-def chat_drafts(text: str) -> tuple:
-    """The reply without its draft lines, and the drafts."""
+def chat_drafts(text: str, mode: str = "chat") -> tuple:
+    """The reply without its drafts, and the drafts: SLIDES:/PLANNER: lines in the chat, whole goals and milestones
+    in fenced blocks in the record editor."""
+    if mode == "record":
+        drafts = [{"kind": k, "text": v.strip() + "\n", "sent": 0} for k, v in RECORD_BLOCK.findall(text)]
+        return RECORD_BLOCK.sub("", text).strip(), drafts
     drafts = [{"kind": k.lower(), "text": v.strip(), "sent": 0} for k, v in CHAT_DRAFT.findall(text)]
     return CHAT_DRAFT.sub("", text).strip(), drafts
 
@@ -620,14 +659,24 @@ def chat_drafts(text: str) -> tuple:
 def chat_prompt(th: dict, first: bool) -> str:
     q = th["msgs"][-2]  # the question; the last message is the reply being written
     parts = []
-    if first:
+    if first and th.get("mode") == "record":
+        rules = H.load_rules()
+        parts += [RECORD_INTRO.format(task=RECORD_TASKS.get(th.get("task", ""), RECORD_TASKS["setup"])),
+                  "## How to go about it\n\n" + rules["setup"], "## How to write for them\n\n" + rules["writing"]]
+        if th.get("files"):
+            parts.append("The documents to import:\n" + "\n".join(f"- `{f}`" for f in th["files"]))
+    elif first:
         parts += [CHAT_INTRO, "## How to write for them\n\n" + H.load_rules()["writing"]]
-        earlier = [m for m in th["msgs"][:-2] if m.get("text")][-20:]
+    if first:
+        earlier = [m for m in th["msgs"][:-2] if m.get("text")][-20:]  # (when switching models)
         if earlier:
             parts.append("## The conversation so far\n\n" + "\n\n".join(
                 f"**{'The researcher' if m['who'] == 'you' else m['who']}:**\n{m['text']}" for m in earlier))
     if q.get("looking"):
         parts.append(f"They're looking at {q['looking']} in the app.")
+    if q.get("editor"):  # the record editor's text, which may have changes the files don't
+        parts.append("What their editor has now (maybe not saved yet):\n\n" + "\n\n".join(
+            f"```{k}\n{v.strip()}\n```" for k, v in q["editor"].items() if v.strip()))
     parts.append("Their question:\n\n" + "\n".join("> " + x for x in q["text"].splitlines()))
     return "\n\n".join(parts)
 
@@ -682,10 +731,10 @@ def chat_reply(repo: Path, tid: str, model: str) -> None:
     real = os.path.realpath(str(repo))
     for base in {str(repo), real}:  # links to files in the project, relative (Antigravity writes file:// links)
         text = text.replace(f"file://{base}/", "")
-    body, drafts = chat_drafts(text)
     with CHAT_LOCK:
         d = chat_load(repo)
         th = chat_thread(d, tid)
+        body, drafts = chat_drafts(text, th.get("mode", "chat") if th else "chat")
         if th:
             th["msgs"][-1].update(text=body, drafts=drafts, busy=False, error="" if text else err, t=time.time())
             if sid:
@@ -694,7 +743,7 @@ def chat_reply(repo: Path, tid: str, model: str) -> None:
         CHAT_RUNS.pop(key, None)
 
 
-def chat_view(repo: Path) -> dict:
+def chat_view(repo: Path, mode: str = "chat") -> dict:
     key = H.loop_key(repo)
     with CHAT_LOCK:
         d = chat_load(repo)
@@ -703,14 +752,17 @@ def chat_view(repo: Path) -> dict:
             m.update(busy=False, error="The app restarted before the reply came.")
         if lost:
             chat_save(repo, d)
-    th = chat_thread(d, d["current"])
+    th = chat_thread(d, d["current_record" if mode == "record" else "current"])
     return {"models": chat_models(), "guard": chat_guard(), "current": th["id"] if th else "", "thread": th,
-            "threads": [{"id": t["id"], "title": t["title"], "t": t["t"]} for t in reversed(d["threads"])]}
+            "threads": [{"id": t["id"], "title": t["title"], "t": t["t"]} for t in reversed(d["threads"])
+                        if t.get("mode", "chat") == mode]}
 
 
 def chat_post(repo: Path, body: dict) -> dict:
     op, tid = str(body.get("op", "")), str(body.get("thread") or "")
     key = H.loop_key(repo)
+    mode = "record" if body.get("mode") == "record" else "chat"
+    cur = "current_record" if mode == "record" else "current"
     if op == "ask":
         text, model = str(body.get("text", "")).strip(), str(body.get("model", ""))
         m = next((x for x in chat_models() if x["name"] == model), None)
@@ -722,14 +774,21 @@ def chat_post(repo: Path, body: dict) -> dict:
             d = chat_load(repo)
             th = chat_thread(d, tid) if tid else None
             if th is None:
-                th = {"id": f"c{int(time.time() * 1000)}", "t": time.time(), "title": text[:80], "sessions": {}, "msgs": []}
-                d["threads"] = (d["threads"] + [th])[-30:]
+                th = {"id": f"c{int(time.time() * 1000)}", "t": time.time(), "title": text[:80], "sessions": {},
+                      "msgs": [], "mode": mode}
+                if mode == "record":
+                    th["task"] = body.get("task") if body.get("task") in RECORD_TASKS else "setup"
+                    th["files"] = [f for f in (str(x) for x in body.get("files") or [])
+                                   if f and (repo / f).resolve().is_relative_to(repo.resolve())][:20]
+                d["threads"] = (d["threads"] + [th])[-40:]
             if f"{key}/{th['id']}" in CHAT_RUNS:
                 return {"ok": False, "msg": "Still waiting for the last reply."}
             now = time.time()
-            th["msgs"] += [{"who": "you", "text": text, "t": now, "looking": str(body.get("looking") or "")[:300]},
+            ed = body.get("editor") if mode == "record" and isinstance(body.get("editor"), dict) else {}
+            th["msgs"] += [{"who": "you", "text": text, "t": now, "looking": str(body.get("looking") or "")[:300],
+                            "editor": {k: str(ed.get(k) or "")[:40000] for k in ("goals", "milestones") if ed.get(k)}},
                            {"who": model, "text": "", "t": now, "busy": True}]
-            d["current"] = th["id"]
+            d[cur] = th["id"]
             chat_save(repo, d)
             CHAT_RUNS[f"{key}/{th['id']}"] = {"proc": None, "stopped": False}
         threading.Thread(target=chat_reply, args=(repo, th["id"], model), daemon=True).start()
@@ -748,7 +807,7 @@ def chat_post(repo: Path, body: dict) -> dict:
         if op == "open":  # "" starts a new conversation
             if tid and not chat_thread(d, tid):
                 return {"ok": False, "msg": "That conversation is gone."}
-            d["current"] = tid
+            d[cur] = tid
         elif op == "sent":  # the human sent one of the drafts (the page sends it through the loop)
             th = chat_thread(d, tid)
             try:
@@ -760,6 +819,23 @@ def chat_post(repo: Path, body: dict) -> dict:
             return {"ok": False, "msg": f"unknown chat request: {op}"}
         chat_save(repo, d)
     return {"ok": True}
+
+
+def record_save(repo: Path, body: dict) -> dict:
+    """The record editor's Save: through the loop if one is running (it applies the change at the next checkpoint),
+    otherwise written and committed now."""
+    goals, ms, why = str(body.get("goals") or ""), str(body.get("milestones") or ""), str(body.get("why") or "")
+    if live_info(repo):
+        out = []
+        ask(loop_sock(repo), "record_edit", [json.dumps({"goals": goals, "milestones": ms, "why": why})],
+            timeout=30, on_resp=out.append)
+        last = out[-1] if out else {"ok": False, "msg": "no answer from the loop"}
+        return {"ok": bool(last.get("ok")), "msg": last.get("msg", ""), "held": True}
+    r = H.write_record(repo, goals, ms, "Set the project's goals and milestones (from the ResLoop app)")
+    if not r["changed"]:
+        return {"ok": True, "msg": "Nothing changed."}
+    return {"ok": True, "msg": "Saved" + (" and committed to git." if r["commit"] == "committed"
+                                          else f", but {r['commit']}." if r["commit"] else ".")}
 
 
 def reveal(path: Path) -> None:
@@ -985,8 +1061,8 @@ def make_handler(conf: dict):
                     except (FileNotFoundError, ValueError, OSError):
                         return self._send(404, b"not found", "text/plain")
                     return self._send(200, f.read_bytes(), IMAGE_TYPES[f.suffix.lower()], sandbox=True)
-                if u.path == "/api/chat":  # the chat about a project (see chat_view)
-                    return self._json(chat_view(known_project(q.get("repo", ""))))
+                if u.path == "/api/chat":  # the chat about a project, or the record editor's (see chat_view)
+                    return self._json(chat_view(known_project(q.get("repo", "")), q.get("mode", "chat")))
                 if u.path == "/api/job":
                     j = JOBS.get(q.get("id", ""))
                     return self._json(j or {"done": True, "responses": [{"ok": False, "msg": "unknown job"}]})
@@ -1023,6 +1099,10 @@ def make_handler(conf: dict):
                     return self._json({"ok": True})
                 if path == "/api/chat":
                     return self._json(chat_post(repo, body))
+                if path == "/api/record/parse":  # the record editor: Markdown -> milestones, and any problem
+                    return self._json(H.milestones_parts(str(body.get("text", ""))))
+                if path == "/api/record/save":
+                    return self._json(record_save(repo, body))
                 if path == "/api/cmd":
                     cmd, args = str(body.get("cmd", "")), [str(a) for a in body.get("args", [])]
                     sock = loop_sock(repo)

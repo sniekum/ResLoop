@@ -288,9 +288,20 @@ def run_with_record(tmp: Path, code: Path, py: str) -> None:
         check(ok, "the planner's milestone proposal reaches the human")
         if ok:
             check("Approved mp1" in r.cli("approve", "mp1", "replication matters"), "the proposal is approved")
+        if r.wait(r"c02 done", 180):  # the human edits the goals and milestones in the app while the loop runs
+            bad = r.send("record_edit", json.dumps({"milestones": "# nothing\n"}))
+            check(not bad.get("ok") and "can't be used" in bad.get("msg", ""), "an unusable edit of the milestones is refused")
+            ms = text(r.proj / "research" / "MILESTONES.md")
+            edit = (ms.replace("## M2: An ablation", "## M2: An ablation study") + "\n## M10: Hand-checked results\n"
+                    "- Status: planned\n- Objective: Check the numbers by hand.\n- Done when: every table is rechecked\n")
+            out = r.send("record_edit", json.dumps({"milestones": edit, "goals": "# Goals\n\nShow that the new loss helps.\n",
+                                                    "why": "tidying up"}))
+            check(out.get("ok") and "next checkpoint" in out.get("msg", ""),
+                  "an edit of the goals and milestones is held for the next checkpoint")
+            check("## M10" not in text(r.proj / "research" / "MILESTONES.md"), "... and research/ doesn't change before it")
         check(r.wait(r"c03 done", 180), "the run gets through checkpoint c03")
         rs = r.state().get("record", {})
-        check(rs.get("on") and [m["id"] for m in rs.get("milestones", [])] == ["M1", "M2", "M9"]
+        check(rs.get("on") and [m["id"] for m in rs.get("milestones", [])] == ["M1", "M2", "M9", "M10"]
               and rs.get("claims", {}).get("contested", 0) >= 2 and rs.get("proposals") == [],
               "the dashboard state has the record summary")
     finally:
@@ -308,6 +319,13 @@ def run_with_record(tmp: Path, code: Path, py: str) -> None:
     check(bool(abl) and all(c["milestone"] == "M2" and c["status"] == "contested" and c["evidence"] for c in abl),
           f"the parallel team's claims are recorded and contested ({len(abl)})")
     check("no-such-claim" not in claims, "the unknown claim was not created")
+    ms = {m["id"]: m for m in load(code / "herdr_loop.py", "hl_ed").parse_milestones(text(rd / "MILESTONES.md"))}
+    check(ms.get("M2", {}).get("title") == "An ablation study" and "M10" in ms and "M9" in ms
+          and ms.get("M1", {}).get("status") == "done" and text(rd / "GOALS.md") == "# Goals\n\nShow that the new loss helps.\n",
+          "the human's edit landed at the next checkpoint, keeping the statuses changed before it")
+    dec = jsonl(rd / "decisions.jsonl")
+    check(any(d.get("kind") == "milestones_changed" and not d.get("proposal") and d.get("why") == "tidying up" for d in dec)
+          and any(d.get("kind") == "goals_changed" for d in dec), "the edit is recorded as the human's decision")
 
     # the slides: the reporter updates them after checkpoints, on its own; they're committed with the record
     vs = jsonl(p / ".herdr-loop" / "slides" / "versions.jsonl")
@@ -411,24 +429,36 @@ def run_without_record(tmp: Path, code: Path, py: str) -> None:
              "planner:c2": "PLAN:baseline,ablation"}
     r = Run(tmp, code, "b", py, rules, record=False)
     r.start()
+    p = r.proj
     try:
         check(r.wait(r"c03 done", 180), "the run gets through checkpoint c03")
         check(r.state().get("record") == {"on": False}, "the dashboard state says there's no record")
+        log = text(r.log)
+        check(not (p / "research").exists(), "no research/ folder appears")
+        check(not (p / ".herdr-loop" / "slides").exists()
+              and not any(c.get("cmd") == "agent start" and c["args"][0].endswith("-reporter") for c in r.calls()),
+              "no reporter and no slides")
+        check("## The project record" not in text(p / ".herdr-loop" / "PROTOCOL.md"), "PROTOCOL.md has no record")
+        cards = "".join(f.read_text() for f in p.rglob("*.task.md"))
+        check(not any(w in cards for w in ("## Record", "### Milestone", "project record", "milestones-proposed",
+                                             "CLAIMS.md", "MILESTONES.md")), "no task card mentions the record")
+        check("record change" not in log and not any(c.get("event") in ("record_fix", "plan_milestone_fix")
+                                                     for c in r.calls()), "record lines are ignored")
+        check("was merged into the main branch" in log, "the parallel team still merges")
+        check((p / ".herdr-loop" / "feed.jsonl").exists(), "the feed is kept")
+
+        # the human sets up a record in the app while the loop runs: it starts at the next checkpoint
+        out = r.send("record_edit", json.dumps({"milestones": MILESTONES, "goals": "# Goals\n\nShow it works.\n"}))
+        check(out.get("ok") and "next checkpoint" in out.get("msg", "") and not (p / "research").exists(),
+              "a record set up while the loop runs is held for the next checkpoint")
+        r.send("checkpoint", "the record is set up")
+        check(r.wait(r"c04 done", 180), "the run gets through checkpoint c04")
+        rs = r.state().get("record", {})
+        check(rs.get("on") and [m["id"] for m in rs.get("milestones", [])] == ["M1", "M2"]
+              and "research/MILESTONES.md" in r.git("log", "--name-only", "--format=", "--", "research"),
+              "at the checkpoint, the record appears and is committed")
     finally:
         r.stop()
-    p, log = r.proj, text(r.log)
-    check(not (p / "research").exists(), "no research/ folder appears")
-    check(not (p / ".herdr-loop" / "slides").exists()
-          and not any(c.get("cmd") == "agent start" and c["args"][0].endswith("-reporter") for c in r.calls()),
-          "no reporter and no slides")
-    check("## The project record" not in text(p / ".herdr-loop" / "PROTOCOL.md"), "PROTOCOL.md has no record")
-    cards = "".join(f.read_text() for f in p.rglob("*.task.md"))
-    check(not any(w in cards for w in ("## Record", "### Milestone", "project record", "milestones-proposed",
-                                         "CLAIMS.md", "MILESTONES.md")), "no task card mentions the record")
-    check("record change" not in log and not any(c.get("event") in ("record_fix", "plan_milestone_fix")
-                                                 for c in r.calls()), "record lines are ignored")
-    check("was merged into the main branch" in log, "the parallel team still merges")
-    check((p / ".herdr-loop" / "feed.jsonl").exists(), "the feed is kept")
 
 
 def main() -> int:

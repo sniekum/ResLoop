@@ -149,7 +149,16 @@ research/decisions.jsonl  your decisions: answers to questions, milestone change
 research/slides/deck.md   the slides (see below), as of the last checkpoint
 ```
 
-To use it, add `research/MILESTONES.md` to the project (and `GOALS.md` if you like). Each milestone is a section:
+**Setting one up.** For a project without a record, the Explorer offers three ways:
+- **Draft them with a model.** It reads the project, asks you what it needs to know, and drafts the goals and milestones into an editor.
+- **Import your documents.** A model turns your own planning documents into goals and milestones, each linked back to where it came from (a `Source` line).
+- **Write them yourself**, in the editor.
+
+The editor has the goals as text, and a card for each milestone: title, status, objective, "done when" criteria, what it depends on, notes. You can add, reorder and remove milestones, or switch to the Markdown view. It won't save milestones it can't use, such as a missing title or the same id twice. Saving writes `research/GOALS.md` and `research/MILESTONES.md` and commits them, when no loop is running.
+
+**Changing them later:** *Edit goals and milestones* in the Explorer opens the same editor, again with a model to help if you want one. While a loop runs, your changes wait for its next checkpoint, like everything else in `research/`. The planner is told what changed, with your reason. A status the agents changed in the meantime stays changed.
+
+You can also write the files yourself. Each milestone is a section:
 
 ```
 ## M1: A trustworthy baseline
