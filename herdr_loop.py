@@ -32,6 +32,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures as cf
 import hashlib
+import html
 import json
 import logging
 import logging.handlers
@@ -64,7 +65,7 @@ TEAM_ROLES = {                     # every team has these three agents
     "science": {"kind": "claude", "args": []},   # science reviewer: methodology, validity, claims
 }
 AGENT_ARGS: dict = {}              # shortcut: {"planner": [...], "coder": [...], "bugs": [...], "science": [...]}
-REPORTER = {"kind": "claude", "args": []}  # keeps the slides (projects with a project record); without args of its
+REPORTER = {"kind": "agy", "args": []}     # keeps the slides (projects with a project record); without args of its
                                            # own, it uses those of another agent of the same kind
 SLIDES_AFTER_CHECKPOINT = True     # the reporter updates the slides after every checkpoint (and whenever you ask)
 CHAT_MODELS = [                    # the app's chat about a project: command-line agents run headless on your
@@ -624,8 +625,17 @@ IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg")
 
 
 def split_slides(text: str) -> list:
-    """A deck's slides as [(title, text)]. Slides are separated by a line of just `---` outside code blocks; a slide's
-    title is its first heading."""
+    """A deck's slides as [(title, text)]. An HTML deck is a series of <section> elements, each titled by its first
+    <h1> or <h2>. In an older Markdown deck, slides are separated by a line of just `---` outside code blocks, and a
+    slide's title is its first heading."""
+    if is_html_deck(text):
+        out = []
+        for m in re.finditer(r"<section\b[^>]*>(.*?)</section\s*>", text, re.S | re.I):
+            body = m.group(0).strip()
+            h = re.search(r"<h([12])\b[^>]*>(.*?)</h\1\s*>", m.group(1), re.S | re.I)
+            title = " ".join(html.unescape(re.sub(r"<[^>]*>", "", h.group(2))).split()) if h else ""
+            out.append((title or f"Slide {len(out) + 1}", body))
+        return out
     parts, cur, fence = [], [], False
     for line in text.splitlines():
         if line.lstrip().startswith(("```", "~~~")):
@@ -645,6 +655,10 @@ def split_slides(text: str) -> list:
     return out
 
 
+def is_html_deck(text: str) -> bool:
+    return bool(re.search(r"<section\b", text or "", re.I))
+
+
 def slides_diff(old: str, new: str) -> dict:
     """Which slides (by title) a new version of the deck changed, added and removed."""
     a, b = dict(split_slides(old)), split_slides(new)
@@ -653,17 +667,26 @@ def slides_diff(old: str, new: str) -> dict:
             "removed": [t for t in a if t not in titles]}
 
 
+def newest(*paths: Path):
+    """The most recently written of these files, or None."""
+    have = [p for p in paths if p.exists()]
+    return max(have, key=mtime) if have else None
+
+
 def slides_view(repo: Path, v: int = 0) -> dict:
-    """The Slides tab: the deck (or one earlier version of it) and its versions, from files alone."""
+    """The Slides tab: the deck (or one earlier version of it) and its versions, from files alone. The deck is HTML;
+    decks and versions from before that are Markdown ("format" says which)."""
     root = Path(repo)
-    sd = root / LOOP / "slides"
+    sd, rd = root / LOOP / "slides", root / RECORD_DIR / "slides"
     vs = jsonl_dicts(sd / "versions.jsonl")
     if v:
-        deck = read_text(sd / "versions" / f"v{int(v):03d}.md")
+        f = newest(sd / "versions" / f"v{int(v):03d}.html", sd / "versions" / f"v{int(v):03d}.md")
     else:
-        deck = read_text(sd / "deck.md") or read_text(root / RECORD_DIR / "slides" / "deck.md")
+        f = newest(sd / "deck.html", sd / "deck.md") or newest(rd / "deck.html", rd / "deck.md")
         v = vs[-1]["v"] if vs else 0
-    return {"on": (root / RECORD_DIR / "MILESTONES.md").exists(), "deck": deck, "v": v, "versions": vs[::-1][:60]}
+    deck = read_text(f) if f else ""
+    return {"on": (root / RECORD_DIR / "MILESTONES.md").exists(), "deck": deck, "v": v, "versions": vs[::-1][:60],
+            "format": "html" if is_html_deck(deck) else "md", "project": root.name}
 
 
 FEED_KINDS = {"steps": ("step",), "checkpoints": ("checkpoint", "rollback"), "questions": ("question", "answer"),
@@ -940,9 +963,10 @@ class Paths:
         self.pending = self.root / "record-pending.json"  # record changes held for the next checkpoint
         self.feed = self.root / "feed.jsonl"              # one line per step, checkpoint, question and answer
         self.slides = self.root / "slides"                # the reporter's deck, its versions and its task cards
-        self.deck = self.slides / "deck.md"
+        self.deck = self.slides / "deck.html"
+        self.deck_md = self.slides / "deck.md"            # the Markdown deck from before decks were HTML
         self.deck_versions = self.slides / "versions.jsonl"
-        self.record_deck = self.record / "slides" / "deck.md"  # the copy committed with the record
+        self.record_deck = self.record / "slides" / "deck.html"  # the copy committed with the record
 
     def cp(self, k: int) -> Path:
         return self.cps / f"c{k:02d}"
@@ -1915,6 +1939,9 @@ class Loop:
         if deck.strip() and read_text(self.p.record_deck) != deck:  # the latest slides, committed with the record
             self.p.record_deck.parent.mkdir(parents=True, exist_ok=True)
             self.p.record_deck.write_text(deck)
+            md_deck = self.p.record_deck.with_name("deck.md")  # the Markdown deck it replaces
+            if md_deck.exists():
+                md_deck.unlink()
         md = render_claims_md(list(claims.values()), parse_milestones(ms_text))
         if read_text(self.p.claims_md) != md:
             self.p.claims_md.write_text(md)
@@ -2118,10 +2145,16 @@ class Loop:
     # ── slides: the reporter keeps a deck about where the project stands, built from the record ──
     def ensure_reporter(self) -> Agent:
         with self.lock:
+            old = self.st["agents"].get("reporter")
+            if old and old.get("kind") != REPORTER["kind"]:  # the settings name another tool now: a new reporter
+                del self.st["agents"]["reporter"]
+                self.agents.pop("reporter", None)
+                self.ev(f"the reporter is now {REPORTER['kind']} instead of {old.get('kind')}; the old reporter's "
+                        f"pane ('{old.get('name')}') isn't used any more and can be closed")
             if "reporter" not in self.st["agents"]:
-                self.st["agents"]["reporter"] = {"name": f"{self.st['prefix']}-reporter", "kind": REPORTER["kind"],
-                                                 "role": "reporter", "team": None, "fresh": True, "turns": 0,
-                                                 "pane": None}
+                name = f"{self.st['prefix']}-reporter" + (f"-{REPORTER['kind']}" if old else "")
+                self.st["agents"]["reporter"] = {"name": name, "kind": REPORTER["kind"], "role": "reporter",
+                                                 "team": None, "fresh": True, "turns": 0, "pane": None}
                 self.save()
             self.rebuild_agents()
         a = self.agents["reporter"]
@@ -2187,7 +2220,8 @@ class Loop:
         self.p.slides.mkdir(parents=True, exist_ok=True)
         if not self.p.deck.exists() and self.p.record_deck.exists():  # a new run starts from the committed deck
             shutil.copy2(self.p.record_deck, self.p.deck)
-        before, vs = read_text(self.p.deck), jsonl_dicts(self.p.deck_versions)
+        prev = newest(self.p.deck, self.p.deck_md)  # (a Markdown deck from before decks were HTML, if it's newer)
+        before, vs = (read_text(prev) if prev else ""), jsonl_dicts(self.p.deck_versions)
         (self.p.slides / "changes.md").write_text(self.deck_changes(vs[-1]["t"] if vs else 0))
         with self.lock:
             self.st["deck_seq"] = self.st.get("deck_seq", 0) + 1
@@ -2204,7 +2238,7 @@ class Loop:
             return
         ver = (vs[-1]["v"] if vs else 0) + 1
         (self.p.slides / "versions").mkdir(exist_ok=True)
-        (self.p.slides / "versions" / f"v{ver:03d}.md").write_text(after)
+        (self.p.slides / "versions" / f"v{ver:03d}.html").write_text(after)
         entry = dict(slides_diff(before, after), v=ver, t=time.time(), reasons=[r["reason"] for r in reqs],
                      requests=requests, note=note, slides=len(split_slides(after)))
         with self.p.deck_versions.open("a") as f:
@@ -2231,19 +2265,30 @@ class Loop:
               f"- `{R(self.p.deck)}`: the deck so far" + ("" if self.p.deck.exists() else " (it doesn't exist yet)"), ""]
         if requests:
             L += ["## The human asked for these changes"] + ["> " + r.replace("\n", "\n> ") + "\n" for r in requests]
+        kit = rules_dir() / "slides-kit.html"
         L += ["## The deck's format",
-              f"- One Markdown file: `{R(self.p.deck)}`. Write it in place. Slides are separated by a line with just "
-              "`---`, with a blank line on each side.",
-              "- Each slide starts with `## <title>`, and titles are unique: the app tracks what changed by title.",
-              "- Math: `$...$` inline and `$$...$$` on lines of their own.",
-              "- Diagrams: a ```` ```mermaid ```` block (a small flowchart for boxes and arrows).",
-              "- Tables: Markdown tables. Callouts: `> [!NOTE]`, `> [!WARNING]`.",
-              "- Figures: images already in the repository, by their path from the repository root starting with "
-              "`/`, like `![Accuracy by seed](/results/figs/acc.png)`. Images from the web aren't shown.",
-              "- Link a milestone as `[M2](#M2)` and a claim as `[base-acc](#claim-base-acc)`: in the app they open "
-              "the Explorer.",
-              "- Keep each slide readable at a glance: about six bullets at most, or one figure, diagram or table.",
+              f"- One HTML file: `{R(self.p.deck)}`. Write it in place. It holds only `<section class=\"slide\">` "
+              "elements, one per slide, not a whole page: no `<html>`, `<head>` or `<style>`.",
+              f"- `{R(kit)}` shows every building block, with examples: cards, boxes, flows of steps, callouts, "
+              "takeaway notes, big numbers, bars against a target, tables, claim status chips and drawings. Read it "
+              "before you write, and use its classes only: the app drops any other class, every `style` except the "
+              "kit's `--v` and `--t` values, and anything active (scripts, event handlers, forms, frames).",
+              "- Each slide has an `<h2>` title, unique in the deck (the app tracks what changed by title), and "
+              "usually a `<p class=\"sub\">` subtitle under it. The first slide is the cover, `<section "
+              "class=\"slide cover\">`, titled by its `<h1>`. The app adds the footer and slide numbers.",
+              "- A slide is a fixed 1280×720 page and nothing scrolls. If a slide is too full, the app shrinks its "
+              "text, and past a point it shows a warning: split it or cut it rather than cram it.",
+              "- Math: `$...$` inline and `$$...$$` for a displayed equation, in LaTeX. Write `&lt;`, `&gt;` and "
+              "`&amp;` for <, > and & in text and math.",
+              "- Drawings: inline `<svg>` with a `viewBox`, using the palette's colors. Give markers ids unique to "
+              "their slide. Figures: `<img src=\"/path/in/the/repository.png\">` for an image already in the "
+              "repository, by its path from the repository root; images from the web aren't shown.",
+              "- Link a milestone as `<a href=\"#M2\">M2</a>` and a claim as `<a href=\"#claim-base-acc\">…</a>`: "
+              "in the app they open the Explorer.",
               "- Change nothing else: not the record, not the code, and don't commit.", ""]
+        if self.p.deck_md.exists() and mtime(self.p.deck_md) > mtime(self.p.deck):
+            L += [f"**The deck was Markdown until now** (`{R(self.p.deck_md)}`). Build the HTML deck from the record "
+                  "and that deck's content, in this format. Leave the Markdown file as it is.", ""]
         L += self.write_block(a, out, "DECK", ["`## For the human`: a few plain bullets on what you changed in the "
                                                "deck and why, or why nothing needed changing."])
         return "\n".join(L) + "\n"

@@ -506,7 +506,7 @@ Where things are, when they exist:
 - `.herdr-loop/steps/NNNN/` and `.herdr-loop/checkpoints/cNN/`: reports and reviews (older ones are archived in \
 `.herdr-loop/archive/`).
 - `.herdr-loop/results.jsonl`: the experiment registry.
-- `.herdr-loop/slides/deck.md`: the slides, which a reporter agent keeps.
+- `.herdr-loop/slides/deck.html`: the slides, which a reporter agent keeps (one `<section>` per slide).
 
 When they ask for a change, don't make it: draft it for them to send, as a line at the very end of your reply.
 - A change to the slides: `SLIDES: <the change, as a request to the reporter>`

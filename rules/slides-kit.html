@@ -1,0 +1,182 @@
+<!--
+  The building blocks of a Sloop slide deck. The reporter reads this file before writing the deck; each slide below
+  shows some of the blocks, with notes on when to use them. Copy the markup; use no class that isn't here.
+
+  The deck file holds only <section class="slide"> elements. Each is a fixed 1280×720 page: a title bar (the <h2> and
+  its <p class="sub">), the body, and a footer the app adds. The body's blocks are stacked vertically and centered.
+
+  Colors (for classes and for drawings):
+    navy #16324F (structure, headings)   teal #087F8C (the method, emphasis)   sage #2A7B5B (works, supported)
+    amber #C27312 (caution, open, proposed)   crimson #B33A3A (failure, contested)   plum #6B4C8A (examples)
+    slate #4A5C6E (secondary text)   ink #1C2833 (text)   rule #D2DCE5 (lines)   light panel #F4F7FA
+  A color class (navy, teal, sage, amber, crimson, plum, slate) goes on a card, box, pill, callout, note, stat, meter
+  or flow. Text colors on any element: c-navy, c-teal, c-sage, c-amber, c-crimson, c-plum, c-slate.
+
+  Layout:  <div class="cols">…</div> puts its children side by side in equal columns (add "top" or "middle" to align
+  them); cols w2-1, w1-2, w3-2 or w2-3 make two unequal columns.  <div class="stack">…</div> stacks its children with
+  a gap, inside a column.  <div class="row">…</div> lines small things up in a row.
+  Text helpers: small, muted, lead (a little larger), center, mono. Lists are <ul> and <ol>.
+-->
+
+<!-- THE COVER: the deck's first slide. The kicker is a short line above the title; then a roadmap of the briefing. -->
+<section class="slide cover">
+  <div class="band">
+    <p class="kicker">Research briefing · December 14, 2026</p>
+    <h1>Do Small Language Models Learn to Count?</h1>
+    <p class="sub">Finding the counting mechanism inside a 2-layer transformer, and testing it</p>
+  </div>
+  <h3>Roadmap of this briefing</h3>
+  <div class="cols">
+    <div class="box navy fill"><h3>1. The question</h3><p class="small">What we want to know, and what would count as an answer.</p></div>
+    <div class="box teal fill"><h3>2. The method</h3><p class="small">How a hypothesis is proposed, tested and revised.</p></div>
+    <div class="box sage fill"><h3>3. What works</h3><p class="small">Results that held up, with their evidence.</p></div>
+    <div class="box amber fill"><h3>4. What's open</h3><p class="small">What failed, why, and what comes next.</p></div>
+  </div>
+</section>
+
+<!-- CARDS: a colored header bar over a light panel; the workhorse for two or three side-by-side ideas.
+     A NOTE: a full-width takeaway at the bottom, starting with a bold lead. -->
+<section class="slide">
+  <h2>Why Accuracy Alone Is Not Enough</h2>
+  <p class="sub">A model can get the answer right for the wrong reason</p>
+  <div class="cols">
+    <div class="card navy">
+      <h3>What accuracy tells us</h3>
+      <ul>
+        <li><strong>The behavior exists:</strong> the model counts correctly on 98% of test strings.</li>
+        <li><strong>Not how:</strong> a lookup of common lengths would score almost as well.</li>
+      </ul>
+    </div>
+    <div class="card teal">
+      <h3>What an explanation must add</h3>
+      <ul>
+        <li><strong>A variable:</strong> a running count, stored somewhere we can name.</li>
+        <li><strong>A test:</strong> changing that stored count changes the answer as predicted.</li>
+      </ul>
+    </div>
+  </div>
+  <p class="note"><b>The standard:</b> an explanation counts only if it predicts what happens when we intervene inside the model, on cases it wasn't built from.</p>
+</section>
+
+<!-- BOXES IN A FLOW: a sequence of stages or levels joined by arrows. A box is an outlined panel: an optional pill
+     label, an <h3> in its color, then a line or two. "fill" gives it a light background. A flow of 3 to 5 boxes
+     reads best; add "down" for a vertical flow. A CALLOUT: a worked or running example, set apart (plum by default). -->
+<section class="slide">
+  <h2>Four Levels of Understanding</h2>
+  <p class="sub">Each level asks more of an explanation than the one before</p>
+  <div class="flow">
+    <div class="box slate"><span class="pill slate">Level 1</span><h3>Importance</h3><p class="small">Removing a part changes the answer.</p></div>
+    <div class="box amber"><span class="pill amber">Level 2</span><h3>Prediction</h3><p class="small">A curve predicts how outputs move under edits.</p></div>
+    <div class="box sage fill"><span class="pill solid sage">Level 3 · our bar</span><h3>Mechanism</h3><p class="small">Named variables, where they live, how they combine.</p></div>
+    <div class="box teal"><span class="pill teal">Level 4 · goal</span><h3>Reusable module</h3><p class="small">The mechanism transfers to new tasks.</p></div>
+  </div>
+  <div class="callout"><span class="pill plum">Running example</span><b>Level 1</b> says layer 2 matters for "a a b a → 3". <b>Level 3</b> says layer 2 stores a count of a's in two directions, and swapping them in from "a b b b" turns the answer into 1.</div>
+</section>
+
+<!-- STEPS STRIP: where a slide sits in a multi-step method ("done" for earlier steps, "now" for this one).
+     Then the step's detail, often as two cards. -->
+<section class="slide">
+  <h2>Step 2: Find Where the Count Is Stored</h2>
+  <p class="sub">Search for a few directions inside the layer that carry the count</p>
+  <div class="steps"><span class="done">1. Find the layer</span><span class="now">2. Find the directions</span><span>3. Fit the rule</span><span>4. Test on new cases</span></div>
+  <div class="cols">
+    <div class="card teal"><h3>How</h3><ol><li>Collect the layer's activity on pairs of strings that differ only in count.</li><li>Keep the few directions along which those pairs differ most.</li></ol></div>
+    <div class="card sage"><h3>The check</h3><ul><li>Swapping just those directions moves the answer: <strong>94%</strong> of pairs.</li><li>Swapping everything else does not: <strong>3%</strong>.</li></ul></div>
+  </div>
+</section>
+
+<!-- BIG NUMBERS (stats) and BARS AGAINST A TARGET (meters). A meter's --v is the value and --t the target line,
+     both as a percentage of the bar; leave --t out for no target. Use them for the few numbers that matter most. -->
+<section class="slide">
+  <h2>The Count Survives on New Lengths, but Not on Long Ones</h2>
+  <p class="sub">Share of the effect carried by the two directions, by string length</p>
+  <div class="stats">
+    <div class="stat sage"><b>94%</b><span>of swaps move the answer as predicted (lengths 3–8)</span></div>
+    <div class="stat amber"><b>71%</b><span>on lengths 9–12, never seen in fitting</span></div>
+    <div class="stat crimson"><b>0 of 4</b><span>runs pass at length 16</span></div>
+  </div>
+  <div class="stack">
+    <div class="meter sage" style="--v:94%; --t:90%"><span>Lengths 3–8</span><i></i><b>94%</b></div>
+    <div class="meter amber" style="--v:71%; --t:90%"><span>Lengths 9–12</span><i></i><b>71%</b></div>
+    <div class="meter crimson" style="--v:38%; --t:90%"><span>Length 16</span><i></i><b>38%</b></div>
+  </div>
+  <p class="small muted">Dashed line: the 90% bar, fixed before the runs.</p>
+</section>
+
+<!-- A TABLE with claim STATUS CHIPS: chip supported | proposed | contested | refuted | retracted, and for milestones
+     chip done | active | planned | blocked | dropped. Link claims and milestones so they open the Explorer.
+     td class="num" right-aligns numbers; tr class="hl" highlights a row. -->
+<section class="slide">
+  <h2>Where Each Claim Stands</h2>
+  <p class="sub">Every claim in the record, with its status and the evidence behind it</p>
+  <table>
+    <thead><tr><th>Claim</th><th>Status</th><th class="num">Evidence</th></tr></thead>
+    <tbody>
+      <tr><td><a href="#claim-count-directions">The count lives in two directions of layer 2</a></td><td><span class="chip supported">supported</span></td><td class="num">3 runs</td></tr>
+      <tr class="hl"><td><a href="#claim-long-strings">The mechanism fails past length 12</a></td><td><span class="chip proposed">proposed</span></td><td class="num">1 run</td></tr>
+      <tr><td><a href="#claim-attention-only">Attention alone does the counting</a></td><td><span class="chip refuted">refuted</span></td><td class="num">2 runs</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- A DRAWING: inline SVG for a schematic, a small chart or a diagram that boxes can't show. Give it a viewBox and
+     draw in the palette's colors; text inherits the deck's font. Marker ids must be unique to their slide. -->
+<section class="slide">
+  <h2>Why More Directions Don't Close the Gap</h2>
+  <p class="sub">Seen lengths pass at any size; unseen lengths stay below the bar</p>
+  <div class="cols w3-2 middle">
+    <svg viewBox="0 0 560 300" role="img" aria-label="Effect carried against the number of directions">
+      <defs><marker id="arr-gap" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#4A5C6E"/></marker></defs>
+      <line x1="60" y1="260" x2="540" y2="260" stroke="#4A5C6E" stroke-width="2" marker-end="url(#arr-gap)"/>
+      <line x1="60" y1="260" x2="60" y2="20" stroke="#4A5C6E" stroke-width="2" marker-end="url(#arr-gap)"/>
+      <line x1="60" y1="90" x2="530" y2="90" stroke="#1C2833" stroke-width="1.5" stroke-dasharray="6 5"/>
+      <text x="470" y="82" font-size="15" fill="#4A5C6E">the bar</text>
+      <polyline points="110,70 250,55 390,50 510,48" fill="none" stroke="#087F8C" stroke-width="3"/>
+      <polyline points="110,190 250,160 390,140 510,132" fill="none" stroke="#B33A3A" stroke-width="3"/>
+      <g fill="#087F8C"><circle cx="110" cy="70" r="6"/><circle cx="250" cy="55" r="6"/><circle cx="390" cy="50" r="6"/><circle cx="510" cy="48" r="6"/></g>
+      <g fill="#B33A3A"><circle cx="110" cy="190" r="6"/><circle cx="250" cy="160" r="6"/><circle cx="390" cy="140" r="6"/><circle cx="510" cy="132" r="6"/></g>
+      <text x="120" y="45" font-size="16" font-weight="700" fill="#087F8C">seen lengths</text>
+      <text x="300" y="185" font-size="16" font-weight="700" fill="#B33A3A">unseen lengths</text>
+      <text x="300" y="290" font-size="15" fill="#4A5C6E" text-anchor="middle">number of directions</text>
+    </svg>
+    <div class="card navy"><h3>What this shows</h3><ul><li><strong>Not a size limit:</strong> adding directions barely helps unseen lengths.</li><li><strong>The likely cause:</strong> the directions were fitted on short strings only.</li></ul></div>
+  </div>
+</section>
+
+<!-- MATH: $...$ inline, $$...$$ for a displayed equation (LaTeX). Write &lt; &gt; &amp; for <, > and &. -->
+<section class="slide">
+  <h2>The Rule the Next Layer Applies</h2>
+  <p class="sub">A two-variable formula predicts the output from the stored count</p>
+  <p class="lead center">$$\hat{y} = \operatorname{round}\big(w \cdot c_{\text{a}} + b\big), \qquad c_{\text{a}} = \#\{i : x_i = \text{a}\}$$</p>
+  <div class="cols">
+    <div class="card teal"><h3>Fitted</h3><p>$w = 0.98 \pm 0.02$ and $b = 0.03$ on lengths $3 \le n \le 8$.</p></div>
+    <div class="card amber"><h3>Still open</h3><p>Whether the same $w$ holds for $n &gt; 12$.</p></div>
+  </div>
+</section>
+
+<!-- A FIGURE from the repository: <figure><img src="/results/figs/acc.png" alt="…"><figcaption>…</figcaption></figure>,
+     by the image's path from the repository root. Pair it with a card that says what to see in it. (Not shown here,
+     since this file has no repository.) -->
+
+<!-- THE SCORECARD: what works, what's uncertain, what failed, side by side. -->
+<section class="slide">
+  <h2>Honest Scorecard</h2>
+  <p class="sub">What the evidence supports today, and what it doesn't</p>
+  <div class="cols top">
+    <div class="card sage"><h3>Works</h3><ul><li>The count is found blind, in 3 of 3 seeds.</li><li>Swaps move answers as predicted on seen lengths.</li></ul></div>
+    <div class="card amber"><h3>Uncertain</h3><ul><li>Lengths 9–12: close to the bar, one run.</li></ul></div>
+    <div class="card crimson"><h3>Failed</h3><ul><li>Length 16: 0 of 4 runs.</li><li>"Attention alone" is refuted.</li></ul></div>
+  </div>
+</section>
+
+<!-- THE ROADMAP: milestones as a flow of boxes with status chips, linked to the Explorer. -->
+<section class="slide">
+  <h2>Roadmap: From One Model to Many</h2>
+  <p class="sub">Each milestone builds on the one before</p>
+  <div class="flow tight">
+    <div class="box sage"><a href="#M1"><b>M1</b></a> <span class="chip done">done</span><h3>Find the count</h3><p class="small">In one 2-layer model.</p></div>
+    <div class="box teal fill"><a href="#M2"><b>M2</b></a> <span class="chip active">active</span><h3>New lengths</h3><p class="small">Hold up on lengths never seen.</p></div>
+    <div class="box slate"><a href="#M3"><b>M3</b></a> <span class="chip planned">planned</span><h3>Other models</h3><p class="small">Same method, three model sizes.</p></div>
+  </div>
+  <p class="note amber"><b>Next:</b> refit the directions on mixed lengths, then rerun the length-16 test.</p>
+</section>

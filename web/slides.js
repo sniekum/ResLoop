@@ -1,10 +1,14 @@
 // The Slides tab: the reporter's deck about where the project stands (from /api/slides, so it works with no loop
 // running), one slide at a time, with its versions and what changed. Also the print view (?print=slides).
+// Decks are HTML (deck.js draws them); older decks and versions are Markdown, drawn as before.
 
 let SL = null, slSig = "", slRepo = null, slIdx = 0, slVer = 0, slLoading = false;
 const slWhen = (t) => t ? new Date(t * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"}) : "";
 
-function splitSlides(text) {   // the same rule as split_slides() in herdr_loop.py
+const slHtml = (r) => r && r.format === "html";
+const slList = (r) => slHtml(r) ? deckSlides(r.deck) : splitSlides(r.deck);
+
+function splitSlides(text) {   // the same rule as split_slides() in herdr_loop.py (for a Markdown deck)
   const parts = [[]]; let fence = false;
   for (const line of String(text || "").split("\n")) {
     if (/^\s*(```|~~~)/.test(line)) fence = !fence;
@@ -41,7 +45,7 @@ function renderSlides() {
     return;
   }
   const running = !!(ST && ST.running), live = running ? ST.state.slides : null;
-  const slides = splitSlides(SL.deck), n = slides.length;
+  const slides = slList(SL), n = slides.length;
   slIdx = Math.max(0, Math.min(slIdx, n - 1));
   const cur = SL.versions.find(x => x.v === SL.v), changed = new Set(cur ? cur.changed : []), added = new Set(cur ? cur.added : []);
   const status = live && live.busy ? "The reporter is updating the slides…" : live && live.queued ? "An update is waiting to start."
@@ -64,12 +68,19 @@ function renderSlides() {
       ${cur.removed.length ? `<p><span class="hint">Removed:</span> ${cur.removed.map(esc).join(", ")}</p>` : ""}
       ${cur.note ? `<div class="prose">${md(cur.note)}</div>` : ""}</details>` : "";
   const s = slides[slIdx];
+  const view = slHtml(SL) ? `<div class="dslot"></div>`
+    : `<div class="stage"><div class="slide prose">${md(s.text, {repo: SEL, base: ""})}</div></div>`;
   box.innerHTML = `<div class="sl"><nav class="sllist">${slides.map((x, i) => `<button class="sli${i === slIdx ? " sel" : ""}" data-sl="${i}">
         <span class="sln">${i + 1}</span><span class="slt">${esc(x.title)}</span>${added.has(x.title) ? `<span class="slbadge">new</span>` : changed.has(x.title) ? `<span class="slbadge">changed</span>` : ""}</button>`).join("")}</nav>
       <div class="slmain">${tools}${chg}
-        <div class="stage"><div class="slide prose">${md(s.text, {repo: SEL, base: ""})}</div></div>
+        ${view}
         <div class="row slnav"><button data-slgo="-1"${slIdx ? "" : " disabled"}>← Previous</button><span class="hint">${slIdx + 1} of ${n}</span><button data-slgo="1"${slIdx < n - 1 ? "" : " disabled"}>Next →</button></div>
       </div></div>`;
+  if (slHtml(SL)) {
+    const st = deckStage(s, {repo: SEL, n: slIdx + 1, total: n, foot: deckFooter(slides, SL.project || "", cur && cur.t)});
+    box.querySelector(".dslot").replaceWith(st);
+    deckShow(st);
+  }
   const d = box.querySelector(".slchg"); if (d) d.ontoggle = () => store.set("slchg", d.open);
   $("#sl-ver").onchange = (e) => { slVer = +e.target.value; loadSlides(true); };
 }
@@ -94,7 +105,7 @@ document.addEventListener("click", async (e) => {
 });
 document.addEventListener("keydown", (e) => {
   if (VIEW !== "slides" || !SL || e.metaKey || e.ctrlKey || e.altKey || $("#dlg").open || e.target.closest("input,textarea,select,.xterm")) return;
-  const n = splitSlides(SL.deck).length; if (!n) return;
+  const n = slList(SL).length; if (!n) return;
   const to = {ArrowRight: slIdx + 1, ArrowDown: slIdx + 1, PageDown: slIdx + 1, " ": slIdx + 1, ArrowLeft: slIdx - 1, ArrowUp: slIdx - 1, PageUp: slIdx - 1, Home: 0, End: n - 1}[e.key];
   if (to === undefined) return;
   e.preventDefault(); if (to >= 0 && to < n && to !== slIdx) goSlide(to);
@@ -105,11 +116,17 @@ setInterval(() => { if (VIEW === "slides") loadSlides(); }, 4000);
 async function printDeck(repo) {
   document.body.classList.add("print-mode");
   const box = $("#print-deck"); box.hidden = false;
-  const r = await get(`/api/slides?repo=${encodeURIComponent(repo)}`);
-  const slides = splitSlides((r && r.deck) || "");
+  const r = (await get(`/api/slides?repo=${encodeURIComponent(repo)}`)) || {deck: ""};
+  const slides = slList(r), html = slHtml(r);
   box.innerHTML = `<div class="print-bar"><button class="primary" id="print-go">Print or save as PDF</button>
-      <span class="hint">${slides.length} slides. In the print dialog, choose landscape and “Save as PDF” for a file.</span></div>`
-    + slides.map(s => `<div class="stage"><div class="slide prose">${md(s.text, {repo, base: ""})}</div></div>`).join("");
+      <span class="hint">${slides.length} slides. In the print dialog, choose “Save as PDF” for a file${html ? "" : ", and landscape"}.</span></div>`
+    + (html ? "" : slides.map(s => `<div class="stage"><div class="slide prose">${md(s.text, {repo, base: ""})}</div></div>`).join(""));
+  if (html) {
+    const latest = (r.versions || [])[0], foot = deckFooter(slides, r.project || "", latest && latest.t);
+    const stages = slides.map((s, i) => deckStage(s, {repo, n: i + 1, total: slides.length, foot}));
+    box.append(...stages);
+    stages.forEach(deckShow);
+  }
   $("#print-go").onclick = () => window.print();
   for (const im of box.querySelectorAll("img")) im.loading = "eager";   // every page is printed, not only what's on screen
   for (let i = 0; i < 50 && document.querySelector(".mmd[data-pending]"); i++) await new Promise(res => setTimeout(res, 200));

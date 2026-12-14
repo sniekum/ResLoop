@@ -24,7 +24,7 @@ AGENT_ARGS = {
 
 # The reporter makes the slides in projects with a project record (research/MILESTONES.md). Without flags of its
 # own (AGENT_ARGS "reporter"), it uses those of another agent of the same kind.
-# REPORTER = {"kind": "claude", "args": []}
+# REPORTER = {"kind": "agy", "args": []}
 # SLIDES_AFTER_CHECKPOINT = True   # also update the slides after every checkpoint, not only when you ask
 
 # The app's chat (ask about a project): which command-line agents its drop-down offers. Each one runs on your own

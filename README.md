@@ -146,7 +146,7 @@ research/MILESTONES.md    the milestones, each with a status and "done when" cri
 research/claims.jsonl     the claims: specific results, each tied to a milestone, with its evidence and history
 research/CLAIMS.md        the same claims, readable (written by the loop)
 research/decisions.jsonl  your decisions: answers to questions, milestone changes
-research/slides/deck.md   the slides (see below), as of the last checkpoint
+research/slides/deck.html the slides (see below), as of the last checkpoint
 ```
 
 **Setting one up.** For a project without a record, the Explorer offers three ways:
@@ -179,19 +179,19 @@ What changes when a project has a record:
 
 ### Slides
 
-A project with a record also gets a slide deck about where it stands, in the app's **Slides** tab.
-- **Who makes it:** a separate **reporter** agent, built from the record: the goals, the milestones and the claims with their evidence. It follows an outline like a status talk: the question, terms, the evidence standard, the approach, each milestone's claims and evidence, an honest scorecard, next steps and the roadmap. Its rules are in `rules/reporter.md`.
+A project with a record also gets a slide deck that explains it, in the app's **Slides** tab. Where the Explorer and the Research Feed track milestones and steps, the deck tells the project's story in terms of its ideas.
+- **Who makes it:** a separate **reporter** agent, from the record (the goals, the milestones and the claims with their evidence) and the project's own documents. It follows the arc of a research briefing: the question and why it matters, what counts as an answer, the key concepts and a running example, the method, what works, what broke and why, an honest scorecard, and the roadmap. Its rules are in `rules/reporter.md`.
 - **When it updates:**
   - after every checkpoint (`SLIDES_AFTER_CHECKPOINT`);
   - when you press *Update now*;
   - when you *Ask for a change*, such as "add a slide comparing the two ablations".
 
-  It changes only the slides whose milestones or claims changed, and it works on its own, so the teams never wait for it.
-- **What a slide can hold:** math, small diagrams, tables, and figures already in the repository. Links to a milestone or a claim open it in the Explorer.
+  It changes only the slides whose content changed, and it works on its own, so the teams never wait for it.
+- **What a slide looks like:** a 16:9 page in a calm academic style, built from a small kit of blocks (`rules/slides-kit.html`): cards, boxes joined by arrows, worked examples, takeaway notes, big numbers, bars against a target, tables, claim status chips, math, drawings, and figures already in the repository. A slide that's too full gets smaller text, and past a point a warning. Links to a milestone or a claim open it in the Explorer.
 - **History:** every version is kept. The tab marks the slides that changed in each one, says what changed, and shows the reporter's note. You can go back to any earlier version.
 - **Print or save as PDF:** in the app's window, this opens the slides in your browser to print.
-- **Where it's kept:** the deck is a Markdown file, `.herdr-loop/slides/deck.md`, with its versions next to it. It's copied into `research/slides/deck.md` and committed with the record at each checkpoint.
-- **Which agent:** the reporter is Claude Code by default (`REPORTER` in `herdr_loop_config.py`). Without flags of its own, it uses those of another agent of the same kind.
+- **Where it's kept:** the deck is an HTML file, `.herdr-loop/slides/deck.html` (one `<section>` per slide), with its versions next to it. It's copied into `research/slides/deck.html` and committed with the record at each checkpoint. The app cleans it before showing it: no scripts, and only the kit's classes. Decks made before this format (Markdown) still show as they were.
+- **Which agent:** the reporter is Antigravity by default (`REPORTER` in `herdr_loop_config.py`). Without flags of its own, it uses those of another agent of the same kind. If you change it, the next update starts a new reporter of that kind.
 
 ## Files
 
@@ -204,7 +204,7 @@ NOTES.md, KICKOFF.md     your standing instructions and your description of the 
 NOTEBOOK.md, PLAN.md     the planner's summary and plan; directives/ has each team's directive history
 results.jsonl            experiment registry (parallel teams' results are copied in, tagged by team)
 feed.jsonl               what happened, in order: steps, checkpoints, questions and answers (kept across runs)
-slides/                  the reporter's deck (deck.md), its versions, and the reporter's task cards
+slides/                  the reporter's deck (deck.html), its versions, and the reporter's task cards
 record-pending.json      changes to the project record waiting for the next checkpoint
 steps/NNNN/              t1's step reports, reviews and the task card each agent got
 checkpoints/cNN/         reviewer assessments and the planner's report

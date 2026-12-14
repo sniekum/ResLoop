@@ -144,6 +144,17 @@ flowchart LR
 `code with $dollars$` and a [link](https://example.com).
 """
 
+PLANTED_DECK = """<section class="slide"><h2>Attack</h2>
+<script>window.__pwned = 21</script><img src=x onerror="window.__pwned = 22"><a href="javascript:window.__pwned=23">x</a>
+<svg viewBox="0 0 10 10"><script>window.__pwned = 24</script><foreignObject><div onclick="window.__pwned=25">f</div></foreignObject>
+<use href="https://tracker.example/s.svg#a"/><image href="https://tracker.example/i.png"/>
+<a href="javascript:window.__pwned=26"><text>t</text></a><animate attributeName="href" to="javascript:window.__pwned=27"/>
+<defs><marker id="arr"><path d="M0,0 L10,5 L0,10 z"/></marker></defs><line x1="0" y1="0" x2="9" y2="9" marker-end="url(#arr)"/></svg>
+<div class="toast dlg on card teal" style="position:fixed;inset:0;background:red;--v:50%"><h3>cover</h3></div>
+<style>body{display:none}</style><iframe src="javascript:parent.__pwned=28"></iframe><form><button>Approve</button></form>
+<div id="msg">clobber</div><img src="https://tracker.example/pixel.png"><p>$\\href{javascript:window.__pwned=29}{x}$</p>
+</section>"""
+
 PLANTED = [
     "<script>window.__pwned = 1</script>",
     "<img src=x onerror=\"window.__pwned = 2\">",
@@ -276,6 +287,38 @@ def render_checks(pg, out: Path) -> None:
     check(r["clobber"] == 1, "agent content can't take over the page's element ids")
     check(r["remote"] == 0, "remote images aren't loaded")
 
+    # the same attacks in an HTML slide deck, which keeps more (SVG, its kit's classes, two style values) than Markdown
+    pg.evaluate("""(src) => { const sl = deckSlides(src), box = document.createElement('div'); box.className = 'planted-deck';
+        box.style.width = '600px'; document.body.appendChild(box);
+        for (const x of sl) { const st = deckStage(x, {repo: '', n: 1, total: 1, foot: ''}); box.appendChild(st); deckShow(st); } }""",
+                PLANTED_DECK)
+    pg.wait_for_timeout(1500)
+    r = pg.evaluate("""() => { const all = [...document.querySelectorAll('.planted-deck .dbody *')];
+        const ours = /^(k-[\\w-]+|math|display|katex[\\w-]*|xlink|file|img-off|m[a-z]+|[a-z]+(-[a-z]+)*)$/;
+        return {pwned: window.__pwned === undefined ? null : window.__pwned,
+            handlers: all.filter(e => [...e.attributes].some(a => /^on/i.test(a.name))).length,
+            js: all.filter(e => [...e.attributes].some(a => /javascript:/i.test(a.value))).length,
+            bad: document.querySelectorAll('.planted-deck :is(script,iframe,form,button,input,style,foreignObject,use,image,animate,set)').length,
+            styled: all.filter(e => e.closest('.katex') === null && e.hasAttribute('style')
+                && !/^(\\s*--[vt]\\s*:\\s*[\\d.]+%\\s*;?)*$/.test(e.getAttribute('style'))).length,
+            fixed: all.filter(e => getComputedStyle(e).position === 'fixed').length,
+            foreign: all.filter(e => e.closest('.katex') === null && [...e.classList].some(c => !c.startsWith('k-') && !['math', 'display', 'xlink', 'file', 'img-off'].includes(c))).length,
+            kit: document.querySelectorAll('.planted-deck .k-card.k-teal').length,
+            marker: (document.querySelector('.planted-deck line') || {getAttribute: () => ''}).getAttribute('marker-end'),
+            markerId: (document.querySelector('.planted-deck marker') || {id: ''}).id,
+            clobber: document.querySelectorAll('#msg').length,
+            remote: document.querySelectorAll('.planted-deck img[src^="https://tracker"]').length,
+            hidden: getComputedStyle(document.body).display}; }""")
+    check(r["pwned"] is None, f"no script planted in a deck ran (got {r['pwned']})")
+    check(r["handlers"] == 0 and r["js"] == 0, "a deck keeps no event handlers or javascript: links")
+    check(r["bad"] == 0, "a deck keeps no scripts, frames, forms, style sheets or active SVG")
+    check(r["styled"] == 0 and r["fixed"] == 0 and r["hidden"] != "none", "a deck can't restyle or cover the page")
+    check(r["foreign"] == 0 and r["kit"] == 1, "a deck keeps only its kit's classes, prefixed so the page's own don't apply")
+    check(r["marker"] == "url(#user-content-arr)" and r["markerId"] == "user-content-arr",
+          "a drawing's marker still points at its own (prefixed) id")
+    check(r["clobber"] == 1 and r["remote"] == 0, "a deck can't take over the page's ids or load remote images")
+    pg.evaluate("document.querySelector('.planted-deck').remove()")
+
 
 def api_checks(app: App, toy: Path) -> None:
     def fetch(path, token=True):
@@ -377,7 +420,7 @@ def fake_calls(app: App) -> list:
 def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     pg.click(f'button.proj[data-proj="{toy}"]')
     pg.click("#tab-slides")
-    pg.wait_for_selector(".sl .slide", timeout=60000)
+    pg.wait_for_selector(".sl .dpage", timeout=60000)
     titles = pg.locator(".sli .slt").all_inner_texts()
     check(titles[:5] == ["The question", "How it works", "Where things stand", "The numbers", "Roadmap"],
           f"the deck's slides are listed ({titles})")
@@ -386,29 +429,29 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     check(pg.locator(".sli:has-text('Where things stand') .slbadge").inner_text() == "changed",
           "the slide that changed in the latest version is marked")
     pg.click(".sli:has-text('The question')")
-    check(pg.locator(".slide .katex").count() == 1, "a slide renders math")
+    check(pg.locator(".dpage .katex").count() == 1, "a slide renders math")
     pg.keyboard.press("ArrowRight")
-    pg.wait_for_selector(".slide .mmd svg", timeout=20000)
-    check(pg.locator(".sli.sel .slt").inner_text() == "How it works", "the arrow keys move between slides, and a diagram is drawn")
+    pg.wait_for_selector(".dpage svg line", state="attached", timeout=20000)
+    check(pg.locator(".sli.sel .slt").inner_text() == "How it works", "the arrow keys move between slides, and a drawing is shown")
     pg.keyboard.press("ArrowRight")
     pg.keyboard.press("ArrowRight")
-    pg.wait_for_function("() => { const i = document.querySelector('.slide img'); return i && i.complete && i.naturalWidth > 0 }",
+    pg.wait_for_function("() => { const i = document.querySelector('.dpage img'); return i && i.complete && i.naturalWidth > 0 }",
                          timeout=10000)
-    check(pg.locator(".slide table").count() == 1, "a slide shows a table, and a figure from the repository")
+    check(pg.locator(".dpage table").count() == 1, "a slide shows a table, and a figure from the repository")
     pg.screenshot(path=str(out / "slides.png"))
     pg.select_option("#sl-ver", "1")
-    pg.wait_for_function("() => document.querySelector('#sl-ver').value === '1' && document.querySelector('.slide')", timeout=10000)
+    pg.wait_for_function("() => document.querySelector('#sl-ver').value === '1' && document.querySelector('.dpage')", timeout=10000)
     pg.click(".sli:has-text('Where things stand')")
-    check("Update 1." in pg.locator(".slide").inner_text(), "an earlier version of the deck can be shown")
+    check("Update 1." in pg.locator(".dpage").inner_text(), "an earlier version of the deck can be shown")
     pg.select_option("#sl-ver", "0")
     pg.wait_for_function("() => document.querySelector('#sl-ver').value === '0'", timeout=10000)
     pg.click(".sli:has-text('Where things stand')")
-    pg.click('.slide a.xlink[data-xclaim="base-acc"]')
+    pg.click('.dpage a.xlink[data-xclaim="base-acc"]')
     pg.wait_for_selector('#v-explorer:not([hidden]) .claim details[open] [data-challenge], #v-explorer:not([hidden]) .claim details[open] .hist',
                          timeout=10000)
     check(pg.locator(".xi.sel").inner_text().startswith("M1"), "a claim link in a slide opens the claim in the Explorer")
     pg.click("#tab-slides")
-    pg.wait_for_selector(".sl .slide", timeout=10000)
+    pg.wait_for_selector(".sl .dpage", timeout=10000)
     n0 = pg.locator("#sl-ver option").count()
     pg.click("[data-slask]")
     pg.fill("#dlg-input", "Add a slide that sums up the open questions.")
@@ -416,7 +459,7 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     pg.wait_for_function(f"() => document.querySelectorAll('#sl-ver option').length > {n0}", timeout=60000)
     pg.wait_for_selector(".sli:has-text('Your request')", timeout=10000)
     pg.click(".sli:has-text('Your request')")
-    check("sums up the open questions" in pg.locator(".slide").inner_text()
+    check("sums up the open questions" in pg.locator(".dpage").inner_text()
           and "sums up the open questions" in pg.locator(".slchg").text_content(),
           "a change you ask for reaches the reporter, and the new version says what you asked")
     # the print view: every slide, diagrams drawn, then the print dialog
@@ -424,9 +467,9 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     pp.add_init_script("window.print = () => { window.__printed = true; }")
     pp.goto(app.url + "&print=slides&repo=" + urllib.request.quote(str(toy), safe=""))
     pp.wait_for_function("() => window.__printed === true", timeout=30000)
-    check(pp.locator("#print-deck .slide").count() == len(pg.locator(".sli").all()) and
-          pp.locator("#print-deck .mmd svg").count() == 1 and pp.locator(".app").is_hidden(),
-          "the print view has every slide, with its diagram, and nothing else")
+    check(pp.locator("#print-deck .dpage").count() == len(pg.locator(".sli").all()) and
+          pp.locator("#print-deck .dpage svg line").count() == 1 and pp.locator(".app").is_hidden(),
+          "the print view has every slide, with its drawing, and nothing else")
     pp.screenshot(path=str(out / "slides-print.png"))
     pp.close()
     pg.click("#tab-overview")
@@ -445,7 +488,7 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
 
     pg.click(f'button.proj[data-proj="{toy}"]')
     pg.click("#tab-slides")
-    pg.wait_for_selector(".sl .slide", timeout=10000)
+    pg.wait_for_selector(".sl .dpage", timeout=10000)
     pg.click(".sli:has-text('Where things stand')")
     pg.click("#chat-toggle")
     pg.wait_for_selector("#chat:not([hidden]) #chat-model option", state="attached", timeout=10000)
@@ -476,7 +519,7 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.wait_for_selector("#chat-msgs .draft .hint:has-text('Sent at')", timeout=10000)
     pg.wait_for_function(f"() => document.querySelectorAll('#sl-ver option').length > {vers}", timeout=60000)
     pg.click(".sli:has-text('Your request')")
-    check("open questions" in pg.locator(".slide").inner_text(), "the draft reaches the reporter, and the slides change")
+    check("open questions" in pg.locator(".dpage").inner_text(), "the draft reaches the reporter, and the slides change")
     # a change to the work: a draft for the planner, edited, then sent
     r = ask("Should we add a milestone for robustness?")
     r.locator("[data-chedit]").click()

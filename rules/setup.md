@@ -8,5 +8,6 @@
   - Each one's "done when" criteria are things a reviewer could check: a measured result with its uncertainty, a test, a comparison against a baseline. Not "understand X" or "explore Y".
   - Order them so each builds on the ones before. Mark what the project has already achieved as done, and say in a note what shows it.
   - Usually the first unfinished one is active and the rest planned.
-- **When importing a document**, keep its content and intent; don't invent new milestones or criteria. Say what you couldn't place, and put it in a note under the closest milestone.
+- **Write for someone new to the project.** Plain words, as you'd explain the work to a colleague in the field: name each step by what it achieves, define technical terms briefly, and leave out internal codes (stage letters, track names, step or decision numbers, file names). A milestone's Source line may name the documents, and the codes they use, so it can be traced.
+- **When importing a document**, keep its content and intent, but not its shorthand: rewrite it in plain words. Don't invent new milestones or criteria. Say what you couldn't place, and put it in a note under the closest milestone.
 - **When editing**, change only what the researcher asked for. Keep the ids of existing milestones, since claims refer to them; give a new milestone the next free id instead of renumbering.

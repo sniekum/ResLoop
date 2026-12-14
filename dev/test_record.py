@@ -17,6 +17,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -82,6 +83,28 @@ def unit(code: Path) -> None:
     check([t for t, _ in H.split_slides(deck)] == ["One", "Two", "Three"], "a deck splits into slides, not inside code")
     check(H.slides_diff(deck, deck.replace("third", "3rd").replace("## One\nfirst\n\n---\n\n", "") + "\n---\n\n## Four\n")
           == {"changed": ["Three"], "added": ["Four"], "removed": ["One"]}, "what changed between two versions of a deck")
+    hdeck = ('<!-- a note -->\n<section class="slide cover"><div class="band"><h1>The <em>big</em> question</h1></div></section>\n'
+             '<section class="slide">\n  <h2>Costs &amp; benefits</h2><p class="sub">x</p>\n</section>\n'
+             '<section class="slide"><p>no title</p></section>\n')
+    check([t for t, _ in H.split_slides(hdeck)] == ["The big question", "Costs & benefits", "Slide 3"],
+          "an HTML deck splits into its sections, titled by their first heading")
+    check(H.slides_diff(hdeck, hdeck.replace("<p>no title</p>", "<p>still none</p>")) == {"changed": ["Slide 3"], "added": [],
+          "removed": []} and H.slides_diff(deck, hdeck)["added"] == ["The big question", "Costs & benefits", "Slide 3"],
+          "what changed in an HTML deck, and from a Markdown one")
+    with tempfile.TemporaryDirectory() as td:
+        sd = Path(td) / ".herdr-loop" / "slides"
+        (sd / "versions").mkdir(parents=True)
+        (Path(td) / "research").mkdir()
+        (Path(td) / "research" / "MILESTONES.md").write_text(MILESTONES)
+        (sd / "deck.md").write_text(deck)
+        (sd / "versions" / "v001.md").write_text(deck)
+        (sd / "versions.jsonl").write_text(json.dumps({"v": 1, "t": 1}) + "\n")
+        v_md = H.slides_view(Path(td))
+        (sd / "deck.html").write_text(hdeck)
+        os.utime(sd / "deck.md", (1, 1))
+        v_html, v_old = H.slides_view(Path(td)), H.slides_view(Path(td), 1)
+        check(v_md["format"] == "md" and v_html["format"] == "html" and v_html["deck"] == hdeck and v_old["format"] == "md",
+              "the Slides tab gets the newest deck, and says whether it's HTML or an older Markdown one")
 
     A = load(code / "herdr_app.py", "ha_new")  # the app's chat: each tool's output, drafts, the write guard
     body, drafts = A.chat_drafts("It rests on two runs.\n\n`SLIDES: Add the second run.`\n- **PLANNER: Run a third seed.**\n")
@@ -152,6 +175,33 @@ def unit(code: Path) -> None:
     a, b = Fake(), Fake()
     a.rules, b.rules = H.load_rules(), O.load_rules()
     check(H.protocol_text(a) == O.protocol_text(b), "without a record, PROTOCOL.md is unchanged from the last commit")
+
+    # the reporter: a run whose reporter was another tool gets a new one of the configured kind, under a new name
+    class FakeLoop:
+        def __init__(self, kind):
+            self.lock, self.agents, self.events, self.groups = threading.RLock(), {}, [], []
+            self.st = {"prefix": "x", "agents": {} if kind is None else {"reporter": {
+                "name": "x-reporter", "kind": kind, "role": "reporter", "team": None, "fresh": False, "turns": 3,
+                "pane": "p1"}}}
+            self.repo = code
+
+        def save(self):
+            pass
+
+        def ev(self, msg):
+            self.events.append(msg)
+
+        def ensure_group(self, agents, label, cwd):
+            self.groups.append([a.name for a in agents])
+    for kind, name, note in ((None, "x-reporter", False), ("agy", "x-reporter", False), ("claude", "x-reporter-agy", True)):
+        f = FakeLoop(kind)
+        f.rebuild_agents = lambda f=f: H.Loop.rebuild_agents(f)
+        a = H.Loop.ensure_reporter(f)
+        check(a.kind == "agy" and a.name == name and f.groups == [[name]]
+              and (f.st["agents"]["reporter"]["pane"] is None) == (kind != "agy")
+              and any("instead of claude" in e for e in f.events) == note,
+              f"the reporter, {'in a new run' if kind is None else 'after ' + ('an ' if kind == 'agy' else 'a ') + kind + ' one'}: {name}"
+              + (", and the old one's pane is named" if note else ""))
 
 
 # ─────────────────────────────── runs with the stand-in herdr ───────────────────────────────
@@ -332,10 +382,11 @@ def run_with_record(tmp: Path, code: Path, py: str) -> None:
     check(len(vs) >= 2 and vs[0]["added"] and "Where things stand" in vs[-1]["changed"],
           f"the reporter made a deck and updated it after checkpoints ({len(vs)} versions)")
     starts = [c for c in r.calls() if c.get("cmd") == "agent start" and c["args"][0].endswith("-reporter")]
-    check(len(starts) == 1 and "claude" in starts[0]["args"], "the reporter is one agent, of the configured kind")
-    check(text(rd / "slides" / "deck.md").startswith("## The question")
-          and "research/slides/deck.md" in r.git("log", "--name-only", "--format=", "--", "research/slides"),
-          "the deck is committed with the record")
+    check(len(starts) == 1 and "agy" in starts[0]["args"], "the reporter is one agent, of the configured kind")
+    check(text(rd / "slides" / "deck.html").startswith('<section class="slide cover">')
+          and "research/slides/deck.html" in r.git("log", "--name-only", "--format=", "--", "research/slides")
+          and (p / ".herdr-loop" / "slides" / "versions" / "v001.html").exists(),
+          "the deck is HTML, with its versions, and it's committed with the record")
     check(any(e.get("kind") == "slides" for e in jsonl(p / ".herdr-loop" / "feed.jsonl")), "the feed has the slides")
     fixes = [c for c in r.calls() if c.get("event") == "record_fix"]
     check(len(fixes) == 1 and len(fixes[0]["removed"]) == 4 and fixes[0]["who"] == "t1-coder",

@@ -6,7 +6,7 @@ const chSending = new Set();   // "i:j" drafts on their way
 
 function chatLooking() {   // what's on screen, so "this slide" or "this claim" means something to the model
   if (VIEW === "slides" && SL && SL.on) {
-    const s = splitSlides(SL.deck), x = s[Math.min(slIdx, s.length - 1)];
+    const s = slList(SL), x = s[Math.min(slIdx, s.length - 1)];
     const old = SL.versions && SL.versions.length && SL.v && SL.v !== SL.versions[0].v ? `, in version ${SL.v} (not the latest)` : "";
     return x ? `the Slides tab, slide ${slIdx + 1} of ${s.length} (“${x.title}”)${old}` : "the Slides tab";
   }

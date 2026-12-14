@@ -39,7 +39,9 @@ const PURIFY = {
   ALLOW_DATA_ATTR: false, SANITIZE_NAMED_PROPS: true,   // id="x" becomes id="user-content-x"
 };
 const KEEP_CLASS = /^(math|display|language-[\w-]+)$/;   // the renderer's own markers; other classes are dropped
+let DECK_SANITIZING = false;   // while a slide deck is sanitized, deck.js decides (its kit's classes and styles)
 DOMPurify.addHook("uponSanitizeAttribute", (node, data) => {
+  if (DECK_SANITIZING) return deckAttr(data);
   if (data.attrName === "class") data.attrValue = data.attrValue.split(/\s+/).filter(c => KEEP_CLASS.test(c)).join(" ");
 });
 
