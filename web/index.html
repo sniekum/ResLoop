@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ResLoop</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/vendor/xterm.css">
+<link rel="stylesheet" href="/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="/web/app.css">
+</head><body>
+<div class="app">
+ <aside>
+  <div class="brand">ResLoop</div>
+  <ul class="projects" id="projects"></ul>
+  <button class="addp" id="addp">Add a project</button>
+  <div class="herdr" id="herdr"><span class="dot"></span><span>Checking herdr</span></div>
+ </aside>
+ <div class="main">
+  <div id="empty" class="view" hidden>
+   <div class="empty-state">
+    <h2>Add a project to begin</h2>
+    <p class="prose">A project is a folder (usually a git repo) where a planner, coders and reviewers work toward your goals. Add one, then start a run from it.</p>
+    <button class="primary" id="addp2">Add a project</button>
+   </div>
+  </div>
+  <div id="project" hidden style="display:flex;flex-direction:column;min-height:0;flex:1">
+   <header>
+    <div class="title"><h1 id="pname"></h1><span id="state" class="state"></span><span id="sub" class="sub"></span></div>
+    <div class="controls" id="controls">
+     <button id="pause">Pause</button>
+     <button id="replan" title="Run a checkpoint after the teams' current steps">Re-plan now</button>
+     <details class="menu" id="stopmenu"><summary>Stop</summary><div>
+      <button id="stop">Stop after the current turns</button>
+      <button id="stopnow" class="danger">Stop now</button></div></details>
+    </div>
+    <div class="controls" id="controls-off"><button class="quiet" id="reveal">Show in Finder</button></div>
+   </header>
+   <nav class="tabs" role="tablist">
+    <button role="tab" id="tab-overview" aria-selected="true">Overview</button>
+    <button role="tab" id="tab-agents" aria-selected="false">Agents</button>
+   </nav>
+   <div id="v-overview" class="view">
+    <div id="banners"></div>
+    <div id="dash" hidden>
+     <div class="cols">
+      <div>
+       <section id="needs" hidden><h2>Needs you</h2><div id="qs"></div></section>
+       <section><h2>Conversation</h2>
+        <div id="convo" class="convo"></div>
+        <form id="composer">
+         <div class="row"><label for="to">To</label><select id="to"></select></div>
+         <textarea id="msg" rows="3" placeholder="Ask or instruct in plain words, e.g. “stop once the new model beats the baseline”"></textarea>
+         <div class="row end"><span id="busy" class="busy">The planner can act on requests; other agents just reply.</span>
+          <button type="submit" class="primary" id="send">Send</button></div>
+        </form>
+       </section>
+      </div>
+      <div>
+       <section><h2>Teams</h2><div id="planner" class="planner"></div><div id="teams"></div></section>
+       <section><h2>Standing orders</h2><div id="orders"></div></section>
+       <section><h2>Latest summaries</h2><div id="sums"></div></section>
+       <section><h2>Checkpoints</h2><div id="cps"></div></section>
+       <section><details><summary><strong>Activity log</strong></summary><div id="events" class="events"></div></details></section>
+      </div>
+     </div>
+    </div>
+    <div id="start" class="start" hidden></div>
+   </div>
+   <div id="v-agents" class="view" hidden>
+    <div class="agentsview">
+     <div class="alist" id="alist"></div>
+     <div class="tpane">
+      <div class="thead2"><h2 id="tname">Choose an agent</h2><span class="sub" id="tact"></span><span class="thint" id="thint"></span></div>
+      <div class="holdbar" id="holdbar"></div>
+      <div class="tframe" id="tframe">
+       <div class="detached" id="detached" hidden><div class="box">
+        <p id="dmsg" style="margin:0 0 8px"></p><pre id="dtail"></pre>
+        <div class="row"><button class="primary" id="reattach">Attach again</button><button id="takeover" hidden>Take over</button></div>
+       </div></div>
+      </div>
+     </div>
+    </div>
+   </div>
+  </div>
+ </div>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<dialog id="dlg"><form method="dialog">
+ <h3 id="dlg-title"></h3><div class="body prose" id="dlg-body"></div>
+ <div id="dlg-input-wrap" hidden><textarea id="dlg-input" rows="3"></textarea></div>
+ <div class="row"><button value="cancel" id="dlg-cancel">Cancel</button><button value="ok" class="primary" id="dlg-ok">OK</button></div>
+</form></dialog>
+<script>const TOKEN = "__TOKEN__";</script>
+<script src="/vendor/xterm.js"></script>
+<script src="/vendor/addon-fit.js"></script>
+<script src="/vendor/marked.umd.js"></script>
+<script src="/vendor/purify.min.js"></script>
+<script src="/vendor/katex/katex.min.js"></script>
+<script src="/web/core.js"></script>
+<script src="/web/render.js"></script>
+<script src="/web/overview.js"></script>
+<script src="/web/agents.js"></script>
+<script src="/web/shell.js"></script>
+</body></html>

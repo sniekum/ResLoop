@@ -5,7 +5,7 @@ Read README.md first (what it does, for users). This file is for changing the co
 ## Principles
 - **Writing for the human.** Anything the agents or the UI write for the person running the loop (step summaries, questions, replies, interface text) avoids clutter like run names, file paths or strings of numbers. It uses plain conceptual bullets, defines any technical term, and every summary or request for help opens with a short **Context** section (where the project is among its milestones and what this step is for). These rules live in `rules/writing.md`.
 - **When a request is ambiguous, ask** rather than guess.
-- `herdr_loop.py` and `herdr_app.py` stay **Python 3.9 compatible** and use only the standard library (pywebview is optional, for the window). The UI is one HTML file with vendored xterm.js; there's no build step.
+- `herdr_loop.py` and `herdr_app.py` stay **Python 3.9 compatible** and use only the standard library (pywebview is optional, for the window). The UI is plain files in `web/` (`index.html`, `app.css` and a few scripts that share globals, loaded in order) with libraries vendored in `vendor/` (see `vendor/VERSIONS.md`); there's no build step.
 
 ## How the pieces fit
 Three kinds of processes, each independent of the others:
@@ -29,7 +29,9 @@ Three kinds of processes, each independent of the others:
 - **Feed** (`.herdr-loop/feed.jsonl`, `feed_add`): one line per step, checkpoint, question, answer, proposal and rollback, kept for good (it isn't archived). For the Research Feed in the app.
 - Settings: defaults at the top of the file; users override them in `herdr_loop_config.py` (gitignored; see the example file).
 
-## herdr_app.py and app.html
+## herdr_app.py and web/
+- **Page files:** `web/index.html` (markup; the app fills in the token), `web/app.css`, and scripts loaded in this order: `core.js` (helpers, dialogs, the page's state), `render.js`, `overview.js`, `agents.js`, `shell.js` (project list, header, commands, views; starts everything, so it's last). `/web/` and `/vendor/` serve only files inside those folders with known extensions.
+- **Rendering agent text** (`web/render.js`, `md(text, {repo, base})`): marked → DOMPurify (no scripts, handlers, frames, forms, buttons, style sheets or inline styles; ids prefixed `user-content-`) inside an inert `<template>`, so nothing loads before it's cleaned. Then KaTeX draws `$…$`/`$$…$$` math and Mermaid (`vendor/mermaid.tiny.js`, loaded on first use, strict) draws ```` ```mermaid ```` blocks; their output is cleaned too (no images, links or outside `url()`, and only CSS scoped to the diagram). `> [!NOTE]`-style callouts; relative images load through `/api/file` (images inside a listed project only, not `.git`, sandboxed by CSP); images from the web aren't shown; web links open outside the app.
 - Terminals: the `/ws/term` WebSocket (hand-rolled RFC 6455) connects to a pty running `herdr agent attach <name> [--takeover]`, through a small helper that makes the pty the controlling terminal (TIOCSCTTY). Closing the socket hangs up the attach client, which detaches; the agent keeps running.
 - **Holds:** the page sends `{"t":"typing"}` only for real keys and pastes, never for the terminal's automatic replies (herdr asks for the device type, cursor position and colors on attach), mouse reports or focus events. The server then sends `hold <agent> TYPING_HOLD_SEC`, renewed at most every 3 s.
 - **Selection:** herdr's attached terminals turn on mouse reporting, so a plain drag goes to the program. Option-drag selects (`macOptionClickForcesSelection`, with `altClickMovesCursor: false` so an Option-click doesn't send arrow keys). ⌘C, ⌘V and ⌘A are handled explicitly through the window's js_api (`copy_text` and `paste_text` use NSPasteboard on macOS), and OSC 52 copy requests are honored.
@@ -46,7 +48,7 @@ Three kinds of processes, each independent of the others:
 - Give tests their own `XDG_STATE_HOME` / `XDG_CONFIG_HOME`, and an `APP_PORT` in a test config, so they don't touch real loops or the app.
   - Also set `HERDR_SOCKET_PATH` to `$XDG_CONFIG_HOME/herdr/herdr.sock`. Without it the app also checks the real `~/.config/herdr/herdr.sock`, finds the real herdr running, and never starts the stand-in's server.
 - The UI has been driven with Playwright in Chrome. The real pywebview window was tested on Linux (Qt under Xvfb) through its DevTools port (`QTWEBENGINE_REMOTE_DEBUGGING`).
-- Before committing: `python3.9 -m py_compile herdr_loop.py herdr_app.py`, `pyflakes`, and check that app.html's script parses.
+- Before committing: `python3.9 -m py_compile herdr_loop.py herdr_app.py`, `pyflakes`, and check that the scripts in `web/` parse. `dev/test_ui.py` drives the app in headless Chrome (`uv run --with playwright python dev/test_ui.py --python python3.9`; it uses your installed Chrome with a throwaway profile): screenshots of the main screens, the renderer, and attacks planted in agent text. `--ref HEAD --out DIR` takes "before" screenshots to compare.
 
 ## Ideas not built yet
 - Auto-resume after a restart: open the app at login and resume runs that were running when the computer shut down (not ones the user stopped).

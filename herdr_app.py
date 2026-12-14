@@ -45,8 +45,11 @@ if getattr(sys.modules.get("__main__"), "Loop", None) and Path(sys.modules["__ma
 else:
     import herdr_loop as H  # noqa: E402
 
-STATIC = {"xterm.js": "application/javascript", "xterm.css": "text/css", "addon-fit.js": "application/javascript",
-          "icon.png": "image/png"}
+STATIC_TYPES = {".js": "application/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".woff2": "font/woff2",
+                ".png": "image/png", ".svg": "image/svg+xml"}  # what /web/ and /vendor/ serve
+IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+               ".webp": "image/webp", ".svg": "image/svg+xml"}  # what /api/file serves from a project
+FILE_MAX = 20_000_000
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 AGENT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,120}$")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]")
@@ -207,6 +210,24 @@ def project_paths() -> list:
             with LOCK:
                 save_projects(items)
     return [Path(x["path"]) for x in items]
+
+
+def static_file(base: Path, rel: str):
+    """A file under `base` (web/ or vendor/) that the page may load, or None."""
+    f = (base / rel).resolve()
+    if not str(f).startswith(str(base.resolve()) + os.sep) or not f.is_file() or f.suffix not in STATIC_TYPES:
+        return None
+    return f
+
+
+def project_image(repo: Path, rel: str) -> Path:
+    """An image inside a project, for the page to show (never outside it, never in .git)."""
+    root = repo.resolve()
+    f = (root / rel).resolve()  # follows links, so a link can't lead outside the project
+    if (not str(f).startswith(str(root) + os.sep) or ".git" in f.relative_to(root).parts or not f.is_file()
+            or f.suffix.lower() not in IMAGE_TYPES or f.stat().st_size > FILE_MAX):
+        raise FileNotFoundError(rel)
+    return f
 
 
 def known_project(path: str) -> Path:
@@ -590,7 +611,7 @@ def save_conf(c: dict) -> None:
 
 def make_handler(conf: dict):
     token = conf["token"]
-    page_file = HERE / "app.html"
+    page_file = HERE / "web" / "index.html"
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "ResearchLoop"
@@ -598,13 +619,15 @@ def make_handler(conf: dict):
         def log_message(self, *a):
             pass
 
-        def _send(self, code: int, body: bytes, ctype: str, cache: bool = False) -> None:
+        def _send(self, code: int, body: bytes, ctype: str, cache: bool = False, sandbox: bool = False) -> None:
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "max-age=86400" if cache else "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
+            if sandbox:  # a project's file: nothing in it runs, even if it's opened on its own (an SVG with a script)
+                self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
             self.end_headers()
             self.wfile.write(body)
 
@@ -625,12 +648,12 @@ def make_handler(conf: dict):
                 return self._send(403, b"forbidden", "text/plain")
             u = urlsplit(self.path)
             q = {k: v[0] for k, v in parse_qs(u.query).items()}
-            if u.path.startswith("/vendor/"):
-                name = u.path.rsplit("/", 1)[-1]
-                f = HERE / "vendor" / name
-                if name in STATIC and f.is_file():
-                    return self._send(200, f.read_bytes(), STATIC[name], cache=True)
-                return self._send(404, b"not found", "text/plain")
+            for prefix, cache in (("/vendor/", True), ("/web/", False)):  # the page's own files (no secrets in them)
+                if u.path.startswith(prefix):
+                    f = static_file(HERE / prefix.strip("/"), u.path[len(prefix):])
+                    if f:
+                        return self._send(200, f.read_bytes(), STATIC_TYPES[f.suffix], cache=cache)
+                    return self._send(404, b"not found", "text/plain")
             if q.get("t") != token:
                 return self._send(403, b"Open the app with: herdr_loop.py app", "text/plain")
             try:
@@ -662,6 +685,12 @@ def make_handler(conf: dict):
                     return self._json({"running": False, "setup": dict(setup_info(repo), old_loop=old)})
                 if u.path == "/api/setup":
                     return self._json(setup_info(known_project(q.get("repo", ""))))
+                if u.path == "/api/file":  # an image in a project, for agent content (see web/render.js)
+                    try:
+                        f = project_image(known_project(q.get("repo", "")), q.get("path", ""))
+                    except (FileNotFoundError, ValueError, OSError):
+                        return self._send(404, b"not found", "text/plain")
+                    return self._send(200, f.read_bytes(), IMAGE_TYPES[f.suffix.lower()], sandbox=True)
                 if u.path == "/api/job":
                     j = JOBS.get(q.get("id", ""))
                     return self._json(j or {"done": True, "responses": [{"ok": False, "msg": "unknown job"}]})

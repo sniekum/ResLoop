@@ -161,4 +161,4 @@ See `CLAUDE.md` for how the pieces fit together. `dev/fake-herdr/herdr` is a sta
 
 ## License
 
-MIT; see `LICENSE`. The bundled xterm.js is also MIT (`vendor/LICENSE-xterm.txt`).
+MIT; see `LICENSE`. The bundled libraries keep their own licenses, listed in `vendor/VERSIONS.md`: xterm.js, marked, KaTeX and Mermaid are MIT, and DOMPurify is Apache-2.0.
