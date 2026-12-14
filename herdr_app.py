@@ -476,6 +476,292 @@ def run_job(sock: Path, cmd: str, args: list) -> str:
     return jid
 
 
+# ─────────────────────────────── chat about a project ───────────────────────────────
+# A question goes to a command-line agent run headless on the user's subscription (claude -p, codex exec, agy -p), in
+# the project's folder. It can read the project but not change it: on macOS a sandbox profile refuses every write
+# inside the folder, since Codex and Antigravity don't reliably keep to their own read-only settings. Changes it's
+# asked for come back as drafts (SLIDES: and PLANNER: lines) that the human sends with a click. Conversations are
+# kept in the app's state folder, not in the project.
+CHAT_KINDS = ("claude", "codex", "agy")
+CHAT_LOCK = threading.Lock()
+CHAT_RUNS: dict = {}  # "<repo key>/<thread id>" -> {"proc": Popen or None, "stopped": bool}
+CHAT_DRAFT = re.compile(r"^[ \t>*_`-]*(SLIDES|PLANNER):[ \t]*(.+?)[ \t*_`]*$", re.M)
+SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+CHAT_INTRO = """# A question about a research project
+
+You're helping a researcher keep track of their own research project. AI agents run it with ResLoop: a planner sets \
+the plan, and teams (a coder with a bug reviewer and a science reviewer) take steps toward it. At checkpoints the \
+reviewers assess progress and the planner re-plans. Answer the researcher's questions from what's in this folder.
+
+**You can read this folder but not change it.** Don't edit, create or delete files, and don't run anything that writes.
+
+Where things are, when they exist:
+- `research/GOALS.md` and `research/MILESTONES.md`: the goals and milestones.
+- `research/CLAIMS.md`: the claims, with their status and evidence (details in `research/claims.jsonl`). \
+`research/decisions.jsonl`: the researcher's decisions.
+- `.herdr-loop/NOTEBOOK.md`: the planner's summary at the last checkpoint. `.herdr-loop/PLAN.md`: the plan. \
+`.herdr-loop/STATUS.md`: where the loop is now.
+- `.herdr-loop/feed.jsonl`: what happened, one line per step, checkpoint, question and answer.
+- `.herdr-loop/steps/NNNN/` and `.herdr-loop/checkpoints/cNN/`: reports and reviews (older ones are archived in \
+`.herdr-loop/archive/`).
+- `.herdr-loop/results.jsonl`: the experiment registry.
+- `.herdr-loop/slides/deck.md`: the slides, which a reporter agent keeps.
+
+When they ask for a change, don't make it: draft it for them to send, as a line at the very end of your reply.
+- A change to the slides: `SLIDES: <the change, as a request to the reporter>`
+- A change to the goals, the milestones or the direction of the work, or anything else the agents should do: \
+`PLANNER: <a message to the planner, in the researcher's voice>`
+
+One line per draft. They see each draft and decide whether to send it."""
+
+
+def chat_file(repo: Path) -> Path:
+    return H.state_dir() / "chat" / f"{H.loop_key(repo)}.json"
+
+
+def chat_load(repo: Path) -> dict:
+    try:
+        d = json.loads(chat_file(repo).read_text())
+    except (OSError, ValueError):
+        d = {}
+    d.setdefault("threads", [])
+    d.setdefault("current", "")
+    return d
+
+
+def chat_save(repo: Path, d: dict) -> None:
+    f = chat_file(repo)
+    f.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp = f.with_suffix(".tmp")
+    tmp.write_text(json.dumps(d))
+    os.replace(tmp, f)
+
+
+def chat_thread(d: dict, tid: str):
+    return next((t for t in d["threads"] if t["id"] == tid), None)
+
+
+def chat_models() -> list:
+    out = []
+    for m in H.CHAT_MODELS:
+        kind = str(m.get("kind", ""))
+        out.append({"name": str(m.get("name") or kind), "kind": kind,
+                    "ok": kind in CHAT_KINDS and bool(shutil.which(kind))})
+    return out
+
+
+def chat_guard() -> bool:
+    return sys.platform == "darwin" and os.path.exists(SANDBOX_EXEC)
+
+
+def guarded(cmd: list, repo: Path) -> list:
+    """cmd, run so that nothing inside the project's folder can be written (macOS; elsewhere cmd as it is)."""
+    if not chat_guard():
+        return cmd
+    real = os.path.realpath(str(repo)).replace("\\", "\\\\").replace('"', '\\"')
+    return [SANDBOX_EXEC, "-p", f'(version 1)(allow default)(deny file-write* (subpath "{real}"))'] + cmd
+
+
+def chat_command(kind: str, args: list, prompt: str, session: str, repo: Path) -> list:
+    """The tool's headless command line: read-only where the tool offers it, resuming its session if there is one."""
+    args = [str(a) for a in args]
+    if kind == "claude":  # the safety flags last, so they win over the user's
+        return (["claude", "-p", prompt, "--output-format", "json"] + (["--resume", session] if session else [])
+                + args + ["--permission-mode", "dontAsk", "--allowedTools", "Read,Grep,Glob"])
+    if kind == "codex":
+        if session:
+            return (["codex", "exec", "resume", "--json", "--skip-git-repo-check"] + args
+                    + ["-c", 'sandbox_mode="read-only"', session, prompt])
+        return ["codex", "exec", "--json", "--skip-git-repo-check", "-C", str(repo)] + args + ["-s", "read-only", prompt]
+    return ["agy", "-p", prompt, "--output-format", "json"] + (["--conversation", session] if session else []) + args
+
+
+def chat_parse(kind: str, out: str) -> tuple:
+    """(reply, session id, error) from a tool's output."""
+    if kind == "codex":  # JSON lines: the session, progress messages, the final answer
+        sid, texts, err = "", [], ""
+        for line in out.splitlines():
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            item = e.get("item") or {}
+            if e.get("type") == "thread.started":
+                sid = str(e.get("thread_id") or "")
+            elif e.get("type") == "item.completed" and item.get("type") == "agent_message":
+                texts.append((item.get("phase") == "final_answer", str(item.get("text") or "")))
+            elif e.get("type") in ("error", "turn.failed"):
+                err = str(e.get("message") or (e.get("error") or {}).get("message") or "the turn failed")
+        final = [t for f, t in texts if f] or [t for _, t in texts]
+        return (final[-1] if final else ""), sid, err
+    d: dict = {}
+    for cand in (out, *reversed(out.strip().splitlines())):
+        try:
+            d = json.loads(cand)
+            break
+        except ValueError:
+            continue
+    if not isinstance(d, dict):
+        d = {}
+    if kind == "claude":
+        res = str(d.get("result") or "")
+        return ("", "", res or "it failed") if d.get("is_error") else (res, str(d.get("session_id") or ""), "")
+    ok = d.get("status") in (None, "SUCCESS")
+    return (str(d.get("response") or "") if ok else ""), str(d.get("conversation_id") or ""), \
+        ("" if ok else str(d.get("error") or d.get("status")))
+
+
+def chat_drafts(text: str) -> tuple:
+    """The reply without its draft lines, and the drafts."""
+    drafts = [{"kind": k.lower(), "text": v.strip(), "sent": 0} for k, v in CHAT_DRAFT.findall(text)]
+    return CHAT_DRAFT.sub("", text).strip(), drafts
+
+
+def chat_prompt(th: dict, first: bool) -> str:
+    q = th["msgs"][-2]  # the question; the last message is the reply being written
+    parts = []
+    if first:
+        parts += [CHAT_INTRO, "## How to write for them\n\n" + H.load_rules()["writing"]]
+        earlier = [m for m in th["msgs"][:-2] if m.get("text")][-20:]
+        if earlier:
+            parts.append("## The conversation so far\n\n" + "\n\n".join(
+                f"**{'The researcher' if m['who'] == 'you' else m['who']}:**\n{m['text']}" for m in earlier))
+    if q.get("looking"):
+        parts.append(f"They're looking at {q['looking']} in the app.")
+    parts.append("Their question:\n\n" + "\n".join("> " + x for x in q["text"].splitlines()))
+    return "\n\n".join(parts)
+
+
+def kill_group(p, sig) -> None:
+    try:
+        os.killpg(p.pid, sig)
+    except OSError:  # it already ended
+        pass
+
+
+def chat_call(repo: Path, key: str, m: dict, prompt: str, session: str) -> tuple:
+    cmd = guarded(chat_command(m["kind"], m.get("args") or [], prompt, session, repo), repo)
+    p = subprocess.Popen(cmd, cwd=str(repo), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, env=child_env(), start_new_session=True)
+    with CHAT_LOCK:
+        run = CHAT_RUNS.setdefault(key, {"stopped": False})
+        run["proc"] = p
+        stopped = run["stopped"]
+    if stopped:
+        kill_group(p, signal.SIGTERM)
+    try:
+        out, err_out = p.communicate(timeout=H.CHAT_TIMEOUT_SEC)
+    except subprocess.TimeoutExpired:
+        kill_group(p, signal.SIGKILL)
+        p.communicate()
+        return "", "", f"No reply after {H.CHAT_TIMEOUT_SEC // 60} minutes."
+    if CHAT_RUNS.get(key, {}).get("stopped"):
+        return "", "", "Stopped."
+    text, sid, err = chat_parse(m["kind"], out.decode(errors="replace"))
+    if not text and not err:
+        lines = err_out.decode(errors="replace").strip().splitlines()
+        err = lines[-1][:300] if lines else f"It stopped without a reply (exit code {p.returncode})."
+    return text, sid, err
+
+
+def chat_reply(repo: Path, tid: str, model: str) -> None:
+    """Runs in a thread: asks the model, then stores its reply."""
+    key = f"{H.loop_key(repo)}/{tid}"
+    text, sid, err = "", "", ""
+    try:
+        m = next(x for x in H.CHAT_MODELS if str(x.get("name") or x.get("kind")) == model)
+        with CHAT_LOCK:
+            th = chat_thread(chat_load(repo), tid)
+        session = th["sessions"].get(model, "")
+        text, sid, err = chat_call(repo, key, m, chat_prompt(th, not session), session)
+        if session and not text and err != "Stopped.":  # the tool may have cleaned the session up: start a new one
+            text, sid, err = chat_call(repo, key, m, chat_prompt(th, True), "")
+    except Exception as e:
+        log_error(traceback.format_exc())
+        err = f"error: {e}"
+    real = os.path.realpath(str(repo))
+    for base in {str(repo), real}:  # links to files in the project, relative (Antigravity writes file:// links)
+        text = text.replace(f"file://{base}/", "")
+    body, drafts = chat_drafts(text)
+    with CHAT_LOCK:
+        d = chat_load(repo)
+        th = chat_thread(d, tid)
+        if th:
+            th["msgs"][-1].update(text=body, drafts=drafts, busy=False, error="" if text else err, t=time.time())
+            if sid:
+                th["sessions"][model] = sid
+            chat_save(repo, d)
+        CHAT_RUNS.pop(key, None)
+
+
+def chat_view(repo: Path) -> dict:
+    key = H.loop_key(repo)
+    with CHAT_LOCK:
+        d = chat_load(repo)
+        lost = [m for th in d["threads"] if f"{key}/{th['id']}" not in CHAT_RUNS for m in th["msgs"] if m.get("busy")]
+        for m in lost:
+            m.update(busy=False, error="The app restarted before the reply came.")
+        if lost:
+            chat_save(repo, d)
+    th = chat_thread(d, d["current"])
+    return {"models": chat_models(), "guard": chat_guard(), "current": th["id"] if th else "", "thread": th,
+            "threads": [{"id": t["id"], "title": t["title"], "t": t["t"]} for t in reversed(d["threads"])]}
+
+
+def chat_post(repo: Path, body: dict) -> dict:
+    op, tid = str(body.get("op", "")), str(body.get("thread") or "")
+    key = H.loop_key(repo)
+    if op == "ask":
+        text, model = str(body.get("text", "")).strip(), str(body.get("model", ""))
+        m = next((x for x in chat_models() if x["name"] == model), None)
+        if not text:
+            return {"ok": False, "msg": "Write a question first."}
+        if not m or not m["ok"]:
+            return {"ok": False, "msg": f"{model or 'That model'} isn't available: its command wasn't found."}
+        with CHAT_LOCK:
+            d = chat_load(repo)
+            th = chat_thread(d, tid) if tid else None
+            if th is None:
+                th = {"id": f"c{int(time.time() * 1000)}", "t": time.time(), "title": text[:80], "sessions": {}, "msgs": []}
+                d["threads"] = (d["threads"] + [th])[-30:]
+            if f"{key}/{th['id']}" in CHAT_RUNS:
+                return {"ok": False, "msg": "Still waiting for the last reply."}
+            now = time.time()
+            th["msgs"] += [{"who": "you", "text": text, "t": now, "looking": str(body.get("looking") or "")[:300]},
+                           {"who": model, "text": "", "t": now, "busy": True}]
+            d["current"] = th["id"]
+            chat_save(repo, d)
+            CHAT_RUNS[f"{key}/{th['id']}"] = {"proc": None, "stopped": False}
+        threading.Thread(target=chat_reply, args=(repo, th["id"], model), daemon=True).start()
+        return {"ok": True, "thread": th["id"]}
+    if op == "stop":
+        with CHAT_LOCK:
+            run = CHAT_RUNS.get(f"{key}/{tid}")
+            if run:
+                run["stopped"] = True
+                p = run.get("proc")
+                if p and p.poll() is None:
+                    kill_group(p, signal.SIGTERM)
+        return {"ok": True}
+    with CHAT_LOCK:
+        d = chat_load(repo)
+        if op == "open":  # "" starts a new conversation
+            if tid and not chat_thread(d, tid):
+                return {"ok": False, "msg": "That conversation is gone."}
+            d["current"] = tid
+        elif op == "sent":  # the human sent one of the drafts (the page sends it through the loop)
+            th = chat_thread(d, tid)
+            try:
+                dr = th["msgs"][int(body.get("i", -1))]["drafts"][int(body.get("j", -1))]
+            except (TypeError, IndexError, KeyError, ValueError):
+                return {"ok": False, "msg": "That draft is gone."}
+            dr.update(sent=time.time(), text=str(body.get("text") or dr["text"]))
+        else:
+            return {"ok": False, "msg": f"unknown chat request: {op}"}
+        chat_save(repo, d)
+    return {"ok": True}
+
+
 def reveal(path: Path) -> None:
     opener = "open" if sys.platform == "darwin" else shutil.which("xdg-open")
     if opener:
@@ -699,6 +985,8 @@ def make_handler(conf: dict):
                     except (FileNotFoundError, ValueError, OSError):
                         return self._send(404, b"not found", "text/plain")
                     return self._send(200, f.read_bytes(), IMAGE_TYPES[f.suffix.lower()], sandbox=True)
+                if u.path == "/api/chat":  # the chat about a project (see chat_view)
+                    return self._json(chat_view(known_project(q.get("repo", ""))))
                 if u.path == "/api/job":
                     j = JOBS.get(q.get("id", ""))
                     return self._json(j or {"done": True, "responses": [{"ok": False, "msg": "unknown job"}]})
@@ -733,6 +1021,8 @@ def make_handler(conf: dict):
                 if path == "/api/reveal":
                     reveal(repo)
                     return self._json({"ok": True})
+                if path == "/api/chat":
+                    return self._json(chat_post(repo, body))
                 if path == "/api/cmd":
                     cmd, args = str(body.get("cmd", "")), [str(a) for a in body.get("args", [])]
                     sock = loop_sock(repo)

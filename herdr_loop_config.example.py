@@ -27,6 +27,15 @@ AGENT_ARGS = {
 # REPORTER = {"kind": "claude", "args": []}
 # SLIDES_AFTER_CHECKPOINT = True   # also update the slides after every checkpoint, not only when you ask
 
+# The app's chat (ask about a project): which command-line agents its drop-down offers. Each one runs on your own
+# subscription, in the project's folder, and can read the project but not change it. "args" can pick a model.
+# CHAT_MODELS = [
+#     {"name": "Claude Code", "kind": "claude", "args": []},
+#     {"name": "Claude Sonnet", "kind": "claude", "args": ["--model", "sonnet"]},
+#     {"name": "Codex", "kind": "codex", "args": []},
+#     {"name": "Antigravity", "kind": "agy", "args": []},
+# ]
+
 MAX_TEAMS = 3            # most workstreams the planner may run in parallel (1 turns parallelism off)
 CHECKPOINT_EVERY = 5     # steps per team between scheduled checkpoints
 

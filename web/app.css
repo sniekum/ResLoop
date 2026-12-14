@@ -264,6 +264,26 @@ button.link:hover{text-decoration:underline}
 .proposal{border-color:var(--hl);border-width:2px}
 .decisions li{font-size:14px}
 
+/* the chat, beside any tab */
+.pbody{flex:1;display:flex;min-height:0}
+.pbody > .view{flex:1;min-width:0}
+.tabs .chat-toggle{margin-left:auto;border:1px solid var(--rule);border-radius:7px;padding:4px 12px;margin-top:5px;margin-bottom:5px;color:var(--ink)}
+.tabs .chat-toggle[aria-pressed=true]{background:var(--ink);color:var(--sheet);border-color:var(--ink)}
+.chat{width:400px;flex:none;display:flex;flex-direction:column;gap:8px;min-height:0;border-left:1px solid var(--rule);background:var(--sheet);padding:12px 14px}
+.chat[hidden]{display:none}
+.chat-head{display:flex;align-items:center;gap:6px}.chat-head strong{flex:1}
+#chat-thread{width:100%;font-size:13px}
+.chat-msgs{flex:1;overflow-y:auto;min-height:0;padding-right:4px}
+.cm{margin:0 0 14px}.cm .who{font-size:12px;color:var(--soft);margin-bottom:2px}
+.cm.me .prose{color:var(--soft)}.cm.empty{font-size:14px;color:var(--soft)}.cm.empty p{margin:0 0 6px}
+.cm .prose{font-size:14px}.cm .thinking{display:flex;align-items:center;gap:6px}
+.cm .err{color:var(--bad);font-size:13px}
+.draft{margin-top:8px;padding:8px 10px;border:1px dashed var(--wait);border-radius:8px;background:var(--paper);font-size:14px}
+.draft .dhead{font-size:12px;color:var(--soft)}.draft .dtext{margin:4px 0}.draft .row{margin-top:4px}
+#chat-form textarea{width:100%;box-sizing:border-box;resize:vertical}
+#chat-form .row{margin-top:6px}#chat-form .busy{flex:1}
+@media (max-width:1100px){.chat{width:330px}}
+
 /* slides */
 #slides{height:100%}
 .sl{display:grid;grid-template-columns:250px minmax(0,1fr);height:100%}

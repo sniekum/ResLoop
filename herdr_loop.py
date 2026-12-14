@@ -67,6 +67,12 @@ AGENT_ARGS: dict = {}              # shortcut: {"planner": [...], "coder": [...]
 REPORTER = {"kind": "claude", "args": []}  # keeps the slides (projects with a project record); without args of its
                                            # own, it uses those of another agent of the same kind
 SLIDES_AFTER_CHECKPOINT = True     # the reporter updates the slides after every checkpoint (and whenever you ask)
+CHAT_MODELS = [                    # the app's chat about a project: command-line agents run headless on your
+    {"name": "Claude Code", "kind": "claude", "args": []},   # subscriptions; "args" picks a model, e.g.
+    {"name": "Codex", "kind": "codex", "args": []},          # ["--model", "sonnet"]; kinds: claude, codex, agy
+    {"name": "Antigravity", "kind": "agy", "args": []},
+]
+CHAT_TIMEOUT_SEC = 900             # longest a chat reply may take
 MAX_TEAMS = 3                      # most workstreams the planner may run in parallel
 CHECKPOINT_EVERY = 5               # steps (per team) between scheduled checkpoints
 TRIGGER_NO_COMMIT_STEPS = 3        # early checkpoint: a team's coder made no commit this many steps in a row

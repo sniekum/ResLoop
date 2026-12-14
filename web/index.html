@@ -39,7 +39,9 @@
     <button role="tab" id="tab-explorer" aria-selected="false">Explorer</button>
     <button role="tab" id="tab-slides" aria-selected="false">Slides</button>
     <button role="tab" id="tab-agents" aria-selected="false">Agents</button>
+    <button id="chat-toggle" class="chat-toggle" aria-pressed="false" title="Ask a model about this project">Chat</button>
    </nav>
+   <div class="pbody">
    <div id="v-overview" class="view">
     <div id="banners"></div>
     <div id="dash" hidden>
@@ -117,6 +119,18 @@
      </div>
     </div>
    </div>
+   <aside id="chat" class="chat" hidden aria-label="Chat about this project">
+    <div class="chat-head"><strong>Ask about this project</strong>
+     <button class="quiet" id="chat-new">New conversation</button><button class="quiet" id="chat-close" aria-label="Close the chat">✕</button></div>
+    <select id="chat-thread" aria-label="Conversation"></select>
+    <div id="chat-msgs" class="chat-msgs"></div>
+    <form id="chat-form">
+     <textarea id="chat-text" rows="3" placeholder="Ask anything about the project, or for a change to the slides"></textarea>
+     <div class="row"><select id="chat-model" aria-label="Model"></select><span id="chat-busy" class="busy"></span>
+      <button type="submit" class="primary" id="chat-send">Ask</button></div>
+    </form>
+   </aside>
+   </div>
   </div>
  </div>
 </div>
@@ -139,5 +153,6 @@
 <script src="/web/explorer.js"></script>
 <script src="/web/slides.js"></script>
 <script src="/web/agents.js"></script>
+<script src="/web/chat.js"></script>
 <script src="/web/shell.js"></script>
 </body></html>

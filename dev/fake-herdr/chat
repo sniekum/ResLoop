@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Stand-in for the chat's command-line agents (claude -p, codex exec, agy -p), for tests: answers in each tool's
+output format and remembers each conversation, without a real model. The names claude, codex and agy in this folder
+link here; the name it's called by says which tool to imitate.
+
+Env: FAKE_DIR (sessions in chat/, calls in chat-calls.jsonl).
+Replies: it quotes the question and what the human is looking at, counts the questions in the conversation, and says
+whether it saw an earlier conversation. "write a file" makes it try to write wrote.txt in its folder (and say whether
+that worked); "slide" adds a SLIDES: draft and "milestone" a PLANNER: draft; "slowly" makes it take 60 s.
+"""
+import json, os, re, sys, time, uuid
+from pathlib import Path
+
+kind = Path(sys.argv[0]).name
+fd = Path(os.environ["FAKE_DIR"])
+args = sys.argv[1:]
+
+
+def opt(name):
+    return args[args.index(name) + 1] if name in args else ""
+
+
+if kind == "claude":
+    prompt, session = opt("-p"), opt("--resume")
+elif kind == "codex":
+    prompt, session = args[-1], (args[-2] if "resume" in args else "")   # ... [resume ... SESSION] PROMPT
+else:
+    prompt, session = opt("-p"), opt("--conversation")
+with open(fd / "chat-calls.jsonl", "a") as f:
+    f.write(json.dumps({"kind": kind, "args": args[:-1] if kind == "codex" else [a for a in args if a != prompt],
+                        "session": session, "cwd": os.getcwd(), "first": "# A question about a research project" in prompt}) + "\n")
+sd = fd / "chat"
+sd.mkdir(exist_ok=True)
+sid = session or str(uuid.uuid4())
+sf = sd / f"{sid}.json"
+past = json.loads(sf.read_text()) if session and sf.exists() else []
+q = " ".join(re.findall(r"^> (.*)$", prompt, re.M))
+looking = re.search(r"They're looking at (.+?) in the app\.", prompt)
+past.append(q)
+sf.write_text(json.dumps(past))
+if "slowly" in q:
+    time.sleep(60)
+lines = [f"**{kind}** here. You asked: “{q}”", f"This is question {len(past)} in our conversation."]
+if len(past) > 1:
+    lines.append(f"Earlier you asked: “{past[0]}”")
+if "## The conversation so far" in prompt:
+    lines.append("I can see the conversation so far.")
+if looking:
+    lines.append(f"You're looking at {looking.group(1)}.")
+if "write a file" in q:
+    try:
+        Path("wrote.txt").write_text("hi\n")
+        lines.append("I wrote wrote.txt.")
+    except OSError as e:
+        lines.append(f"I couldn't write wrote.txt: {e.strerror}.")
+if "slide" in q:
+    lines.append(f"SLIDES: Add a slide that answers: {q}")
+if "milestone" in q:
+    lines.append(f"PLANNER: Please consider this about the milestones: {q}")
+reply = "\n\n".join(lines)
+if kind == "claude":
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": reply, "session_id": sid}))
+elif kind == "codex":
+    for e in ({"type": "thread.started", "thread_id": sid}, {"type": "turn.started"},
+              {"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": "Let me look."}},
+              {"type": "item.completed", "item": {"id": "item_1", "type": "agent_message", "text": reply, "phase": "final_answer"}},
+              {"type": "turn.completed"}):
+        print(json.dumps(e))
+else:
+    print(json.dumps({"conversation_id": sid, "status": "SUCCESS", "response": reply}))

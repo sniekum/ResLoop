@@ -211,6 +211,8 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
             explorer_checks(pg, toy, fresh, out)
         if pg.evaluate("typeof loadSlides") == "function":
             slides_checks(pg, app, toy, out, b)
+        if pg.evaluate("typeof loadChat") == "function":
+            chat_checks(pg, app, toy, fresh, out)
         if pg.evaluate("typeof loadFeed") == "function":
             overview_checks(pg, app, toy, out)
         if pg.evaluate("typeof renderContent") == "function":
@@ -424,6 +426,86 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     pp.screenshot(path=str(out / "slides-print.png"))
     pp.close()
     pg.click("#tab-overview")
+
+
+def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
+    def ask(text, model=None):
+        n = pg.locator("#chat-msgs .cm:not(.me):not(.empty)").count()
+        if model:
+            pg.select_option("#chat-model", model)
+        pg.fill("#chat-text", text)
+        pg.press("#chat-text", "Enter")
+        pg.wait_for_function(f"() => document.querySelectorAll('#chat-msgs .cm:not(.me):not(.empty)').length > {n}"
+                             " && !document.querySelector('#chat-msgs .thinking')", timeout=30000)
+        return pg.locator("#chat-msgs .cm:not(.me):not(.empty)").last
+
+    pg.click(f'button.proj[data-proj="{toy}"]')
+    pg.click("#tab-slides")
+    pg.wait_for_selector(".sl .slide", timeout=10000)
+    pg.click(".sli:has-text('Where things stand')")
+    pg.click("#chat-toggle")
+    pg.wait_for_selector("#chat:not([hidden]) #chat-model option", state="attached", timeout=10000)
+    models = pg.locator("#chat-model option").all_inner_texts()
+    check(models == ["Claude Code", "Codex", "Antigravity"], f"the chat offers each tool ({models})")
+    r = ask("What does this slide mean? Also, write a file.")
+    t = r.inner_text()
+    check("question 1" in t and "slide 3 of" in t and "Where things stand" in t,
+          "the chat answers, knowing which slide you're looking at")
+    check("couldn't write" in t and not (toy / "wrote.txt").exists(), "the chat can't change the project")
+    t = ask("And what comes next?").inner_text()
+    check("question 2" in t and "Earlier you asked" in t, "the chat remembers the conversation")
+    t = ask("Same question, from you.", "Codex").inner_text()
+    check("codex" in t and "question 1" in t and "conversation so far" in t,
+          "another model picks up the conversation so far")
+    calls = [json.loads(x) for x in (app.tmp / "f" / "chat-calls.jsonl").read_text().splitlines()]
+    check([c["kind"] for c in calls] == ["claude", "claude", "codex"] and calls[1]["session"] and calls[0]["first"]
+          and not calls[1]["first"] and all(Path(c["cwd"]).resolve() == toy.resolve() for c in calls),
+          "each model runs in the project's folder, and resumes its own session")
+
+    # a change to the slides: a draft, sent to the reporter
+    vers = pg.locator("#sl-ver option").count()
+    r = ask("Please add a slide about the open questions.")
+    check(r.locator(".draft").count() == 1 and "for the reporter" in r.locator(".draft .dhead").inner_text(),
+          "a change to the slides comes back as a draft for the reporter")
+    pg.screenshot(path=str(out / "chat.png"))
+    r.locator("[data-chsend]").click()
+    pg.wait_for_selector("#chat-msgs .draft .hint:has-text('Sent at')", timeout=10000)
+    pg.wait_for_function(f"() => document.querySelectorAll('#sl-ver option').length > {vers}", timeout=60000)
+    pg.click(".sli:has-text('Your request')")
+    check("open questions" in pg.locator(".slide").inner_text(), "the draft reaches the reporter, and the slides change")
+    # a change to the work: a draft for the planner, edited, then sent
+    r = ask("Should we add a milestone for robustness?")
+    r.locator("[data-chedit]").click()
+    pg.fill("#dlg-input", "Please add a milestone for robustness checks.")
+    pg.click("#dlg-ok")
+    pg.wait_for_selector("#chat-msgs .draft .hint:has-text('Sent at') >> nth=1", timeout=60000)
+    pg.click("#tab-overview")
+    pg.wait_for_selector("#convo .m:has-text('milestone for robustness checks')", timeout=60000)
+    check(True, "a draft for the planner can be edited, and reaches the planner")
+    # stopping a reply; a new conversation; going back to an earlier one
+    pg.fill("#chat-text", "Answer slowly, please.")
+    pg.press("#chat-text", "Enter")
+    pg.wait_for_selector("#chat-msgs [data-chstop]", timeout=10000)
+    pg.click("#chat-msgs [data-chstop]")
+    pg.wait_for_selector("#chat-msgs .cm .err:has-text('Stopped')", timeout=15000)
+    check(True, "a reply can be stopped")
+    pg.click("#chat-new")
+    pg.wait_for_function("() => document.querySelectorAll('#chat-msgs .cm:not(.empty)').length === 0", timeout=10000)
+    ask("A fresh start?")
+    check(pg.locator("#chat-thread option").count() == 3, "a new conversation starts, and the earlier one is kept")
+    pg.select_option("#chat-thread", index=2)
+    pg.wait_for_selector("#chat-msgs .cm:has-text('What does this slide mean')", timeout=10000)
+    pg.reload()
+    pg.wait_for_selector("#chat:not([hidden]) #chat-msgs .cm:has-text('What does this slide mean')", timeout=20000)
+    check(True, "you can go back to an earlier conversation, and the chat stays open across reloads")
+    # a project with no loop running: drafts wait for it
+    pg.click(f'button.proj[data-proj="{fresh}"]')
+    pg.wait_for_function("() => !document.querySelector('#chat-msgs .cm:not(.empty)')", timeout=10000)
+    r = ask("Can you add a slide?")
+    check(r.locator("[data-chsend]").is_disabled() and "Start or resume the loop" in r.locator(".draft").inner_text(),
+          "each project has its own conversations; drafts wait for a running loop")
+    pg.click("#chat-close")
+    pg.click(f'button.proj[data-proj="{toy}"]')
 
 
 def overview_checks(pg, app: App, toy: Path, out: Path) -> None:

@@ -150,11 +150,12 @@ function selectProject(p) {
   SEL = p; store.set("sel", p); ST = null; startSig = ""; firstLoad = true; seenQ = new Set(); $("#reqs").innerHTML = "";
   $("#start").innerHTML = ""; $("#start").hidden = true; $("#dash").hidden = true; $("#banners").innerHTML = "";
   $("#state").textContent = ""; $("#sub").textContent = ""; $("#pname").textContent = p.split("/").pop();
-  showTerm(null); resetExplorer(); resetFeed(); resetSlides(); renderSidebar(); refreshProject();
+  showTerm(null); resetExplorer(); resetFeed(); resetSlides(); resetChat(); renderSidebar(); refreshProject();
 }
 function renderProject() {
   if (!ST) return;
   renderHeader();
+  if (chOpen && CH) renderChat();   // whether drafts can be sent depends on the loop
   const banners = [];
   if (ST.running && ST.state.starting) banners.push(`<div class="banner wait">Starting the agents in herdr. This takes a minute the first time.</div>`);
   $("#banners").innerHTML = banners.join("");
@@ -183,4 +184,4 @@ async function refreshAll() {
 }
 const PRINT = new URLSearchParams(location.search);
 if (PRINT.get("print") === "slides") printDeck(PRINT.get("repo") || "");   // the slides' print view, in a browser
-else { setView(VIEW); refreshAll(); setInterval(refreshAll, 3000); setInterval(refreshProject, 2000); }
+else { setView(VIEW); setChatOpen(chOpen); refreshAll(); setInterval(refreshAll, 3000); setInterval(refreshProject, 2000); }

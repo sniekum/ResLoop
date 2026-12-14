@@ -105,6 +105,13 @@ System notifications come only for what needs you: questions, proposals, fired o
 - Terminals keep working while the loop is stopped, since the agents keep running in herdr.
 - Only one window can type into an agent's terminal at a time. If it's open elsewhere, you get a *Take over* button.
 
+**Chat** (the button at the right of the tabs): ask a model about the project, beside any tab.
+- **What it's for:** what a claim rests on, what a term means, why the plan changed, what a slide shows. The model knows which tab you're on and what's selected there, so "this slide" or "this milestone" works.
+- **Which model:** a drop-down with Claude Code, Codex and Antigravity. Each runs as its command-line tool, on your own subscription, using that tool's default model; tools that aren't installed are greyed out. `CHAT_MODELS` in `herdr_loop_config.py` changes the list, for example to add a specific model.
+- **It can read the project, but not change it.** On macOS the app runs it so that writing anywhere in the project's folder is refused, whatever the tool tries. (On Linux it relies on each tool's own read-only setting, which Codex and Antigravity don't always keep to.)
+- **Changes come back as drafts.** Ask for a change to the slides, and the reply ends with a request for the reporter. Ask for a change to the milestones or the work, and it ends with a message for the planner. *Send* passes a draft on, and *Edit and send* lets you reword it first. Drafts need a running loop.
+- **Conversations are kept**, per project, in the app's state folder, not in the project. Each tool resumes its own session. If you switch models partway, the new one gets the conversation so far. *New conversation* starts afresh, and the drop-down at the top goes back to an earlier one.
+
 The app follows your system's light or dark mode. Its server listens on your machine only (127.0.0.1) and needs a secret token, kept in `~/.local/state/herdr-loop/app.json`.
 
 ## From a terminal (optional)

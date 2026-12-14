@@ -82,6 +82,27 @@ def unit(code: Path) -> None:
     check([t for t, _ in H.split_slides(deck)] == ["One", "Two", "Three"], "a deck splits into slides, not inside code")
     check(H.slides_diff(deck, deck.replace("third", "3rd").replace("## One\nfirst\n\n---\n\n", "") + "\n---\n\n## Four\n")
           == {"changed": ["Three"], "added": ["Four"], "removed": ["One"]}, "what changed between two versions of a deck")
+
+    A = load(code / "herdr_app.py", "ha_new")  # the app's chat: each tool's output, drafts, the write guard
+    body, drafts = A.chat_drafts("It rests on two runs.\n\n`SLIDES: Add the second run.`\n- **PLANNER: Run a third seed.**\n")
+    check(body == "It rests on two runs." and [(d["kind"], d["text"]) for d in drafts]
+          == [("slides", "Add the second run."), ("planner", "Run a third seed.")], "a chat reply's drafts are taken out of it")
+    check(A.chat_parse("claude", json.dumps({"result": "Hi", "session_id": "s1", "is_error": False})) == ("Hi", "s1", "")
+          and A.chat_parse("claude", json.dumps({"result": "No login", "is_error": True}))[2] == "No login",
+          "Claude Code's reply, session and errors")
+    codex = "\n".join(json.dumps(e) for e in ({"type": "thread.started", "thread_id": "t9"},
+        {"type": "item.completed", "item": {"type": "agent_message", "text": "Looking."}},
+        {"type": "item.completed", "item": {"type": "agent_message", "text": "Done.", "phase": "final_answer"}}))
+    check(A.chat_parse("codex", "Reading additional input from stdin...\n" + codex) == ("Done.", "t9", ""),
+          "Codex's final answer, not its progress messages")
+    check(A.chat_parse("agy", json.dumps({"conversation_id": "a1", "status": "SUCCESS", "response": "Yes"})) == ("Yes", "a1", "")
+          and A.chat_parse("agy", json.dumps({"status": "ERROR", "error": "quota"}))[2] == "quota", "Antigravity's reply and errors")
+    cmd = A.chat_command("claude", ["--permission-mode", "auto"], "q", "s1", Path("/x"))
+    check(cmd[-4:] == ["--permission-mode", "dontAsk", "--allowedTools", "Read,Grep,Glob"] and "--resume" in cmd,
+          "Claude Code's read-only flags win over the user's")
+    if A.chat_guard():
+        g = A.guarded(["true"], Path('/tmp/a "b'))
+        check(g[0] == A.SANDBOX_EXEC and '(subpath "/private/tmp/a \\"b")' in g[2], "the write guard names the real folder, quoted")
     t2 = H.set_milestone_status(MILESTONES, "M2", "active")
     check(H.parse_milestones(t2)[1]["status"] == "active" and H.parse_milestones(t2)[0]["status"] == "planned",
           "set_milestone_status changes only that milestone")
