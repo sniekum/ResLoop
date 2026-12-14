@@ -504,6 +504,191 @@ def render_claims_md(claims: list, milestones: list) -> str:
     return "\n".join(L).rstrip() + "\n"
 
 
+def heading_body(body: str, heading: str) -> str:
+    """The text under a `### <heading>` line (any level), up to the next heading."""
+    out, on = [], False
+    for line in body.splitlines():
+        if re.match(r"^#+\s", line):
+            if on:
+                break
+            on = bool(re.match(rf"^#+\s*{re.escape(heading)}\b", line, re.I))
+            continue
+        if on:
+            out.append(line)
+    return "\n".join(out).strip()
+
+
+def jsonl_dicts(p: Path, last: int = 0) -> list:
+    lines = read_text(p).splitlines()
+    out = []
+    for line in lines[-last:] if last else lines:
+        try:
+            v = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(v, dict):
+            out.append(v)
+    return out
+
+
+def team_of(who) -> str:
+    """'t2' for 't2-science', 'planner', 'human'."""
+    return str(who or "").split("-")[0]
+
+
+def claim_badges(c: dict, results: dict) -> list:
+    """Evidence-quality badges: pre-registered (an experiment stated its hypothesis and expected result before running),
+    replicated (two or more experiments), independently reviewed (supported by someone outside the proposing team)."""
+    ev = [e for e in c.get("evidence", []) if e.get("kind") == "result"]
+    regs = [results[e["ref"]] for e in ev if e["ref"] in results]
+    out = []
+    if any(str(r.get("hypothesis") or "").strip() and str(r.get("expected") or "").strip() for r in regs):
+        out.append("pre-registered")
+    if len({e["ref"] for e in ev}) >= 2:
+        out.append("replicated")
+    hist = c.get("history") or []
+    first = team_of(hist[0].get("by")) if hist else ""
+    if any(h.get("status") == "supported" and team_of(h.get("by")) != first for h in hist[1:]):
+        out.append("independently reviewed")
+    return out
+
+
+def milestones_diff(old: str, new: str) -> list:
+    """What a proposal changes, milestone by milestone: [{id, change: added|removed|changed, fields, title}]."""
+    a = {m["id"]: m for m in parse_milestones(old)}
+    b = {m["id"]: m for m in parse_milestones(new)}
+    out = []
+    for mid in list(b) + [x for x in a if x not in b]:
+        if mid not in a:
+            out.append({"id": mid, "change": "added", "title": b[mid]["title"], "fields": []})
+        elif mid not in b:
+            out.append({"id": mid, "change": "removed", "title": a[mid]["title"], "fields": []})
+        else:
+            fields = [k for k in ("title", "status", "objective", "done_when", "depends_on") if a[mid][k] != b[mid][k]]
+            if fields:
+                out.append({"id": mid, "change": "changed", "title": b[mid]["title"], "fields": fields})
+    return out
+
+
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg")
+
+
+def record_view(repo: Path) -> dict:
+    """Everything the app's Explorer shows, from files alone (so it works whether or not a loop is running)."""
+    p = Paths(repo)
+    if not p.milestones.exists():
+        return {"on": False}
+    ms = parse_milestones(read_text(p.milestones))
+    ids = {m["id"] for m in ms}
+    claims = {c["id"]: c for c in jsonl_dicts(p.claims) if c.get("id") and c.get("milestone")}
+    results = {str(r["id"]): r for r in jsonl_dicts(p.results) if r.get("id") is not None}
+    try:
+        pend = json.loads(p.pending.read_text()).get("events", [])
+    except (OSError, json.JSONDecodeError, AttributeError):
+        pend = []
+    try:
+        st = json.loads(p.state.read_text())
+    except (OSError, json.JSONDecodeError):
+        st = {}
+    feed = jsonl_dicts(p.feed)
+    decisions = jsonl_dicts(p.decisions, 300)
+
+    # sub-goals: each team's directive from the planner, tied to the milestone its workstream advances
+    subs, order = {}, []
+
+    def sub(key, d, tid, f):
+        if key not in subs:
+            subs[key] = {"id": key, "directive": d, "team": tid, "workstream": f.get("workstream"),
+                         "milestone": f.get("milestone"), "since": f.get("t"), "steps": 0, "status": "scheduled",
+                         "last_t": None}
+            order.append(key)
+        return subs[key]
+    for f in feed:
+        if f.get("kind") == "checkpoint":
+            for tid, t in (f.get("teams") or {}).items():
+                if t.get("directive"):
+                    sub(f"{t['directive']}-{tid}", t["directive"], tid, dict(t, t=f.get("t")))
+        elif f.get("kind") == "step" and f.get("directive"):
+            s = sub(f"{f['directive']}-{f['team']}", f["directive"], f["team"], f)
+            s["steps"] += 1
+            s["last_t"] = f.get("t")
+            s["milestone"] = s["milestone"] or f.get("milestone")
+            if f.get("status") == "DIRECTIVE_DONE":
+                s["status"] = "done"
+    teams = st.get("teams") or {}
+    current = {f"{t.get('directive')}-{tid}" for tid, t in teams.items() if t.get("active")}
+    latest = {}
+    for key in order:
+        latest[subs[key]["team"]] = key
+    for key in order:
+        s = subs[key]
+        if s["status"] != "done":
+            s["status"] = ("active" if key in current and st.get("phase") != "done" else
+                           "replaced" if latest[s["team"]] != key else "ended")
+        body = read_text(p.directives / f"{key}.md")
+        s["objective"] = first_line_of(body, "Objective")
+        s["done_when"] = heading_body(body, "Done when")
+
+    def brief(c):  # a held change, for showing as "waiting for the next checkpoint"
+        return {k: c.get(k) for k in ("do", "line", "by", "t", "claim", "milestone", "status", "why", "text", "ref",
+                                      "kind", "answer", "proposal", "qid") if c.get(k) is not None}
+    subjects = {}
+    commits = sorted({e["ref"] for c in claims.values() for e in c.get("evidence", []) if e.get("kind") == "commit"})
+    if commits and is_git(repo):
+        for sha in commits[:200]:
+            try:
+                subjects[sha] = git(repo, "log", "-1", "--format=%s", sha)
+            except RuntimeError:
+                subjects[sha] = None
+    for c in claims.values():
+        c["badges"] = claim_badges(c, results)
+        for e in c.get("evidence", []):
+            if e.get("kind") == "result" and e["ref"] in results:
+                r = results[e["ref"]]
+                e["result"] = {k: r[k] for k in ("hypothesis", "expected", "metrics", "command", "commit", "step",
+                                                 "team", "notes", "artifacts") if r.get(k) not in (None, "", [], {})}
+                if "metrics" in e["result"]:
+                    e["result"]["metrics"] = json.dumps(e["result"]["metrics"])[:600]
+            elif e.get("kind") == "file":
+                e["exists"] = (repo / e["ref"]).exists()
+                e["image"] = e["ref"].lower().endswith(IMAGE_SUFFIXES)
+            elif e.get("kind") == "commit":
+                e["subject"] = subjects.get(e["ref"])
+        c["pending"] = [brief(x) for x in pend if x.get("claim") == c["id"] and x.get("do") != "claim_new"]
+    new_claims = [dict(brief(x), id=x["claim"], statement=x.get("text"), status="proposed", pending_new=True)
+                  for x in pend if x.get("do") == "claim_new"]
+    for m in ms:
+        m["claims"] = [c["id"] for c in claims.values() if c["milestone"] == m["id"]]
+        m["new_claims"] = [c for c in new_claims if c["milestone"] == m["id"]]
+        m["subgoals"] = [k for k in order if subs[k]["milestone"] == m["id"]]
+        m["steps"] = sum(1 for f in feed if f.get("kind") == "step" and f.get("milestone") == m["id"])
+        m["pending"] = [brief(x) for x in pend if x.get("milestone") == m["id"] and x.get("do") == "milestone_status"]
+        m["decisions"] = [d for d in decisions if d.get("milestone") == m["id"]][-20:]
+    linked = {e["ref"] for c in claims.values() for e in c.get("evidence", []) if e.get("kind") == "result"}
+    loose_steps = [f for f in feed if f.get("kind") == "step" and not f.get("milestone")]
+    loose_results = [r for r in results.values() if not r.get("milestone") and str(r["id"]) not in linked]
+    proposals = [dict(x, diff=milestones_diff(x.get("base", ""), x.get("text", "")))
+                 for x in st.get("proposals", []) if x.get("status") == "pending"]
+    return {
+        "on": True, "goals": read_text(p.goals), "milestones": ms, "claims": claims, "subgoals": subs,
+        "pending": [brief(x) for x in pend], "decisions": decisions[-50:], "proposals": proposals,
+        "unlinked": {
+            "steps": [dict({k: f.get(k) for k in ("team", "step", "workstream", "directive", "t")},
+                           summary=next((x.strip().lstrip("-* ") for x in str(f.get("summary") or "").splitlines()
+                                         if x.strip() and not x.startswith("#")), "")[:200])
+                      for f in loose_steps[-30:]],
+            "steps_total": len(loose_steps),
+            "results": [{"id": str(r["id"]), "team": r.get("team"), "step": r.get("step"),
+                         "what": str(r.get("hypothesis") or r.get("notes") or r.get("command") or "")[:200]}
+                        for r in loose_results[-30:]],
+            "results_total": len(loose_results),
+            "claims": [c["id"] for c in claims.values() if c["milestone"] not in ids],
+            "subgoals": [k for k in order if not subs[k]["milestone"]],
+        },
+        "run": {"id": st.get("run_id"), "phase": st.get("phase")} if st else None,
+    }
+
+
 def rules_dir() -> Path:
     return Path(RULES_DIR).expanduser() if RULES_DIR else Path(__file__).resolve().parent / "rules"
 
@@ -1618,6 +1803,45 @@ class Loop:
         self.feed_add({"kind": "proposal_decided", "id": p["id"], "approved": approve, "why": why})
         return (f"{'Approved' if approve else 'Rejected'} {p['id']}."
                 + (" The new milestones take effect at the next checkpoint." if approve else ""))
+
+    def human_change(self, ch: dict) -> str:
+        """A change to the record from the human (the app): held for the next checkpoint like the agents' changes, and
+        the planner is told."""
+        if not self.record_on():
+            raise ValueError("this project has no project record")
+        do, why = ch.get("do"), " ".join(str(ch.get("why") or "").split())
+        if not why:
+            raise ValueError("say why, in a few words")
+        if do == "claim_status":
+            cid, status = str(ch.get("claim", "")), str(ch.get("status", ""))
+            known = set(self.load_claims()) | {e["claim"] for e in self.pending_record() if e.get("do") == "claim_new"}
+            if cid not in known:
+                raise ValueError(f"there's no claim {cid}")
+            if status not in CLAIM_STATUSES:
+                raise ValueError(f"a claim's status is one of {', '.join(CLAIM_STATUSES)}")
+            c = {"do": do, "claim": cid, "status": status, "why": why, "line": f"CLAIM_STATUS: {cid}: {status}: {why}"}
+            tell = (f"The human challenged claim {cid}: {why}. Treat it as contested: plan what would settle it."
+                    if status == "contested" else f"The human marked claim {cid} {status}: {why}.")
+        elif do == "milestone_status":
+            mid, status = str(ch.get("milestone", "")).upper(), str(ch.get("status", ""))
+            if mid not in {m["id"] for m in self.milestones()}:
+                raise ValueError(f"there's no milestone {mid}")
+            if status not in MILESTONE_STATUSES:
+                raise ValueError(f"a milestone's status is one of {', '.join(MILESTONE_STATUSES)}")
+            c = {"do": do, "milestone": mid, "status": status, "why": why,
+                 "line": f"MILESTONE_STATUS: {mid}: {status}: {why}"}
+            tell = f"The human set milestone {mid} to {status}: {why}."
+        else:
+            raise ValueError(f"unknown change '{do}'")
+        c.update(by="human", t=time.time(), eid=secrets.token_hex(6))
+        self.hold_record("", [c])
+        with self.lock:
+            self.st["tells"].setdefault("planner", []).append(tell + " It takes effect in the record at the next "
+                                                                     "checkpoint.")
+            self.save()
+        self.feed_add({"kind": "human_change", "line": c["line"]})
+        self.ev(f"the human: {c['line']}")
+        return "Noted. It goes into the record at the next checkpoint, and the planner has been told."
 
     def feed_add(self, entry: dict) -> None:
         """One line in the lasting feed of what happened (steps, checkpoints, questions, answers)."""
@@ -2915,6 +3139,8 @@ class Loop:
                          or "No open milestone proposals.")
             elif cmd in ("approve", "reject"):
                 yield ok(self.decide_proposal(args[0], cmd == "approve", " ".join(args[1:]).strip()))
+            elif cmd == "record_change":  # from the app: {"do": "claim_status"|"milestone_status", ..., "why"}
+                yield ok(self.human_change(json.loads(args[0])))
             elif cmd == "restart":
                 a = self.find_agent(args[0])
                 with self.lock:

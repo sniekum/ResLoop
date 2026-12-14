@@ -1,5 +1,6 @@
 // Renders what the agents write (Markdown) for the page: math (KaTeX), diagrams (Mermaid), tables, callouts, images.
-//   md(text, {repo, base}) -> HTML to put in an element; renderContent(el, text, opts) does that for you.
+//   md(text, {repo, base}) -> HTML to put in an element (mdInline: without a paragraph around it);
+//   renderContent(el, text, opts) does that for you.
 // Agent text is untrusted. marked turns it into HTML, DOMPurify strips anything active (scripts, handlers, frames, forms,
 // buttons, style sheets and inline styles) and prefixes ids so they can't clash with the page's own; only then do KaTeX
 // and Mermaid draw math and diagrams, from plain text, with their safe settings. Images load from the project folder
@@ -178,11 +179,13 @@ async function drawDiagrams() {
 }
 
 // ── the renderer ──
-function md(text, opts = {}) {
+function md(text, opts = {}) { return finish(MD.parse(String(text ?? "")), opts); }
+function mdInline(text, opts = {}) { return finish(MD.parseInline(String(text ?? "")), opts); }   // no paragraph around it
+function finish(html, opts) {
   const repo = opts.repo || (typeof SEL !== "undefined" ? SEL : null), base = opts.base || "";
   // A <template>'s contents are inert: nothing in them loads (an <img> in an ordinary element would fetch at once).
   const tpl = document.createElement("template");
-  tpl.innerHTML = DOMPurify.sanitize(MD.parse(String(text ?? "")), PURIFY);
+  tpl.innerHTML = DOMPurify.sanitize(html, PURIFY);
   const root = tpl.content, doc = root.ownerDocument;
   fixLinks(root, repo, base);
   callouts(root);

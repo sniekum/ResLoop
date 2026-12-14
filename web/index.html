@@ -35,6 +35,7 @@
    </header>
    <nav class="tabs" role="tablist">
     <button role="tab" id="tab-overview" aria-selected="true">Overview</button>
+    <button role="tab" id="tab-explorer" aria-selected="false">Explorer</button>
     <button role="tab" id="tab-agents" aria-selected="false">Agents</button>
    </nav>
    <div id="v-overview" class="view">
@@ -64,6 +65,7 @@
     </div>
     <div id="start" class="start" hidden></div>
    </div>
+   <div id="v-explorer" class="view" hidden><div id="explorer"></div></div>
    <div id="v-agents" class="view" hidden>
     <div class="agentsview">
      <div class="alist" id="alist"></div>
@@ -97,6 +99,7 @@
 <script src="/web/core.js"></script>
 <script src="/web/render.js"></script>
 <script src="/web/overview.js"></script>
+<script src="/web/explorer.js"></script>
 <script src="/web/agents.js"></script>
 <script src="/web/shell.js"></script>
 </body></html>

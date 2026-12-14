@@ -135,18 +135,19 @@ $("#addp").onclick = addProject; $("#addp2").onclick = addProject;
 // ── views and refresh ──
 function setView(v) {
   VIEW = v; store.set("view", v);
-  $("#tab-overview").setAttribute("aria-selected", v === "overview"); $("#tab-agents").setAttribute("aria-selected", v === "agents");
-  $("#v-overview").hidden = v !== "overview"; $("#v-agents").hidden = v !== "agents";
+  for (const x of ["overview", "explorer", "agents"]) { $("#tab-" + x).setAttribute("aria-selected", v === x); $("#v-" + x).hidden = v !== x; }
+  if (v === "explorer") loadExplorer(true);
   if (v === "agents" && ST) renderAgents(); else showTerm(null);
 }
 $("#tab-overview").onclick = () => setView("overview");
 $("#tab-agents").onclick = () => setView("agents");
+$("#tab-explorer").onclick = () => setView("explorer");
 function selectProject(p) {
   if (p === SEL) return;
   SEL = p; store.set("sel", p); ST = null; startSig = ""; firstLoad = true; seenQ = new Set(); $("#qs").innerHTML = "";
   $("#start").innerHTML = ""; $("#start").hidden = true; $("#dash").hidden = true; $("#banners").innerHTML = "";
   $("#state").textContent = ""; $("#sub").textContent = ""; $("#pname").textContent = p.split("/").pop();
-  showTerm(null); renderSidebar(); refreshProject();
+  showTerm(null); resetExplorer(); renderSidebar(); refreshProject();
 }
 function renderProject() {
   if (!ST) return;
@@ -158,6 +159,7 @@ function renderProject() {
   if (ST.running) { startSig = ""; renderDash(ST.state); } else renderStart(ST.setup);
   const n = agentsNow().length; $("#tab-agents").textContent = n ? `Agents (${n})` : "Agents";
   if (VIEW === "agents") renderAgents();
+  if (VIEW === "explorer" && xpRepo !== SEL) loadExplorer(true);
 }
 let refreshing = false;
 async function refreshProject() {

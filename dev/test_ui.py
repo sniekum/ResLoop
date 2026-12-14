@@ -205,6 +205,8 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
         pg2.wait_for_timeout(800)
         pg2.screenshot(path=str(out / "overview-dark.png"))
 
+        if pg.evaluate("typeof loadExplorer") == "function":
+            explorer_checks(pg, toy, fresh, out)
         if pg.evaluate("typeof renderContent") == "function":
             render_checks(pg, out)
         else:
@@ -293,6 +295,108 @@ def api_checks(app: App, toy: Path) -> None:
     check(fetch(other)[0] in (400, 404), "only projects on the list")
 
 
+GOALS = """# Goals
+## Question
+Does the new loss $\\mathcal{L}_{new}$ beat the baseline on held-out data?
+## What success looks like
+- A clear, replicated improvement, or a clear negative result.
+"""
+MILESTONES = """# Milestones
+
+## M1: A trustworthy baseline
+- Status: planned
+- Objective: Measure the baseline on held-out data.
+- Done when:
+  - held-out accuracy is reported with three seeds
+  - the split is checked for leakage
+
+## M2: An ablation
+- Status: planned
+- Objective: Find which part of the model matters.
+- Done when: the ablation is run
+"""
+RULES = {
+    "planner:c0": "PLAN:baseline=M1|MILESTONE_STATUS: M1: active: the baseline comes first",
+    "t1-coder:1": "RESULT:exp-1|CLAIM_NEW: M1: base-acc: The baseline reaches $0.90$ held-out accuracy"
+                  "|CLAIM_EVIDENCE: base-acc: exp-1|CLAIM_EVIDENCE: base-acc: work/t1-coder-1.txt",
+    "t1-science:1": "CLAIM_STATUS: base-acc: supported: the held-out split is clean",
+    "t1-coder:2": "RESULT:exp-2|CLAIM_EVIDENCE: base-acc: exp-2"
+                  "|CLAIM_NEW: M1: split-clean: The test split shares no examples with training",
+    "planner:c1": "PLAN:baseline=M1,ablation=M2|MILESTONE_STATUS: M2: active: the ablation starts"
+                  "|PROPOSE:add a milestone that checks the results replicate",
+    "t2-coder:*": "CLAIM_NEW: M2: abl-{step}: Removing the attention layer drops accuracy"
+                  "|CLAIM_EVIDENCE: abl-{step}: work/t2-coder-{step}.txt",
+    "planner:c2": "PLAN:baseline=M1,ablation=M2",
+    # steps are numbered across teams, and each team takes two between checkpoints, so t1's steps before c02 are
+    # at most 5 and 6: a question from step 7 on comes after c02
+    **{f"t1-coder:{n}": "NEEDS_HUMAN: which benchmark should the baseline use?" for n in range(7, 16)},
+}
+
+
+def record_api_checks(app: App, toy: Path, fresh: Path) -> None:
+    v = app.get("/api/record?repo=" + urllib.request.quote(str(toy)))
+    b = v.get("claims", {}).get("base-acc", {})
+    check(v.get("on") and [m["id"] for m in v["milestones"]] == ["M1", "M2"], "the record view lists the milestones")
+    check(b.get("status") == "supported" and {"pre-registered", "replicated"} <= set(b.get("badges", [])),
+          f"base-acc is supported, pre-registered and replicated ({b.get('badges')})")
+    ev = {e["ref"]: e for e in b.get("evidence", [])}
+    check(ev.get("exp-1", {}).get("result", {}).get("hypothesis") == "the new loss helps"
+          and ev.get("work/t1-coder-1.txt", {}).get("exists"), "evidence carries the experiment's details and files")
+    m1 = v["milestones"][0]
+    subs = [v["subgoals"][k] for k in m1["subgoals"]]
+    check([s["status"] for s in subs] == ["replaced", "replaced", "active"] and all(s["objective"] for s in subs),
+          f"M1's sub-goals: two earlier directives, one in progress ({[s['status'] for s in subs]})")
+    check(m1["steps"] >= 4 and any(v["subgoals"][k]["team"] == "t2" for k in v["milestones"][1]["subgoals"]),
+          "steps and the parallel team's sub-goals are tied to their milestones")
+    check(len(v["proposals"]) == 1 and v["proposals"][0]["diff"] == [
+        {"id": "M9", "change": "added", "title": "Added by the planner", "fields": []}], "the proposal and what it adds")
+    check(app.get("/api/record?repo=" + urllib.request.quote(str(fresh))) == {"on": False}, "no record, no view")
+
+
+def explorer_checks(pg, toy: Path, fresh: Path, out: Path) -> None:
+    pg.click(f'button.proj[data-proj="{toy}"]')
+    pg.click("#tab-explorer")
+    pg.wait_for_selector(".xp .claim", timeout=20000)
+    check(pg.locator(".xi.sel").inner_text().startswith("M1"), "the Explorer opens on the active milestone")
+    claim = pg.locator(".claim", has=pg.locator("code", has_text="base-acc"))
+    claim.locator("summary").click()
+    pg.wait_for_timeout(300)
+    check(claim.locator(".badge").count() == 2 and claim.locator(".katex").count() == 1,
+          "a claim shows its badges, and math in its statement")
+    check(claim.locator(".evid li").count() == 3 and "Hypothesis" in claim.locator(".evid").inner_text(),
+          "a claim's evidence: two experiments (with their hypotheses) and a file")
+    n = pg.locator(".xdetail .sub").count()
+    check(n == 3, f"M1 lists its three sub-goals ({n})")
+    pg.screenshot(path=str(out / "explorer.png"))
+    pg.click("[data-approve]")
+    pg.click("#dlg-ok")
+    pg.wait_for_selector(".pendingbar", timeout=10000)
+    pg.wait_for_function("() => !document.querySelector('[data-approve]')", timeout=10000)
+    pg.click(".pendingbar summary")
+    check("Replace the milestones with proposal mp1" in pg.locator(".pendingbar").inner_text(),
+          "approving the proposal holds it for the next checkpoint")
+    check(claim.locator("details").get_attribute("open") is not None, "an opened claim stays open as the view refreshes")
+    claim.locator("[data-challenge]").click()
+    pg.fill("#dlg-input", "Only one seed so far.")
+    pg.click("#dlg-ok")
+    pg.wait_for_selector(".claim .pend", timeout=10000)
+    check("Contested" in claim.locator(".pend").inner_text(), "challenging a claim holds 'contested' for the checkpoint")
+    pg.click('[data-xsel="M2"]')
+    pg.wait_for_selector(".xh .mid:text('M2')", timeout=5000)
+    subs = pg.locator(".sub").all_inner_texts()
+    check(pg.locator(".claim").count() >= 1 and any("team t2" in x for x in subs),
+          f"M2 shows the parallel team's claims and sub-goal ({pg.locator('.claim').count()} claims; {subs})")
+    pg.screenshot(path=str(out / "explorer-m2.png"))
+    pg.click('[data-xsel="goals"]')
+    check(pg.locator(".xdetail .katex").count() == 1, "the goals render, with math")
+    pg.click('[data-xsel="decisions"]')
+    check(pg.locator(".decisions li").count() >= 2, "your decisions are listed")
+    pg.click(f'button.proj[data-proj="{fresh}"]')
+    pg.wait_for_selector("#explorer h2:text('No project record yet')", timeout=10000)
+    check(True, "a project without a record explains how to start one")
+    pg.click("#tab-overview")
+
+
 PNG = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00"
        b"\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x03\x01\x01\x00\xc9\xfe\x92\xef\x00\x00\x00\x00IEND\xaeB`\x82")
 
@@ -312,7 +416,8 @@ def main() -> int:
         code = tmp / "code"
         copy_code(code, args.ref)
         toy, fresh = tmp / "p" / "toy", tmp / "p" / "fresh"
-        make_repo(toy, {"README.md": "# Toy project\nA baseline, then an ablation.\n"})
+        make_repo(toy, {"README.md": "# Toy project\nA baseline, then an ablation.\n",
+                        "research/GOALS.md": GOALS, "research/MILESTONES.md": MILESTONES})
         (toy / "figs").mkdir()
         (toy / "figs" / "plot.png").write_bytes(PNG)
         (toy / "figs" / "evil.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')
@@ -320,7 +425,7 @@ def main() -> int:
         (toy / "results" / "figs" / "plot.png").write_bytes(PNG)
         (tmp / "outside.png").write_bytes(PNG)
         make_repo(fresh, {"README.md": "# Fresh\n", "MILESTONES.md": "# Milestones\n"})
-        rules = {"t1-coder:2": "NEEDS_HUMAN: which benchmark should the baseline use?"}
+        rules = RULES
         app = App(tmp, code, args.python, rules)
         print(f"app at port {PORT}; code from {args.ref or 'the working tree'}", flush=True)
         added = [app.post("/api/projects/add", {"path": str(p)}) for p in (toy, fresh)]
@@ -329,8 +434,9 @@ def main() -> int:
         r = app.post("/api/start", {"repo": str(toy), "mode": "new", "prompt": "Build a baseline, then an ablation.",
                                     "checkpoint_every": 3})
         check(r.get("ok"), "a run starts from the app" + ("" if r.get("ok") else f": {r}"))
-        check(app.wait_state(toy, lambda s: s.get("running") and s["state"]["pending"]) is not None,
-              "the stand-in coder asks its question")
+        check(app.wait_state(toy, lambda s: s.get("running") and s["state"]["pending"], timeout=240) is not None,
+              "the stand-in coder asks its question (after checkpoint c02)")
+        record_api_checks(app, toy, fresh)
         if (code / "web").exists():
             api_checks(app, toy)
         ui(app, toy, fresh, out)

@@ -67,6 +67,16 @@ Edit them freely: each agent picks up the change with its next task, even mid-ru
 - **Pause / Resume**, **Re-plan now** (a checkpoint after the teams' current steps) and **Stop** (after the current turns, or right now) at the top.
 - **Standing orders** (with Cancel), **latest summaries**, **checkpoints** (with Roll back), and an **activity log**.
 
+**Explorer** tab: where the project stands by its goals and milestones rather than by steps (for projects with a [project record](#the-project-record-goals-milestones-claims)).
+- **Goals**, then each **milestone** with its status and a count of its claims and sub-goals.
+- A milestone's **sub-goals** are the directives the planner gave the teams toward it, each marked in progress, done, or replaced by a newer one.
+- Its **claims** come with their evidence: the experiments behind them (hypothesis, expected and measured results), files and commits, and who changed their status, when and why.
+  - Badges show the quality of the evidence: *pre-registered* (the experiment stated its expected result before it ran), *replicated* (two or more experiments), *independently reviewed* (marked supported by someone outside the team that proposed it).
+  - *Challenge this claim* marks it contested and tells the planner why.
+- The planner's **proposals to change the milestones** appear at the top, with *Approve* and *Reject*.
+- **Not tied to a milestone** lists work that advances none of them. **Your decisions** lists your answers and milestone decisions.
+- Changes wait for the next checkpoint, and the Explorer shows them as waiting until then.
+
 **Agents** tab: a live terminal into every agent, the same terminal herdr shows. You can watch, answer an approval prompt, or type to an agent directly.
 - **Typing holds the agent.** As soon as you type into an agent's terminal, the loop won't send it its next task until 60 seconds after your last key (`TYPING_HOLD_SEC`). Then the loop waits for the agent to finish answering you before it continues. The bar above the terminal shows when an agent is held. *Keep holding* keeps it held until you press *Hand back*.
 - **Selecting text:** the agents' terminals use the mouse, so a plain drag goes to the agent. Hold **Option** and drag to select. ⌘C copies, ⌘V pastes, and ⌘A selects everything. (On Linux: Shift-drag, Ctrl+Shift+C.) When an agent copies something itself, it lands on your clipboard too.

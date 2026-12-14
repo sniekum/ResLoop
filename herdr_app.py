@@ -685,6 +685,8 @@ def make_handler(conf: dict):
                     return self._json({"running": False, "setup": dict(setup_info(repo), old_loop=old)})
                 if u.path == "/api/setup":
                     return self._json(setup_info(known_project(q.get("repo", ""))))
+                if u.path == "/api/record":  # the Explorer: goals, milestones, claims, sub-goals (from files)
+                    return self._json(H.record_view(known_project(q.get("repo", ""))))
                 if u.path == "/api/file":  # an image in a project, for agent content (see web/render.js)
                     try:
                         f = project_image(known_project(q.get("repo", "")), q.get("path", ""))

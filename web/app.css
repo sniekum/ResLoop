@@ -179,6 +179,44 @@ pre.out{font:12px/1.45 var(--mono);background:var(--paper);border:1px solid var(
 .detached button.primary{background:#FFE14D;color:#3A2E00;border-color:#FFE14D}
 .noagents{padding:40px 28px;color:var(--soft)}
 
+/* explorer */
+#explorer{height:100%}
+.xp{display:grid;grid-template-columns:290px minmax(0,1fr);height:100%}
+.xlist{border-right:1px solid var(--rule);background:var(--sheet);overflow-y:auto;padding:12px 10px}
+.xlist h3{font-size:13px;color:var(--soft);font-weight:600;margin:16px 8px 4px}
+.xi{display:flex;flex-direction:column;gap:3px;width:100%;text-align:left;border:none;background:none;border-radius:7px;padding:8px 10px}
+.xi:hover{background:var(--paper)}.xi.sel{background:var(--paper);box-shadow:inset 3px 0 0 var(--ink)}
+.xi .xt{font-weight:600}.xi .xs{font-size:12.5px;color:var(--soft);display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.mid{font:600 .82em var(--mono);color:var(--soft)}
+.xdetail{overflow-y:auto;padding:22px 30px 40px;min-width:0}
+.xdetail > *{max-width:920px}
+.xdetail h2.xh{font-size:20px;margin:0 0 10px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.xdetail h3{font-size:14px;margin:22px 0 8px;font-weight:600}
+.xdetail h3 .hint{font-weight:400;margin-left:6px}
+.pill{display:inline-block;font:600 11.5px/1.6 var(--ui);padding:0 7px;border-radius:9px;border:1px solid var(--rule);color:var(--soft);white-space:nowrap}
+.pill.ms-active,.pill.sub-active{color:var(--work);border-color:var(--work)}
+.pill.ms-done,.pill.sub-done,.pill.cs-supported{color:var(--sheet);background:var(--good);border-color:var(--good)}
+.pill.ms-blocked,.pill.cs-contested{color:var(--hlink);background:var(--hl);border-color:var(--hl)}
+.pill.cs-refuted{color:var(--sheet);background:var(--bad);border-color:var(--bad)}
+.pill.ms-dropped,.pill.cs-retracted,.pill.sub-replaced,.pill.sub-ended{text-decoration:line-through;text-decoration-color:var(--rule)}
+.pend{font-size:12px;color:var(--wait);border:1px dashed var(--wait);border-radius:9px;padding:0 7px;white-space:nowrap}
+.wait-dot{width:7px;height:7px;border-radius:50%;background:var(--wait);display:inline-block}
+.claim{border:1px solid var(--rule);border-radius:8px;padding:10px 14px;margin:8px 0;background:var(--sheet)}
+.claim.cs-contested{border-left:3px solid var(--hl)}.claim.cs-supported{border-left:3px solid var(--good)}.claim.cs-refuted{border-left:3px solid var(--bad)}
+.claim.cs-retracted{opacity:.7}.claim.pending-new{border-style:dashed}
+.chead{display:flex;gap:10px;align-items:baseline}.cstate{font-family:var(--prose);font-size:16px;line-height:1.45}
+.cmeta{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0 2px;font-size:13px}
+.badge{font-size:11.5px;color:var(--good);border:1px solid var(--good);border-radius:3px;padding:0 5px;cursor:help}
+.claim details{margin-top:6px}.claim summary,.sub summary,.pendingbar summary{font-size:13px;color:var(--soft)}
+.evid,.hist{margin:8px 0;padding-left:18px;font-size:14px}.evid li,.hist li{margin:6px 0}
+.evid .lbl{font-size:12px;color:var(--soft);margin-right:4px}
+.thumb{max-width:360px;max-height:220px;margin-top:6px;border:1px solid var(--rule);border-radius:4px}
+.sub{border-left:2px solid var(--rule);padding:6px 0 6px 12px;margin:6px 0}
+.sub summary{color:var(--ink);font-size:14px}.sub .sobj{font-size:14px;color:var(--soft);margin:3px 0 0 18px}
+.pendingbar{background:var(--sheet);border:1px dashed var(--wait);border-radius:8px;padding:8px 12px;margin-bottom:16px}
+.proposal{border-color:var(--hl);border-width:2px}
+.decisions li{font-size:14px}
+
 dialog{border:1px solid var(--rule);border-radius:10px;padding:20px 22px;background:var(--sheet);color:var(--ink);width:min(520px,92vw)}
 dialog::backdrop{background:rgba(17,26,44,.35)}
 dialog h3{margin:0 0 8px;font-size:17px}

@@ -8,7 +8,8 @@ Rule values: a marker value (OFF_TRACK, DIRECTIVE_DONE, "NEEDS_HUMAN: why"), MAL
   "WAITING:<relpath>", CONFLICT (coder edits shared.txt), "PLAN:a,b" (planner workstreams), COMPLETE.
   Join several with "|". Project record: "PLAN:a=M1,b=M2" tags workstreams with milestones (default: the first one
   in research/MILESTONES.md; "=none" leaves it out); record lines such as "CLAIM_NEW: M1: acc: It works" go into a
-  `## Record` section; "PROPOSE:<why>" makes the planner propose a new milestone M9. "{step}" becomes the step number.
+  `## Record` section; "PROPOSE:<why>" makes the planner propose a new milestone M9; "RESULT:<id>" makes a coder add a
+  pre-registered experiment to the registry. "{step}" becomes the step number.
 """
 import fcntl, json, os, re, subprocess, sys, time
 from pathlib import Path
@@ -221,8 +222,9 @@ if m:
     om_part = next((p for p in parts if p.startswith("ORDER_MET:")), "")
     rec_parts = [p for p in parts if p.startswith(("CLAIM_", "MILESTONE_STATUS"))]
     prop_part = next((p for p in parts if p.startswith("PROPOSE:")), "")
+    res_parts = [p.split(":", 1)[1].strip() for p in parts if p.startswith("RESULT:")]
     rule = next((p for p in parts if not p.startswith(("PLAN:", "ORDER_MET:", "CLAIM_", "MILESTONE_STATUS",
-                                                         "PROPOSE:"))), "")
+                                                         "PROPOSE:", "RESULT:"))), "")
     msfile = cwd / "research" / "MILESTONES.md"
     first_ms = (re.findall(r"^##\s+(M\d+)", msfile.read_text(), re.M) or [None])[0] if msfile.exists() else None
     n = bump(outrel)
@@ -241,6 +243,12 @@ if m:
             write("shared.txt", f"edited by {who} at {rk}\n")
         else:
             write(f"work/{who}-{rk.split(':')[1]}.txt", "x\n")
+        for rid in res_parts:  # a pre-registered experiment in the registry
+            reg = cwd / ".herdr-loop" / "results.jsonl"
+            with open(reg, "a") as f:
+                f.write(json.dumps({"id": rid, "team": who.split("-")[0], "step": int(sm.group(1)) if sm else None,
+                                    "command": "python train.py", "hypothesis": "the new loss helps",
+                                    "expected": "held-out accuracy above 0.85", "metrics": {"acc": 0.9}}) + "\n")
         sh("git", "add", "-A"); sh("git", "commit", "-q", "-m", f"fake {rk}")
         body += HUMAN.format(what=f"{who} did {rk}") + "\n## For the team\nDid stuff.\n\n"
     if role == "planner":
