@@ -127,16 +127,6 @@ System notifications come only for what needs you: questions, proposals, fired o
 
 The app follows your system's light or dark mode. Its server listens on your machine only (127.0.0.1) and needs a secret token, kept in `~/.local/state/herdr-loop/app.json`.
 
-### On your phone
-
-You can check on your agents and answer their requests from an iPhone (or any phone), wherever you are, and get a notification when one needs you.
-- **How your phone reaches the Mac:** through [Tailscale](https://tailscale.com), a private network that only your own devices are on, so nothing is opened to the internet. Install it on the Mac and the phone and sign in to both with the same account. In Tailscale's admin console, turn on *MagicDNS* and *HTTPS Certificates* (DNS page). Tailscale notes that this publishes your Mac's tailnet name in public certificate logs.
-- **Turning it on:** *Phone access* at the bottom of the sidebar checks each of those, then *Turn on phone access* has Tailscale forward your Mac's tailnet address (`https://<your-mac>.<tailnet>.ts.net`) to Sloop. It never replaces anything else Tailscale serves there.
-- **On the phone:** scan the QR code with the Camera, open the link in Safari, then Share → *Add to Home Screen*, and open Sloop from there. *Turn on notifications* asks the phone's permission. The code includes Sloop's secret token, so don't share it.
-- **What the phone can do:** everything you see on the Mac, laid out for a narrow screen, including answering requests, sending messages, standing orders, pausing and stopping, the Explorer, slides and chat. Agents' terminals are view-only there, as text that refreshes every few seconds: typing into an agent amounts to running commands on your Mac, so that stays on the Mac. Adding or removing projects and the phone access settings also stay on the Mac.
-- **Notifications** are the ones the Mac shows (an agent needs you, a loop stopped), sent with Web Push, the notifications iPhones allow for Home Screen web apps. They're encrypted so that only your phone can read them, and they go through Apple's push service. Tapping one opens that project. Sending them needs the `cryptography` package, which `install_app.sh` puts in the app's Python.
-- **While phone access is on, Sloop's server keeps running after you close the window**, so the phone can still reach it. Your Mac has to be awake, and after a restart, open Sloop once. *Turn off phone access* stops Tailscale forwarding to it.
-
 ## From a terminal (optional)
 
 Everything in the app also works from a terminal, for example from scripts:
@@ -241,7 +231,7 @@ teams/tN/                parallel teams' clones (each with its own .herdr-loop/)
 archive/, logs/          older material, rotated logs
 ```
 
-In `~/.local/state/herdr-loop/`: the app's settings and token (`app.json`), the project list, each loop's output (`runs/`), your phone's notification keys and subscriptions (`push.json`), and logs (`app.log`, `herdr-server.log`, `app-server.log`).
+In `~/.local/state/herdr-loop/`: the app's settings and token (`app.json`), the project list, each loop's output (`runs/`), and logs (`app.log`, `herdr-server.log`).
 
 ## Development
 

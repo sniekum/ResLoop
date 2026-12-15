@@ -26,7 +26,7 @@ function renderAgents() {
   $("#alist").innerHTML = groups.map(([g, as]) => `<h3>${esc(g)}${as[0].team && teamWs[as[0].team] ? " · " + esc(teamWs[as[0].team]) : ""}</h3>` + as.map(a => {
     const act = ST.running ? (a.activity || "idle") : "", cls = !ST.running || act === "idle" ? "" : /held|waiting|blocked/.test(act) ? "waiting" : "working";
     return `<button class="ag ${a.label === label ? "sel" : ""}" data-agent="${esc(a.label)}"><span class="dot ${cls}"></span>
-      <span class="an">${a.team ? `<span class="ateam">${esc(a.team)} · </span>` : ""}${esc(nice[a.role] || a.role)}${a.held !== null && a.held !== undefined ? '<span class="tag">held</span>' : ""}</span>
+      <span class="an">${esc(nice[a.role] || a.role)}${a.held !== null && a.held !== undefined ? '<span class="tag">held</span>' : ""}</span>
       <span class="aa">${esc(kindName[a.kind] || a.kind || "")}${act ? " · " + esc(act) : ""}</span></button>`;
   }).join("")).join("");
   const a = list.find(x => x.label === label);
@@ -46,7 +46,6 @@ function updateHint() {   // when the agent's terminal uses the mouse, a plain d
 setInterval(() => { if (VIEW === "agents") updateHint(); }, 1500);
 function renderHold(a) {
   const hb = $("#holdbar"), n = OV ? OV.hold_sec : 60;
-  if (REMOTE) { hb.className = "holdbar"; hb.innerHTML = "<span>View only on the phone. To tell an agent something, send it a message from the Overview.</span>"; return; }
   if (!ST.running) { hb.className = "holdbar"; hb.innerHTML = `<span>The loop isn't running, so nothing else types into this agent.</span>`; return; }
   if (a.held === "pinned") { hb.className = "holdbar held";
     hb.innerHTML = `<span class="txt">Held for you until you hand it back. The loop sends it nothing meanwhile.</span><button data-release="${esc(a.label)}">Hand back to the loop</button>`; return; }
@@ -57,28 +56,7 @@ function renderHold(a) {
     hb.innerHTML = `<span>Working on a loop task. What you type goes into that task.</span><button class="quiet" data-pin="${esc(a.label)}">Hold its next task</button>`; return; }
   hb.className = "holdbar"; hb.innerHTML = `<span>Typing here holds this agent's next loop task until ${n} s after your last key.</span><button class="quiet" data-pin="${esc(a.label)}">Hold it until I hand it back</button>`;
 }
-let scrKey = null, scrTimer = null;
-function showScreen(a) {   // the phone: the agent's recent screen as text, refreshed; nothing typed goes to it
-  const key = a ? SEL + "|" + a.label : null;
-  if (key === scrKey) return;
-  scrKey = key; clearTimeout(scrTimer);
-  let pre = $("#screen");
-  if (!a) { if (pre) pre.hidden = true; return; }
-  if (!pre) { pre = document.createElement("pre"); pre.id = "screen"; pre.className = "screen"; $("#tframe").appendChild(pre); }
-  pre.hidden = false; pre.textContent = "Reading the screen…";
-  const tick = async () => {
-    if (scrKey !== key) return;
-    const r = await get(`/api/screen?name=${encodeURIComponent(a.name)}&lines=200`).catch(() => null);
-    if (scrKey !== key) return;
-    const atEnd = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
-    pre.textContent = r && r.ok ? r.text.replace(/\s+$/, "") || "(nothing on screen)" : (r && r.msg) || "Couldn't read this agent's screen.";
-    if (atEnd) pre.scrollTop = pre.scrollHeight;
-    scrTimer = setTimeout(tick, 2500);
-  };
-  tick();
-}
 function showTerm(a) {
-  if (REMOTE) return showScreen(a);
   for (const t of TERMS.values()) t.el.hidden = true;
   $("#detached").hidden = true;
   if (!a) { curTerm = null; return; }

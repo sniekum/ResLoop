@@ -164,10 +164,7 @@ if cmd == ["agent", "start"]:
 if cmd in (["agent", "read"], ["agent", "wait"]):
     if args[2] not in S["alive"]:
         err("agent_not_found")
-    if cmd[1] == "read":   # like herdr: the screen as plain text, not JSON
-        print(f"{args[2]} is ready\n> waiting for a prompt")
-        sys.exit(0)
-    out(agent())
+    out({"result": {"text": "pane text"}} if cmd[1] == "read" else agent())
 if cmd != ["agent", "prompt"]:
     err("unknown_command")
 

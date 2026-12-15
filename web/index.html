@@ -1,11 +1,7 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Sloop</title>
 <link rel="icon" href="data:,">
-<link rel="manifest" href="/manifest.webmanifest?t=__TOKEN__">
-<link rel="apple-touch-icon" href="/web/icon-180.png">
-<meta name="apple-mobile-web-app-title" content="Sloop">
-<meta name="theme-color" content="#F3F6FA">
 <link rel="stylesheet" href="/vendor/xterm.css">
 <link rel="stylesheet" href="/vendor/katex/katex.min.css">
 <link rel="stylesheet" href="/web/app.css">
@@ -18,7 +14,6 @@
    <button class="quiet side-toggle" id="side-toggle" aria-label="Hide the project list" title="Hide the project list">«</button></div>
   <ul class="projects" id="projects"></ul>
   <button class="addp" id="addp">Add a project</button>
-  <button class="quiet phone-btn" id="phone-btn" hidden><span class="dot"></span><span>Phone access</span></button>
   <div class="herdr" id="herdr"><span class="dot"></span><span>Checking herdr</span></div>
  </aside>
  <div class="main">
@@ -31,7 +26,7 @@
   </div>
   <div id="project" hidden style="display:flex;flex-direction:column;min-height:0;flex:1">
    <header>
-    <div class="title"><h1 id="pname"></h1><select id="proj-pick" class="proj-pick" aria-label="Project"></select><span id="state" class="state"></span><span id="sub" class="sub"></span></div>
+    <div class="title"><h1 id="pname"></h1><span id="state" class="state"></span><span id="sub" class="sub"></span></div>
     <div class="controls" id="controls">
      <button id="pause">Pause</button>
      <button id="replan" title="Run a checkpoint after the teams' current steps">Re-plan now</button>
@@ -50,7 +45,6 @@
    </nav>
    <div class="pbody">
    <div id="v-overview" class="view">
-    <div id="phonebar" class="banner phonebar" hidden></div>
     <div id="banners"></div>
     <div id="dash" hidden>
      <section id="requests" class="requests"><h2>Requests <span id="req-count" class="hint"></span></h2><div id="reqs"></div></section>
@@ -149,12 +143,7 @@
  <div id="dlg-input-wrap" hidden><textarea id="dlg-input" rows="3"></textarea></div>
  <div class="row"><button value="cancel" id="dlg-cancel">Cancel</button><button value="ok" class="primary" id="dlg-ok">OK</button></div>
 </form></dialog>
-<dialog id="phone-dlg" aria-labelledby="phone-title"><form method="dialog">
- <h3 id="phone-title">Sloop on your phone</h3><div class="body prose" id="phone-body"></div>
- <div class="row"><span class="busy" id="phone-busy"></span><button type="button" id="phone-off" hidden>Turn off phone access</button>
-  <button type="button" class="primary" id="phone-on" hidden>Turn on phone access</button><button value="close" id="phone-close">Close</button></div>
-</form></dialog>
-<script>const TOKEN = "__TOKEN__", REMOTE = __REMOTE__;   // REMOTE: this page came through your phone's address</script>
+<script>const TOKEN = "__TOKEN__";</script>
 <script src="/vendor/xterm.js"></script>
 <script src="/vendor/addon-fit.js"></script>
 <script src="/vendor/marked.umd.js"></script>
@@ -170,6 +159,5 @@
 <script src="/web/record.js"></script>
 <script src="/web/agents.js"></script>
 <script src="/web/chat.js"></script>
-<script src="/web/phone.js"></script>
 <script src="/web/shell.js"></script>
 </body></html>

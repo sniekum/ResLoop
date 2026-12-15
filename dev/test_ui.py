@@ -62,9 +62,7 @@ class App:
         self.tmp, self.code = tmp, code
         for d in ("s", "c", "f"):
             (tmp / d).mkdir()
-        self.env = dict(os.environ, PATH=os.pathsep.join([str(code / "dev" / "fake-herdr"),
-                                                          str(code / "dev" / "fake-tailscale"), os.environ["PATH"]]),
-                        FAKE_TS_HOST=f"localhost:{PORT}",   # the "phone" is this page opened at localhost
+        self.env = dict(os.environ, PATH=f"{code / 'dev' / 'fake-herdr'}{os.pathsep}{os.environ['PATH']}",
                         FAKE_DIR=str(tmp / "f"), XDG_STATE_HOME=str(tmp / "s"), XDG_CONFIG_HOME=str(tmp / "c"),
                         HERDR_SOCKET_PATH=str(tmp / "c" / "herdr" / "herdr.sock"), FAKE_DELAY="0.2",
                         FAKE_RULES=json.dumps(rules), FAKE_NL=json.dumps(NL))
@@ -241,8 +239,6 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
         pg2.wait_for_selector(QSEL, timeout=30000)
         pg2.wait_for_timeout(800)
         pg2.screenshot(path=str(out / "overview-dark.png"))
-        if pg.locator("#phone-btn").count():
-            phone_checks(pg, app, toy, out, b, p.devices["iPhone 13"])
 
         if pg.evaluate("typeof loadExplorer") == "function":
             explorer_checks(pg, toy, fresh, out)
@@ -344,82 +340,6 @@ def render_checks(pg, out: Path) -> None:
           "a drawing's marker still points at its own (prefixed) id")
     check(r["clobber"] == 1 and r["remote"] == 0, "a deck can't take over the page's ids or load remote images")
     pg.evaluate("document.querySelector('.planted-deck').remove()")
-
-
-def phone_checks(pg, app: App, toy: Path, out: Path, browser, iphone: dict) -> None:
-    """Phone access from the Mac's dialog, then the page as the phone sees it (localhost stands in for the phone's
-    Tailscale address, with the stand-in tailscale on PATH)."""
-    print("phone")
-    pg.click("#tab-overview")
-    pg.click(f'button.proj[data-proj="{toy}"]')
-    pg.click("#phone-btn")
-    pg.wait_for_selector("#phone-dlg[open] .psteps", timeout=10000)
-    body = pg.locator("#phone-body").inner_text()
-    check("Tailscale is connected" in body and "Phone access is off" in body and pg.locator("#phone-on").is_visible(),
-          "the Mac's phone dialog sees Tailscale and offers to turn phone access on")
-    pg.click("#phone-on")
-    pg.wait_for_selector("#phone-body .qr svg", timeout=15000)
-    pg.wait_for_timeout(300)
-    pg.screenshot(path=str(out / "phone-dialog.png"))
-    check(f"https://localhost:{PORT}" in pg.locator("#phone-body").inner_text() and pg.locator("#phone-off").is_visible(),
-          "turned on, it shows the address and a QR code to open it on the phone")
-    pg.click("#phone-close")
-    check("on" in pg.locator("#phone-btn").inner_text(), "the sidebar says phone access is on")
-
-    ctx = browser.new_context(**iphone, color_scheme="light")
-    ph = ctx.new_page()
-    errors = []
-    ph.on("pageerror", lambda e: errors.append(str(e)))
-    ph.on("console", lambda m: errors.append(m.text) if m.type == "error" and "Failed to load resource" not in m.text
-          else None)
-    ph.goto(f"http://localhost:{PORT}/?t={app.token}")
-    ph.wait_for_selector("#proj-pick", state="visible", timeout=15000)
-    ph.select_option("#proj-pick", str(toy))
-    ph.wait_for_selector(QSEL, timeout=30000)
-    ph.wait_for_timeout(1200)
-    fits = "document.documentElement.scrollWidth <= innerWidth + 1 && [...document.querySelectorAll('.view')]" \
-           ".filter(v => !v.hidden).every(v => v.scrollWidth <= v.clientWidth + 1)"
-    check(ph.evaluate("REMOTE") and not ph.locator(".app > aside").is_visible() and ph.locator("#proj-pick").is_visible(),
-          "the phone gets the phone's page: no sidebar, a project picker instead")
-    check(ph.evaluate(fits), "the Overview fits the phone's width")
-    bar = ph.locator("#phonebar").inner_text() if ph.locator("#phonebar").is_visible() else ""
-    check(ph.locator("#push-on").count() == 1 or "cryptography package" in bar,
-          "it offers to turn notifications on (or, with no cryptography package in the app's Python, says so)")
-    ph.screenshot(path=str(out / "phone-overview.png"))
-    ph.screenshot(path=str(out / "phone-overview-full.png"), full_page=True)
-    ph.click("#tab-agents")
-    ph.wait_for_selector("#screen", state="visible", timeout=10000)
-    ph.wait_for_function("document.querySelector('#screen').textContent.includes('is ready')", timeout=10000)
-    check(ph.locator(".xterm").count() == 0 and "View only" in ph.locator("#holdbar").inner_text(),
-          "an agent's screen shows as text, view only, with no terminal")
-    check(ph.locator(".alist").is_visible() and ph.evaluate(fits), "the agents are a strip across the top, and it fits")
-    ph.screenshot(path=str(out / "phone-agents.png"))
-    ph.click("#tab-explorer")
-    ph.wait_for_selector("#explorer .xlist", state="visible", timeout=10000)
-    check(not ph.locator("#explorer .xdetail").is_visible(), "the Explorer starts with the list")
-    ph.screenshot(path=str(out / "phone-explorer-list.png"))
-    ph.locator("#explorer .xlist .xi[data-xsel]").nth(1).click()
-    ph.wait_for_selector("#explorer .xdetail", state="visible", timeout=5000)
-    check(not ph.locator("#explorer .xlist").is_visible() and ph.locator(".xback").is_visible() and ph.evaluate(fits),
-          "choosing an item shows just that item, with a way back, and it fits")
-    ph.screenshot(path=str(out / "phone-explorer-item.png"))
-    ph.click(".xback")
-    check(ph.locator("#explorer .xlist").is_visible(), "and back goes to the list")
-    ph.click("#tab-slides")
-    ph.wait_for_timeout(800)
-    check(not ph.locator(".sllist").is_visible() and ph.evaluate(fits), "the slides show without their list, and fit")
-    ph.screenshot(path=str(out / "phone-slides.png"))
-    ph.click("#chat-toggle")
-    ph.wait_for_selector("#chat", state="visible")
-    w = ph.evaluate("document.querySelector('#chat').getBoundingClientRect().width")
-    check(w >= iphone["viewport"]["width"] - 1, "the chat covers the screen")
-    ph.screenshot(path=str(out / "phone-chat.png"))
-    ph.click("#chat-close")
-    ph.click("#tab-overview")
-    check(not errors, "no errors in the phone's page" + (": " + " | ".join(errors[:5]) if errors else ""))
-    ctx.close()
-    r = app.post("/api/phone/off", {})
-    check(r.get("ok"), "phone access turns off again")
 
 
 def api_checks(app: App, toy: Path) -> None:

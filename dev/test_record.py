@@ -42,7 +42,7 @@ def load(path: Path, name: str):
 def setup_code(tmp: Path) -> Path:
     code = tmp / "code"
     code.mkdir()
-    for f in ("herdr_loop.py", "herdr_app.py", "herdr_phone.py", "herdr-tested.json"):
+    for f in ("herdr_loop.py", "herdr_app.py", "herdr-tested.json"):
         shutil.copy2(REPO / f, code / f)
     shutil.copytree(REPO / "rules", code / "rules")
     shutil.copytree(REPO / "dev" / "fake-herdr", code / "fake-herdr")

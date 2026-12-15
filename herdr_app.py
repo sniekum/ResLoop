@@ -44,8 +44,6 @@ if getattr(sys.modules.get("__main__"), "Loop", None) and Path(sys.modules["__ma
     H = sys.modules["__main__"]  # started as `herdr_loop.py app`: reuse the loaded module
 else:
     import herdr_loop as H  # noqa: E402
-import herdr_phone as P  # noqa: E402
-P.H = H
 
 STATIC_TYPES = {".js": "application/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".woff2": "font/woff2",
                 ".png": "image/png", ".svg": "image/svg+xml"}  # what /web/ and /vendor/ serve
@@ -66,8 +64,7 @@ PROCS: dict = {}    # project key -> Popen of a loop this app started
 FAILED: dict = {}   # project key -> exit code of a loop that stopped while starting
 JOBS: dict = {}     # job id -> {"done", "responses"}: slow commands (messages to agents)
 HERDR = {"state": "unknown", "detail": "", "warn": ""}  # warn: herdr isn't the version Sloop was tested with
-MODE = {"window": False, "background": False}   # background: the server that stays up for your phone
-SERVER: dict = {}   # "srv": the server this process runs, if any
+MODE = {"window": False}
 
 
 def log_error(msg: str) -> None:
@@ -949,120 +946,6 @@ def save_conf(c: dict) -> None:
     os.chmod(app_conf_file(), 0o600)
 
 
-# ─────────────────────────────── your phone ───────────────────────────────
-# Tailscale forwards this Mac's tailnet address to the server (herdr_phone.py). Requests that arrive by that address
-# are the phone's: it sees everything, answers requests and sends messages, but agents' terminals are view-only and
-# what touches this Mac's files or windows stays on the Mac.
-MAC_ONLY = ("/api/projects/add", "/api/projects/remove", "/api/pick-folder", "/api/reveal", "/api/phone/on",
-            "/api/phone/off", "/api/notify")
-
-
-def manifest(token: str) -> dict:
-    return {"name": H.APP_TITLE, "short_name": H.APP_TITLE, "id": "/", "start_url": f"/?t={token}", "scope": "/",
-            "display": "standalone", "background_color": "#F3F6FA", "theme_color": "#F3F6FA",
-            "icons": [{"src": "/web/icon-192.png", "sizes": "192x192", "type": "image/png"},
-                      {"src": "/web/icon-512.png", "sizes": "512x512", "type": "image/png"}]}
-
-
-def agent_screen(name: str, lines: int) -> dict:
-    """An agent's screen as plain text (herdr agent read): the phone's view of a terminal. The visible screen:
-    the agents' full-screen interfaces leave nothing in the scrollback."""
-    if not AGENT_NAME.match(name):
-        raise ValueError("bad agent")
-    try:
-        r = H.herdr("agent", "read", name, "--source", "visible", "--lines", str(max(20, min(lines, 1000))))
-    except H.HerdrError as e:
-        return {"ok": False, "msg": str(e)[:300]}
-    res = r.get("result")
-    text = res.get("text") if isinstance(res, dict) else None
-    return {"ok": True, "text": ANSI.sub("", text if isinstance(text, str) else str(r.get("raw", "")))}
-
-
-def phone_status(conf: dict) -> dict:
-    ts = P.tailscale_info()
-    ph, port = conf.get("phone") or {}, conf.get("port")
-    target = P.serve_target() if ts.get("running") else ""
-    serving = bool(port) and target.rstrip("/") in (P.local_target(port), f"http://localhost:{port}")
-    host = ph.get("host") or ts.get("host") or ""
-    return {"tailscale": ts, "on": bool(ph.get("on")), "host": host, "serving": serving,
-            "other": "" if serving else target, "url": f"https://{host}/?t={conf['token']}" if ph.get("on") else "",
-            "push": P.push_ready(), "background": MODE["background"],
-            "devices": [{"device": s.get("device", ""), "added": s.get("added", 0)} for s in P.subscriptions()]}
-
-
-def phone_on(conf: dict, srv) -> dict:
-    ts = P.tailscale_info()
-    if not ts.get("found"):
-        return {"ok": False, "msg": "Tailscale isn't installed on this Mac."}
-    if not ts.get("running"):
-        return {"ok": False, "msg": "Tailscale isn't connected on this Mac. Open it and sign in."}
-    if not ts.get("https"):
-        return {"ok": False, "msg": "HTTPS certificates aren't turned on for your tailnet yet. Turn on MagicDNS and "
-                                    "HTTPS Certificates on the DNS page of Tailscale's admin console, then try again.",
-                "link": "https://login.tailscale.com/admin/dns"}
-    port = srv.server_address[1]
-    r = P.serve_on(port)
-    if not r.get("ok"):
-        return r
-    conf["phone"] = {"on": True, "host": ts["host"], "port": port}
-    save_conf(conf)
-    moving = MODE["window"] and SERVER.get("srv") is srv   # the server must outlive this window
-    if moving:
-        threading.Thread(target=move_to_background, args=(conf, srv), daemon=True).start()
-    return {"ok": True, "moving": moving}
-
-
-def phone_off(conf: dict, srv) -> dict:
-    r = P.serve_off(srv.server_address[1])
-    conf["phone"] = dict(conf.get("phone") or {}, on=False)
-    save_conf(conf)
-    return dict(r, ok=True)
-
-
-def spawn_background(conf: dict) -> bool:
-    """Start the server as its own process, so your phone can reach Sloop after the window closes."""
-    try:
-        with open(H.state_dir() / "app-server.log", "a") as logf:
-            subprocess.Popen([sys.executable, str(HERE / "herdr_app.py"), "--serve", "--background"],
-                             stdin=subprocess.DEVNULL, stdout=logf, stderr=subprocess.STDOUT, cwd=str(HERE),
-                             start_new_session=True)
-    except OSError as e:
-        log_error(f"background server: {e}")
-        return False
-    for _ in range(60):
-        time.sleep(0.25)
-        c = load_conf()
-        if c.get("port") and c.get("pid") != os.getpid() and ping(c["port"], c["token"]):
-            conf.update(c)
-            return True
-    log_error("background server didn't answer")
-    return False
-
-
-def move_to_background(conf: dict, srv) -> None:
-    time.sleep(0.8)   # the page gets its answer first; then it waits for the new server and reloads
-    srv.shutdown()
-    srv.server_close()
-    if not spawn_background(conf):
-        start_server(conf)   # couldn't: keep serving from the window, as before
-
-
-def phone_recheck(conf: dict) -> None:
-    """When the background server starts: keep Tailscale pointed at it (its port can change) and the name current."""
-    ph = conf.get("phone") or {}
-    if not ph.get("on"):
-        return
-    ts = P.tailscale_info()
-    if not ts.get("running"):
-        return
-    port = conf["port"]
-    if not P.is_ours(P.serve_target(), port) and not P.serve_on(port, was=int(ph.get("port") or 0)).get("ok"):
-        log_error("phone access: couldn't point Tailscale at the server")
-        return
-    conf["phone"] = dict(ph, host=ts.get("host") or ph.get("host", ""), port=port)
-    save_conf(conf)
-
-
 def make_handler(conf: dict):
     token = conf["token"]
     page_file = HERE / "web" / "index.html"
@@ -1088,25 +971,14 @@ def make_handler(conf: dict):
         def _json(self, obj, code: int = 200) -> None:
             self._send(code, json.dumps(obj).encode(), "application/json")
 
-        def _phone_host(self) -> str:
-            ph = conf.get("phone") or {}
-            return str(ph.get("host") or "").lower() if ph.get("on") else ""
-
-        def _remote(self) -> bool:  # came through the phone address (Tailscale), not from this Mac
-            ph = self._phone_host()
-            return bool(ph) and self.headers.get("Host", "").lower() in (ph, ph + ":443")
-
         def _host_ok(self) -> bool:  # blocks DNS-rebinding tricks
             host = self.headers.get("Host", "")
-            port = self.server.server_address[1]
-            return host in (f"127.0.0.1:{port}", f"localhost:{port}") or self._remote()
+            return host in (f"127.0.0.1:{self.server.server_address[1]}", f"localhost:{self.server.server_address[1]}")
 
         def _origin_ok(self) -> bool:
             o = self.headers.get("Origin")
             port = self.server.server_address[1]
-            ph = self._phone_host()
-            return o is None or o in (f"http://127.0.0.1:{port}", f"http://localhost:{port}") or (
-                bool(ph) and o == f"https://{ph}")
+            return o is None or o in (f"http://127.0.0.1:{port}", f"http://localhost:{port}")
 
         def do_GET(self):
             if not self._host_ok():
@@ -1119,41 +991,22 @@ def make_handler(conf: dict):
                     if f:
                         return self._send(200, f.read_bytes(), STATIC_TYPES[f.suffix], cache=cache)
                     return self._send(404, b"not found", "text/plain")
-            if u.path == "/sw.js":  # the phone's service worker, for notifications (no secrets in it)
-                return self._send(200, (HERE / "web" / "sw.js").read_bytes(), STATIC_TYPES[".js"])
             if q.get("t") != token:
                 return self._send(403, b"Open the app with: herdr_loop.py app", "text/plain")
             try:
                 if u.path == "/":
                     html = page_file.read_text().replace("__TOKEN__", token)
                     html = html.replace("__WINDOW__", "true" if MODE["window"] else "false")
-                    html = html.replace("__REMOTE__", "true" if self._remote() else "false")
                     return self._send(200, html.encode(), "text/html; charset=utf-8")
-                if u.path == "/manifest.webmanifest":  # what Add to Home Screen uses
-                    return self._send(200, json.dumps(manifest(token)).encode(), "application/manifest+json")
                 if u.path == "/ws/term":
-                    if self._remote():  # the phone only sees agents' screens (/api/screen); typing stays on the Mac
-                        return self._send(403, b"terminals are view-only on the phone", "text/plain")
                     return self.terminal(q)
-                if u.path == "/api/screen":  # an agent's recent screen as text: the phone's view-only terminal
-                    return self._json(agent_screen(q.get("name", ""), int(q.get("lines") or 200)))
-                if u.path == "/api/phone":  # phone access: Tailscale, the address, notifications (the Mac only)
-                    if self._remote():
-                        return self._send(403, b"forbidden", "text/plain")
-                    return self._json(phone_status(conf))
-                if u.path == "/api/push":  # what a phone needs to turn notifications on
-                    why = P.push_ready()
-                    return self._json({"ready": not why, "msg": why, "key": "" if why else P.public_key(),
-                                       "count": len(P.subscriptions())})
                 if u.path == "/api/ping":
                     return self._json({"ok": True, "pid": os.getpid()})
                 if u.path == "/api/overview":
                     reap()
-                    ph = conf.get("phone") or {}
                     return self._json({"projects": [project_summary(p) for p in project_paths()],
                                        "herdr": dict(HERDR, found=bool(shutil.which("herdr"))),
-                                       "window": MODE["window"], "hold_sec": H.TYPING_HOLD_SEC,
-                                       "phone": {"on": bool(ph.get("on")), "remote": self._remote()}})
+                                       "window": MODE["window"], "hold_sec": H.TYPING_HOLD_SEC})
                 if u.path == "/api/state":
                     repo = known_project(q.get("repo", ""))
                     info = live_info(repo)
@@ -1203,26 +1056,6 @@ def make_handler(conf: dict):
             path = urlsplit(self.path).path
             try:
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
-                if self._remote() and path in MAC_ONLY:
-                    return self._json({"ok": False, "msg": "That can only be done on the Mac."}, 403)
-                if path == "/api/phone/on":
-                    return self._json(phone_on(conf, self.server))
-                if path == "/api/phone/off":
-                    return self._json(phone_off(conf, self.server))
-                if path == "/api/push/subscribe":
-                    return self._json(P.subscribe(body.get("sub") or {}, str(body.get("device", ""))))
-                if path == "/api/push/unsubscribe":
-                    return self._json(P.unsubscribe(str(body.get("endpoint", ""))))
-                if path == "/api/push/test":
-                    return self._json(P.send_all(H.APP_TITLE, "Notifications from Sloop work on this phone.",
-                                                 f"/?t={token}"))
-                if path == "/api/notify":  # a loop's notification, sent on to your phone (see notify_app)
-                    repo = str(body.get("repo", ""))
-                    url = f"/?t={token}" + (f"&repo={quote(repo, safe='')}" if repo else "")
-                    title = H.APP_TITLE + (f" · {Path(repo).name}" if repo else "")
-                    threading.Thread(target=lambda: _try(lambda: P.send_all(title, str(body.get("text", "")), url)),
-                                     daemon=True).start()
-                    return self._json({"ok": True})
                 if path == "/api/projects/add":
                     repo = add_project(str(body.get("path", "")))
                     return self._json({"ok": True, "path": str(repo)})
@@ -1265,7 +1098,7 @@ def make_handler(conf: dict):
 
         # ── a live terminal: WebSocket <-> pty running `herdr agent attach` ──
         def terminal(self, q: dict) -> None:
-            if self._remote() or not self._origin_ok() or self.headers.get("Upgrade", "").lower() != "websocket":
+            if not self._origin_ok() or self.headers.get("Upgrade", "").lower() != "websocket":
                 return self._send(400, b"websocket only", "text/plain")
             repo = known_project(q.get("repo", ""))
             name, label = q.get("name", ""), q.get("label", "")
@@ -1379,8 +1212,8 @@ def ping(port: int, token: str) -> bool:
 def start_server(conf: dict) -> AppServer:
     base = int(H.APP_PORT or 8765)
     ports = [base] + [base + i for i in range(1, 20)]
-    if conf.get("port"):   # the last port first: your phone's address points at it
-        ports = [conf["port"]] + [p for p in ports if p != conf["port"]]
+    if conf.get("port") and conf["port"] not in ports:
+        ports.insert(0, conf["port"])
     srv = None
     for port in ports:
         try:
@@ -1392,11 +1225,8 @@ def start_server(conf: dict) -> AppServer:
         srv = AppServer(("127.0.0.1", 0), make_handler(conf))
     conf.update(port=srv.server_address[1], pid=os.getpid())
     save_conf(conf)
-    SERVER["srv"] = srv
     threading.Thread(target=srv.serve_forever, daemon=True, name="app-server").start()
     threading.Thread(target=lambda: _try(ensure_herdr), daemon=True).start()
-    if MODE["background"]:
-        threading.Thread(target=lambda: _try(lambda: phone_recheck(conf)), daemon=True).start()
     return srv
 
 
@@ -1515,10 +1345,7 @@ def main(argv: list) -> int:
     augment_path()
     conf = load_conf()
     browser, serve_only = "--browser" in argv, "--serve" in argv
-    MODE["background"] = "--background" in argv
     existing = bool(conf.get("port")) and conf.get("pid") != os.getpid() and ping(conf["port"], conf["token"])
-    if not existing and not serve_only and not browser and (conf.get("phone") or {}).get("on"):
-        existing = spawn_background(conf)   # phone access is on: the server outlives the window
     srv = None if existing else start_server(conf)
     url = app_url(conf)
     if serve_only:
