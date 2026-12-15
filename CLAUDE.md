@@ -14,7 +14,7 @@ Three kinds of processes, each independent of the others:
 3. **herdr's server**, which owns the agents' terminals. The agents survive the loop and the app.
 
 ## herdr_loop.py
-- Planner plus teams t1..tN (coder, bugs, science). t1 works in the user's checkout; parallel teams work in git clones under `.herdr-loop/teams/tN` on `loop/<run>-tN`, merged at every checkpoint (conflicts go to t1's coder).
+- Planner plus teams t1..tN (coder, bugs, science). t1 works in the user's checkout; parallel teams work in git clones under `.herdr-loop/teams/tN` on `loop/<run>-tN`, merged at every checkpoint (conflicts go to t1's coder). Merges ignore untracked files in the main checkout (`dirty(untracked=False)`); rollback still counts them, since `reset --hard` would overwrite one.
 - Checkpoint stages: rollback → merge → reviews → planner → apply. PLAN.md has `## Workstream: <name>` sections, and each team gets its own DIRECTIVE.md generated from it. Tags are `hl-<run>-cNN`.
 - Agents get task cards (`*.task.md`) and end their reports with marker lines (STATUS / VERDICT / ASSESSMENT / PLAN, plus ORDER_MET). Malformed output gets one fix request.
 - Messages from the human go to the planner, which writes a reply and `actions.json` (pause, resume, stop, checkpoint, tell, note, order, cancel_order, set checkpoint_every, restart). Standing orders are conditions the agents check, or events.

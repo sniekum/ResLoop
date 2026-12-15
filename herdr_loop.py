@@ -247,9 +247,11 @@ def is_git(cwd: Path) -> bool:
         return False
 
 
-def dirty(cwd: Path) -> bool:
+def dirty(cwd: Path, untracked: bool = True) -> bool:
+    """Uncommitted changes outside the loop's folder. Untracked files count unless untracked=False (a merge leaves
+    them alone, and git refuses one that would overwrite them; a rollback's reset would not)."""
     try:
-        out = git(cwd, "status", "--porcelain")
+        out = git(cwd, "status", "--porcelain", *(() if untracked else ("--untracked-files=no",)))
     except RuntimeError:
         return False
     return any(LOOP not in line for line in out.splitlines())
@@ -2773,7 +2775,7 @@ class Loop:
                     if n:
                         notes.append(n)
                     continue
-                if dirty(self.repo):
+                if dirty(self.repo, untracked=False):
                     notes.append(f"team {tid}'s work ({ws}) wasn't merged: the main checkout has uncommitted changes")
                     continue
                 git(self.repo, "merge", "--no-ff", "--no-edit", "-m",
@@ -2783,6 +2785,10 @@ class Loop:
                 if n:
                     notes.append(n)
             except RuntimeError as e:
+                if "untracked working tree files would be overwritten" in str(e):
+                    notes.append(f"team {tid}'s work ({ws}) wasn't merged: it adds files that are already in the main "
+                                 "checkout, untracked; move them aside and it merges at the next checkpoint")
+                    continue
                 subprocess.run(["git", "merge", "--abort"], cwd=self.repo, capture_output=True)
                 notes.append(f"team {tid}'s work ({ws}) conflicts with the main branch; team t1 will integrate it "
                              "in its next step")

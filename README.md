@@ -133,7 +133,7 @@ Loops started this way show up in the app too. `gui.sh` opens the app and can be
 
 - Team t1 works in your checkout, on the loop's branch.
 - Each parallel team works in its own clone under `.herdr-loop/teams/tN/`, on branch `loop/<run>-tN`. Clones link to your untracked data folders (`SHARE_INTO_TEAMS`) instead of copying them.
-- At every checkpoint, each parallel team's work is merged into your branch and the team's clone is brought up to date. If a merge conflicts, team t1's coder resolves it as part of its next step.
+- At every checkpoint, each parallel team's work is merged into your branch and the team's clone is brought up to date. If a merge conflicts, team t1's coder resolves it as part of its next step. Uncommitted changes to tracked files in your checkout hold the merges until a later checkpoint; untracked files don't, unless a team's work adds a file with the same name.
 - Each checkpoint is tagged `hl-<run>-cNN`, and *Roll back* resets everything to one. The abandoned work is kept under tags, and rollback refuses to run while you have uncommitted changes.
 
 ## The project record (goals, milestones, claims)

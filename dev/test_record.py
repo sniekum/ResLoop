@@ -203,6 +203,53 @@ def unit(code: Path) -> None:
               f"the reporter, {'in a new run' if kind is None else 'after ' + ('an ' if kind == 'agy' else 'a ') + kind + ' one'}: {name}"
               + (", and the old one's pane is named" if note else ""))
 
+    # team merges: an untracked file in the main checkout doesn't block one; a tracked change does; a merge that
+    # would overwrite an untracked file is skipped (and retried at the next checkpoint), not sent to t1 as a conflict
+    class FakeMerge:
+        def __init__(self, repo):
+            self.repo, self.lock, self.events = repo, threading.RLock(), []
+            self.st = {"branch": "main", "teams": {
+                "t1": {"workdir": ".", "integrate": []},
+                "t2": {"workdir": f"{H.LOOP}/teams/t2", "branch": "loop/r-t2", "workstream": "ws"}}}
+
+        def ev(self, msg):
+            self.events.append(msg)
+    for name in ("can_parallel", "team", "team_dir", "sync_clone"):
+        setattr(FakeMerge, name, getattr(H.Loop, name))
+
+    def merge_case(tmp: Path, setup):
+        repo = tmp / "main"
+        repo.mkdir()
+        (repo / "a.txt").write_text("a\n")
+        for args in (["init", "-q", "-b", "main"], ["config", "user.name", "t"], ["config", "user.email", "t@x"],
+                     ["add", "-A"], ["commit", "-q", "-m", "init"]):
+            H.git(repo, *args)
+        H.add_git_exclude(repo, [f"{H.LOOP}/"])
+        wd = repo / H.LOOP / "teams" / "t2"
+        subprocess.run(["git", "clone", "-q", str(repo), str(wd)], check=True, capture_output=True)
+        (wd / "new.txt").write_text("from the team\n")
+        for args in (["config", "user.name", "t"], ["config", "user.email", "t@x"], ["add", "-A"],
+                     ["commit", "-q", "-m", "team work"]):
+            H.git(wd, *args)
+        setup(repo)
+        f, cp = FakeMerge(repo), {}
+        H.Loop.merge_teams(f, cp)
+        return repo, f, " ".join(cp["merge_notes"])
+
+    with tempfile.TemporaryDirectory() as t:
+        repo, f, notes = merge_case(Path(t), lambda r: (r / "notes.txt").write_text("mine\n"))
+        check("was merged" in notes and (repo / "new.txt").exists() and (repo / "notes.txt").read_text() == "mine\n",
+              "a team's work merges with an untracked file in the main checkout, which stays as it was")
+    with tempfile.TemporaryDirectory() as t:
+        repo, f, notes = merge_case(Path(t), lambda r: (r / "a.txt").write_text("edited\n"))
+        check("uncommitted changes" in notes and not (repo / "new.txt").exists()
+              and (repo / "a.txt").read_text() == "edited\n", "a tracked change in the main checkout still blocks a merge")
+    with tempfile.TemporaryDirectory() as t:
+        repo, f, notes = merge_case(Path(t), lambda r: (r / "new.txt").write_text("mine\n"))
+        check("already in the main checkout" in notes and (repo / "new.txt").read_text() == "mine\n"
+              and not f.st["teams"]["t1"]["integrate"] and not (repo / ".git" / "MERGE_HEAD").exists(),
+              "a merge that would overwrite an untracked file is skipped, not sent to t1 as a conflict")
+
 
 # ─────────────────────────────── runs with the stand-in herdr ───────────────────────────────
 class Run:
