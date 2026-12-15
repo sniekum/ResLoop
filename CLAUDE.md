@@ -61,7 +61,7 @@ Three kinds of processes, each independent of the others:
     - With no loop running, `write_record()` writes `research/GOALS.md` and `MILESTONES.md` and commits those two files.
     - With a loop running, the `record_edit` socket command holds a `milestones_replace` (with `base`, like an approved proposal) and a `goals_replace`, applied by `apply_record()` at the next checkpoint. The planner is told.
     - A loop with no record yet also takes the first record this way: `apply_record()` runs when a `milestones_replace` is held, and `record_view` says `held`.
-  - **Its conversation** is the chat in `mode: "record"`: its own threads (`current_record`), `RECORD_INTRO` plus `rules/setup.md`, and the editor's unsaved text sent along (`editor`). Replies carry whole drafts in fenced `goals` / `milestones` blocks (`RECORD_BLOCK`). A draft goes into the editor by itself unless the human has changed the editor since. Imports pass the documents' paths (`files`, kept inside the project).
+  - **Its conversation** is the chat in `mode: "record"`: its own threads (`current_record`), `RECORD_INTRO` plus `rules/setup.md` and `rules/goals-and-milestones.md` (also in the planner's part of the rulebook), and the editor's unsaved text sent along (`editor`). Replies carry whole drafts in fenced `goals` / `milestones` blocks (`RECORD_BLOCK`). A draft goes into the editor by itself unless the human has changed the editor since. Imports pass the documents' paths (`files`, kept inside the project).
 - `alert(msg, notify=False)` logs without a system notification. Notify only for what needs the human.
 - The window's js_api also has `pick_folder`; in a browser, `/api/pick-folder` uses osascript or zenity.
 

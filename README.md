@@ -49,12 +49,15 @@ The agents' rules are Markdown files in `rules/`:
 | `coder.md` | How the coder handles reviews and experiments |
 | `bug-reviewer.md`, `science-reviewer.md` | What each reviewer looks for |
 | `everyone.md` | Evidence standards, and when an agent should stop and ask you |
+| `claims.md`, `milestones.md` | What counts as a claim and when it's supported; how the planner treats the milestones |
+| `goals-and-milestones.md` | How to write the goals and milestones so someone new to the project can follow them (for the planner and the goals-and-milestones editor) |
+| `reporter.md`, `slides-kit.html` | The story the slides tell and how they look; their building blocks |
 
 Edit them freely: each agent picks up the change with its next task, even mid-run. The mechanics the loop depends on (marker lines, file formats, report sections) stay in `herdr_loop.py`. `rules/README.md` has the details. For one project only, add to its `.herdr-loop/NOTES.md`, or tell the planner "from now on, …"; notes override the rules where the two conflict.
 
 ## The app
 
-**Projects** are in the sidebar. Add a folder (usually a git repo) with *Add a project*. Each one shows whether its loop is running, paused, stopped, or waiting for you.
+**Projects** are in the sidebar. Add a folder (usually a git repo) with *Add a project*. Each one shows whether its loop is running, paused, stopped, or waiting for you. The « button folds the sidebar into a narrow strip, which still counts the requests waiting for you.
 
 **Starting and resuming.** For a project with no loop running, the Overview shows either *Resume this run* (with where it got to) or *Start a run*. The form asks what the run should achieve (optional), which goal files to read, whether to work on a new branch, and how often to checkpoint. A new run begins with **checkpoint c00**: the reviewers assess what already exists (README and milestone files, your description, the code, `git log`, earlier runs), then the planner writes the notebook and the first plan. That's how it picks up a project that's partway done.
 
@@ -187,7 +190,7 @@ A project with a record also gets a slide deck that explains it, in the app's **
   - when you *Ask for a change*, such as "add a slide comparing the two ablations".
 
   It changes only the slides whose content changed, and it works on its own, so the teams never wait for it.
-- **What a slide looks like:** a 16:9 page in a calm academic style, built from a small kit of blocks (`rules/slides-kit.html`): cards, boxes joined by arrows, worked examples, takeaway notes, big numbers, bars against a target, tables, claim status chips, math, drawings, and figures already in the repository. A slide that's too full gets smaller text, and past a point a warning. Links to a milestone or a claim open it in the Explorer.
+- **What a slide looks like:** a 16:9 page in a calm academic style, built from a small kit of blocks (`rules/slides-kit.html`): cards, boxes joined by arrows, worked examples, takeaway notes, big numbers, bars against a target, tables, claim status chips, math, drawings, and figures already in the repository. The reporter's rules (`rules/reporter.md`) fix the look: a title that states the point, a few recurring layouts, colors that mean the same thing on every slide, and limits on how much a slide holds. A slide that's too full gets smaller text, and past a point a warning. Links to a milestone or a claim open it in the Explorer.
 - **History:** every version is kept. The tab marks the slides that changed in each one, says what changed, and shows the reporter's note. You can go back to any earlier version.
 - **Print or save as PDF:** in the app's window, this opens the slides in your browser to print.
 - **Where it's kept:** the deck is an HTML file, `.herdr-loop/slides/deck.html` (one `<section>` per slide), with its versions next to it. It's copied into `research/slides/deck.html` and committed with the record at each checkpoint. The app cleans it before showing it: no scripts, and only the kit's classes. Decks made before this format (Markdown) still show as they were.

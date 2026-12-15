@@ -204,6 +204,19 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
         pg.wait_for_timeout(1500)
         pg.screenshot(path=str(out / "agents.png"))
         check(pg.locator(".xterm").count() >= 1, "the Agents tab shows a terminal")
+        check(pg.evaluate("document.querySelector('.brand .logo').naturalWidth") > 0, "the logo shows next to the name")
+        pg.click("#side-toggle")
+        pg.wait_for_timeout(400)
+        check(pg.evaluate("document.querySelector('aside').getBoundingClientRect().width") < 60
+              and not pg.locator("#projects").is_visible(), "the project list folds into a narrow strip")
+        pg.screenshot(path=str(out / "sidebar-folded.png"))
+        pg.reload()
+        pg.wait_for_selector("#side-toggle", timeout=10000)
+        check(pg.locator(".app.side-off").count() == 1, "the folded list stays folded after a reload")
+        pg.click("#side-toggle")
+        pg.wait_for_selector("#projects", state="visible", timeout=5000)
+        pg.wait_for_timeout(400)
+        check(pg.evaluate("document.querySelector('aside').getBoundingClientRect().width") > 200, "and it unfolds again")
         pg.click("#tab-overview")
         pg.click(f'button.proj[data-proj="{fresh}"]')
         pg.wait_for_selector("#new-btn", timeout=20000)
@@ -462,6 +475,12 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     check("sums up the open questions" in pg.locator(".dpage").inner_text()
           and "sums up the open questions" in pg.locator(".slchg").text_content(),
           "a change you ask for reaches the reporter, and the new version says what you asked")
+    pg.click("#tab-agents")
+    pg.wait_for_selector('.ag[data-agent="reporter"]', timeout=20000)
+    rep, heads = pg.locator('.ag[data-agent="reporter"] .an').inner_text(), pg.locator("#alist h3").all_inner_texts()
+    check(rep.startswith("Reporter") and heads[-1] == "Reporter" and heads.count("Planner") == 1,
+          f"the Agents tab lists the reporter as the reporter, not as the planner ({heads}, {rep!r})")
+    pg.click("#tab-slides")
     # the print view: every slide, diagrams drawn, then the print dialog
     pp = browser.new_page(viewport={"width": 1280, "height": 900})
     pp.add_init_script("window.print = () => { window.__printed = true; }")
@@ -613,6 +632,40 @@ def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     check("goals and milestones" in log and "research/MILESTONES.md" in log and "research/GOALS.md" in log
           and "## M4: Robustness" in (fresh / "research" / "MILESTONES.md").read_text(),
           "saving with no loop running writes the record and commits it")
+    # changes waiting for the next checkpoint: grouped by the claim they change, shown by its statement
+    sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=fresh, capture_output=True, text=True).stdout.strip()
+    claims_f, pend_f = fresh / "research" / "claims.jsonl", fresh / ".herdr-loop" / "record-pending.json"
+    claims_before = claims_f.read_text() if claims_f.exists() else None
+    claims_f.write_text(json.dumps({"id": "loss-beats-baseline", "milestone": "M1", "status": "proposed", "evidence": [],
+                                    "history": [], "statement": "The new loss beats the baseline by 3 points."}) + "\n")
+    pend_f.parent.mkdir(exist_ok=True)
+    pend_f.write_text(json.dumps({"events": [
+        {"do": "claim_status", "claim": "loss-beats-baseline", "status": "supported", "why": "Three seeds agree.",
+         "by": "t1-science", "t": 1, "eid": "a"},
+        {"do": "claim_evidence", "claim": "loss-beats-baseline", "ref": sha, "kind": "commit", "by": "t1-coder", "t": 2, "eid": "b"},
+        {"do": "claim_evidence", "claim": "loss-beats-baseline", "ref": "results/acc.csv", "kind": "file", "by": "t1-bugs",
+         "t": 3, "eid": "c"},
+        {"do": "claim_new", "claim": "seeds-agree", "milestone": "M1", "text": "Three seeds agree within half a point.",
+         "by": "t1-coder", "t": 4, "eid": "d"},
+        {"do": "claim_evidence", "claim": "seeds-agree", "ref": "results/seeds.csv", "kind": "file", "by": "t1-coder", "t": 5,
+         "eid": "e"}]}))
+    pg.click("#tab-overview")
+    pg.click("#tab-explorer")
+    pg.wait_for_selector(".pendingbar", timeout=10000)
+    pg.click(".pendingbar summary")
+    txt = pg.locator(".pendingbar").inner_text()
+    check(pg.locator(".pendingbar .pgroup").count() == 2 and "The new loss beats the baseline by 3 points." in txt
+          and "Three seeds agree within half a point." in txt and "A new claim for M1, proposed" in txt
+          and "not yet in the record" not in txt
+          and "Mark it supported. Three seeds agree." in txt and f"2 new pieces of evidence: commit {sha[:8]} (" in txt
+          and "loss-beats-baseline" not in txt,
+          "waiting changes are grouped by the claim they change (a new one with its evidence), shown by its statement, "
+          "with each commit's subject")
+    pend_f.unlink()
+    if claims_before is None:
+        claims_f.unlink()
+    else:
+        claims_f.write_text(claims_before)
     pg.click("[data-reedit]")
     pg.wait_for_selector("#re-ms .mse", timeout=10000)
     check(titles() == ["A trustworthy baseline", "A better loss", "Robustness", "Ablations"], "editing starts from the saved record")
@@ -784,7 +837,7 @@ def explorer_checks(pg, toy: Path, fresh: Path, out: Path) -> None:
           f"M2 shows the parallel team's claims and sub-goal ({pg.locator('.claim').count()} claims; {subs})")
     pg.screenshot(path=str(out / "explorer-m2.png"))
     pg.click('[data-xsel="goals"]')
-    check(pg.locator(".xdetail .katex").count() == 1, "the goals render, with math")
+    check(pg.locator(".xdetail > .prose .katex").count() == 1, "the goals render, with math")
     pg.click('[data-xsel="decisions"]')
     check(pg.locator(".decisions li").count() >= 2, "your decisions are listed")
     pg.click(f'button.proj[data-proj="{fresh}"]')

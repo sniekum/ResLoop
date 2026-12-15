@@ -175,6 +175,19 @@ def unit(code: Path) -> None:
     a, b = Fake(), Fake()
     a.rules, b.rules = H.load_rules(), O.load_rules()
     check(H.protocol_text(a) == O.protocol_text(b), "without a record, PROTOCOL.md is unchanged from the last commit")
+    r = H.load_rules()
+    check(not r["missing"] and "**A milestone is an outcome" in r["goals_milestones"] and "<!--" not in r["goals_milestones"],
+          "the rules include how to write the goals and milestones")
+
+    class FakeRec(Fake):
+        def record_on(self):
+            return True
+    f = FakeRec()
+    f.rules = r
+    text = H.protocol_text(f)
+    check(text.index("### How to write the goals and milestones") > text.index("## PLANNER")
+          and text.index("### How to write the goals and milestones") < text.index("## The project record"),
+          "with a record, the planner's part of the rulebook says how to write milestones")
 
     # the reporter: a run whose reporter was another tool gets a new one of the configured kind, under a new name
     class FakeLoop:

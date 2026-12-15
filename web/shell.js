@@ -29,7 +29,19 @@ function renderSidebar() {
     ok ? "herdr: running" : "herdr: not checked yet"}</span>`;
   const waiting = OV.projects.reduce((n, p) => n + (p.pending || 0), 0);
   document.title = (waiting ? `(${waiting}) ` : "") + "Sloop";
+  const badge = $("#side-badge");   // shown only while the list is hidden
+  badge.textContent = waiting; badge.hidden = !waiting;
+  badge.title = `${waiting} request${waiting === 1 ? "" : "s"} waiting for you`;
+  $("#herdr").title = $("#herdr").textContent;
 }
+function setSide(off) {   // the project list folds into a narrow strip (remembered)
+  $(".app").classList.toggle("side-off", off); store.set("sideOff", off);
+  const b = $("#side-toggle"), t = off ? "Show the project list" : "Hide the project list";
+  b.textContent = off ? "»" : "«"; b.title = t; b.setAttribute("aria-label", t);
+  requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));   // terminals refit once
+}
+$("#side-toggle").onclick = () => setSide(!$(".app").classList.contains("side-off"));
+setSide(store.get("sideOff", false));
 
 // ── header ──
 function headerState() {

@@ -24,7 +24,15 @@ code{font:.86em var(--mono);background:var(--paper);padding:1px 4px;border-radiu
 /* shell */
 .app{display:grid;grid-template-columns:250px minmax(0,1fr);height:100vh}
 aside{background:var(--spine);border-right:1px solid var(--rule);display:flex;flex-direction:column;min-height:0}
-.brand{padding:18px 18px 10px;font-weight:600;font-size:15px}
+.brand{padding:14px 10px 10px 18px;font-weight:600;font-size:15px;display:flex;align-items:center;gap:9px}
+.brand .logo{width:26px;height:26px;flex:none}.brand .bname{flex:1}
+.side-toggle{padding:2px 8px;font-size:16px;line-height:1.2;color:var(--soft)}
+.side-badge{display:none}
+.app.side-off{grid-template-columns:52px minmax(0,1fr)}
+.app.side-off .brand{flex-direction:column;padding:14px 0 10px;gap:10px}
+.app.side-off .bname,.app.side-off .projects,.app.side-off .addp,.app.side-off .herdr span:not(.dot){display:none}
+.app.side-off .herdr{margin-top:auto;justify-content:center;padding:12px 0 16px}
+.app.side-off .side-badge:not([hidden]){display:inline-block;min-width:18px;padding:0 5px;border-radius:9px;background:var(--wait);color:#fff;font-size:12px;text-align:center}
 .projects{list-style:none;margin:0;padding:4px 10px;overflow-y:auto;flex:1}
 .projects li{position:relative}
 .proj{display:block;width:100%;text-align:left;border:none;background:none;border-radius:7px;padding:9px 10px 9px 12px;margin:2px 0}
@@ -261,6 +269,11 @@ button.link:hover{text-decoration:underline}
 .sub{border-left:2px solid var(--rule);padding:6px 0 6px 12px;margin:6px 0}
 .sub summary{color:var(--ink);font-size:14px}.sub .sobj{font-size:14px;color:var(--soft);margin:3px 0 0 18px}
 .pendingbar{background:var(--sheet);border:1px dashed var(--wait);border-radius:8px;padding:8px 12px;margin-bottom:16px}
+ul.pgroups>li.pgroup{display:block;padding:8px 0}ul.pgroups>li.pgroup.prow{display:flex}
+.pgroup .plink{display:flex;gap:8px;align-items:baseline;width:100%;text-align:left;border:none;background:none;padding:0;color:inherit;font:inherit}
+.pgroup button.plink{cursor:pointer}.pgroup button.plink:hover .ptext{text-decoration:underline}
+.pgroup .ptext{flex:1;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.pgroup>ul.plain{margin:4px 0 0 14px}.pgroup>ul.plain li{border-top:none;padding:3px 0;font-size:14px}
 .proposal{border-color:var(--hl);border-width:2px}
 .decisions li{font-size:14px}
 

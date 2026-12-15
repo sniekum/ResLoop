@@ -104,12 +104,47 @@ function proposalsHtml() {
     <div class="row">${running() ? `<button class="primary" data-approve="${esc(p.id)}">Approve</button><button data-reject="${esc(p.id)}">Reject…</button>
       <span class="hint">Approved milestones take effect at the next checkpoint.</span>` : `<span class="hint">Resume the run to approve or reject it.</span>`}</div></section>`).join("");
 }
-function pendingHtml() {
+function pendingHtml() {   // grouped by the claim or milestone they change, each shown by what it says
   const n = XP.pending.length;
   if (!n) return "";
+  const groups = [], byKey = {};
+  for (const c of XP.pending) {
+    const key = ["claim_new", "claim_status", "claim_evidence"].includes(c.do) && c.claim ? "c:" + c.claim
+      : c.do === "milestone_status" && c.milestone ? "m:" + c.milestone : "x:" + groups.length;
+    if (!byKey[key]) groups.push(byKey[key] = {key, items: []});
+    byKey[key].items.push(c);
+  }
   return `<details class="pendingbar" data-open="pending"${xpOpen.has("pending") ? " open" : ""}><summary>${n} change${n === 1 ? " is" : "s are"} waiting for the next checkpoint</summary>
-    <ul class="plain">${XP.pending.map(c => `<li><span class="grow">${esc(pendingText(c))}</span><span class="hint">${esc(whoName(c.by))}</span></li>`).join("")}</ul>
+    <ul class="plain pgroups">${groups.map(pendingGroup).join("")}</ul>
     <div class="hint">The record changes only at checkpoints, while every team is paused, so a step never sees it half-changed.</div></details>`;
+}
+const pendWho = (cs) => `<span class="hint">${esc([...new Set(cs.map(c => whoName(c.by)))].join(", "))}</span>`;
+const pendRow = (html, cs) => `<li><span class="grow">${html}</span>${pendWho(cs)}</li>`;
+function pendingGroup(g) {
+  const c0 = g.items[0], kind = g.key.slice(0, 2);
+  if (kind === "c:") {
+    const id = c0.claim, cl = XP.claims[id], nw = g.items.find(c => c.do === "claim_new");
+    const head = cl ? `<button class="plink" data-xclaim="${esc(id)}">${pill("cs-" + cl.status, CL_STATUS[cl.status] || cl.status)}<span class="ptext">${mdInline(cl.statement)}</span></button>`
+      : `<div class="plink">${pill("cs-proposed", "New")}<span class="ptext">${nw ? mdInline(nw.text || id) : `A claim not yet in the record (<code>${esc(id)}</code>)`}</span></div>`;
+    const lines = [];
+    if (nw) lines.push(pendRow(`A new claim for ${esc(nw.milestone || "a milestone")}, proposed`, [nw]));
+    for (const c of g.items.filter(c => c.do === "claim_status"))
+      lines.push(pendRow(`Mark it <strong>${esc((CL_STATUS[c.status] || c.status).toLowerCase())}</strong>${c.why ? ". " + esc(c.why) : ""}`, [c]));
+    const ev = g.items.filter(c => c.do === "claim_evidence");
+    if (ev.length) lines.push(pendRow(`${ev.length === 1 ? "New evidence" : ev.length + " new pieces of evidence"}: ${ev.map(evidenceText).join("; ")}`, ev));
+    return `<li class="pgroup">${head}<ul class="plain">${lines.join("")}</ul></li>`;
+  }
+  if (kind === "m:") {
+    const m = XP.milestones.find(x => x.id === c0.milestone);
+    return `<li class="pgroup"><button class="plink" data-xsel="${esc(c0.milestone)}"><span class="ptext"><strong>${esc(c0.milestone)}</strong> ${esc(m ? m.title : "")}</span></button>
+      <ul class="plain">${g.items.map(c => pendRow(`Set it to <strong>${esc((MS_STATUS[c.status] || c.status).toLowerCase())}</strong>${c.why ? ". " + esc(c.why) : ""}`, [c])).join("")}</ul></li>`;
+  }
+  return `<li class="pgroup prow"><span class="grow">${esc(pendingText(c0))}</span>${pendWho([c0])}</li>`;
+}
+function evidenceText(c) {
+  if (c.kind === "commit") return `commit <code>${esc(String(c.ref).slice(0, 8))}</code>${c.subject ? ` (${esc(c.subject)})` : ""}`;
+  if (c.kind === "result") return `experiment <code>${esc(c.ref)}</code>`;
+  return `<code>${esc(c.ref)}</code>`;
 }
 
 function pendingText(c) {
@@ -218,8 +253,9 @@ function unlinkedHtml() {
 
 // ── actions ──
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-xsel],[data-challenge],[data-approve],[data-reject]"); if (!b) return;
+  const b = e.target.closest("[data-xsel],[data-xclaim],[data-challenge],[data-approve],[data-reject]"); if (!b) return;
   const d = b.dataset;
+  if (d.xclaim) { xpFocus = d.xclaim; renderExplorer(); return; }
   if (d.xsel) { xpSel = d.xsel; store.set("xp:" + SEL, xpSel); renderExplorer(); $("#explorer .xdetail").scrollTop = 0; return; }
   if (d.challenge) {
     const why = await ask({title: "Challenge this claim?", body: `<p>It's marked <strong>contested</strong> at the next checkpoint, and the planner is told why, so the teams can work out what would settle it.</p><p>What makes you doubt it?</p>`, input: "", ok: "Challenge"});

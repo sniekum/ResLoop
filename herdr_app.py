@@ -662,7 +662,9 @@ def chat_prompt(th: dict, first: bool) -> str:
     if first and th.get("mode") == "record":
         rules = H.load_rules()
         parts += [RECORD_INTRO.format(task=RECORD_TASKS.get(th.get("task", ""), RECORD_TASKS["setup"])),
-                  "## How to go about it\n\n" + rules["setup"], "## How to write for them\n\n" + rules["writing"]]
+                  "## How to go about it\n\n" + rules["setup"],
+                  "## How to write the goals and milestones\n\n" + rules["goals_milestones"],
+                  "## How to write for them\n\n" + rules["writing"]]
         if th.get("files"):
             parts.append("The documents to import:\n" + "\n".join(f"- `{f}`" for f in th["files"]))
     elif first:
