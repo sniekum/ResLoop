@@ -392,6 +392,9 @@ RULES = {
     "planner:c1": "PLAN:baseline=M1,ablation=M2|MILESTONE_STATUS: M2: active: the ablation starts"
                   "|MILESTONE_NOTE: M1: The baseline reaches 90% with one seed; two more seeds are next."
                   "|MILESTONE_CHECK: M1: 1: partly: One of the three seeds has run."
+                  "|FINDING_SET: M1: base-works: The baseline holds up on data it never saw."
+                  "|FINDING_WHY: base-works: It is what the first criterion asks for."
+                  "|FINDING_CLAIMS: base-works: base-acc"
                   "|PROPOSE:add a milestone that checks the results replicate",
     "t2-coder:*": "CLAIM_NEW: M2: abl-{step}: Removing the attention layer drops accuracy"
                   "|CLAIM_EVIDENCE: abl-{step}: work/t2-coder-{step}.txt: The ablation's log",
@@ -425,7 +428,14 @@ def record_api_checks(app: App, toy: Path, fresh: Path) -> None:
           and (m1.get("checks") or [None])[0] and m1["checks"][0].get("state") == "partly" and m1["checks"][1] is None,
           f"M1: where it stands, and the mark on its first criterion ({m1.get('checks')})")
     check(m1["steps"] >= 4 and any(v["subgoals"][k]["team"] == "t2" for k in v["milestones"][1]["subgoals"]),
-          "steps and the parallel team's sub-goals are tied to their milestones")
+          "steps and the parallel team's work are tied to their milestones")
+    f = v.get("findings", {}).get("base-works", {})
+    check(m1.get("findings") == ["base-works"] and f.get("status") == "established" and f.get("claims") == ["base-acc"]
+          and m1.get("unplaced") == ["split-clean"], f"M1's finding, established by its claim; split-clean isn't under one ({m1.get('unplaced')})")
+    check(len(m1.get("now", [])) == 1 and v["subgoals"][m1["now"][0]]["status"] == "active", "M1 knows the work under way on it now")
+    o = b.get("origin") or [{}]
+    check(o[0].get("title") == "Get the baseline right" and o[0].get("team") == "t1" and 1 in o[0].get("steps", []),
+          f"base-acc knows the work it came from ({o})")
     check(len(v["proposals"]) == 1 and v["proposals"][0]["diff"] == [
         {"id": "M9", "change": "added", "title": "Added by the planner", "fields": []}], "the proposal and what it adds")
     check(app.get("/api/record?repo=" + urllib.request.quote(str(fresh))) == {"on": False, "candidates": ["MILESTONES.md", "README.md"]},
@@ -801,6 +811,9 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     check(pg.locator(".fe.step").count() >= 4 and pg.locator(".fe.cp").count() >= 2
           and pg.locator(".fe.step .mschip").count() >= 4, "the feed shows steps with their milestones, and checkpoints")
     check("Waiting for your answer" in pg.locator(".fe.ask").first.inner_text(), "the open question is in the feed")
+    check("Get the baseline right" in pg.locator(".fe.step .ws").all_inner_texts()
+          and "Get the baseline right" in pg.locator(".team .ws").all_inner_texts(),
+          "steps in the feed and the team cards name the work in plain words")
     check(pg.locator(".fe:has-text('You changed the record')").count() == 1, "your challenge of a claim is in the feed")
     pg.select_option("#f-team", "t2")
     pg.wait_for_function("() => [...document.querySelectorAll('.fe.step .fteam')].every(x => x.textContent === 't2')",
@@ -836,9 +849,27 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
 def explorer_checks(pg, toy: Path, fresh: Path, out: Path) -> None:
     pg.click(f'button.proj[data-proj="{toy}"]')
     pg.click("#tab-explorer")
-    pg.wait_for_selector(".xp .claim", timeout=20000)
+    pg.wait_for_selector(".xp .finding", timeout=20000)
     check(pg.locator(".xi.sel").inner_text().startswith("M1"), "the Explorer opens on the active milestone")
+    check("1 finding" in pg.locator(".xi.sel").inner_text() and "a team on it now" in pg.locator(".xi.sel").inner_text(),
+          f"the list counts M1's findings and the team on it ({pg.locator('.xi.sel').inner_text()!r})")
+    fd = pg.locator('.finding[data-finding="base-works"]')
+    check("Established" in fd.locator(":scope > .chead .pill").inner_text() and "the first criterion" in fd.locator(":scope > .cwhy").inner_text()
+          and pg.locator(".xdetail .sub").count() == 0 and "Sub-goals" not in pg.locator(".xdetail").inner_text(),
+          "M1 shows its finding first, established, with why it matters; there's no sub-goals section")
+    check(pg.locator('.xdetail > .claim[data-claim="split-clean"]').count() == 1
+          and "Not under a finding yet" in pg.locator(".xdetail").inner_text(), "a claim under no finding is listed apart")
+    now = pg.locator(".stands ul.now li")
+    check(now.count() == 1 and "Get the baseline right" in now.inner_text() and "team t1" in now.inner_text(),
+          f"M1 says what's being worked on now ({now.all_inner_texts()})")
+    now.locator("[data-work]").click()
+    pg.wait_for_selector("#dlg[open]")
+    check("The directive the team got" in pg.locator("#dlg-body").inner_text(), "clicking the work shows its directive")
+    pg.click("#dlg-ok")
+    fd.locator(":scope > details > summary").click()
     claim = pg.locator('.claim[data-claim="base-acc"]')
+    check("Get the baseline right" in claim.locator(".corigin").inner_text() and "team t1" in claim.locator(".corigin").inner_text(),
+          f"a claim under the finding says which work it came from ({claim.locator('.corigin').inner_text()!r})")
     check("the held-out split is clean" in claim.locator(".cwhy").inner_text(), "a claim says why it's supported")
     claim.locator("summary").click()
     pg.wait_for_timeout(300)
@@ -854,8 +885,6 @@ def explorer_checks(pg, toy: Path, fresh: Path, out: Path) -> None:
     pg.click("#dlg-ok")
     check("two more seeds are next" in pg.locator(".stands").inner_text() and pg.locator("ul.crit .ck-partly").count() == 1,
           "M1's page says where it stands, and marks the progress of its first criterion")
-    subs = pg.locator(".xdetail .sub summary strong").all_inner_texts()
-    check(len(subs) == 3 and set(subs) == {"Get the baseline right"}, f"M1 lists its three sub-goals, in plain words ({subs})")
     claim.locator(".askit").click()
     check("About the claim" in pg.locator("#chat-about").inner_text() and pg.locator("#chat").is_visible(),
           "Ask on a claim opens the chat about it")
@@ -884,9 +913,9 @@ def explorer_checks(pg, toy: Path, fresh: Path, out: Path) -> None:
     check("Contested" in claim.locator(".pend").inner_text(), "challenging a claim holds 'contested' for the checkpoint")
     pg.click('[data-xsel="M2"]')
     pg.wait_for_selector(".xh .mid:text('M2')", timeout=5000)
-    subs = pg.locator(".sub").all_inner_texts()
-    check(pg.locator(".claim").count() >= 1 and any("team t2" in x for x in subs),
-          f"M2 shows the parallel team's claims and sub-goal ({pg.locator('.claim').count()} claims; {subs})")
+    now = pg.locator(".stands ul.now li").all_inner_texts()
+    check(pg.locator(".claim.pending-new").count() >= 1 and any("team t2" in x for x in now),
+          f"M2 shows the parallel team's waiting claims and its work ({pg.locator('.claim').count()} claims; {now})")
     pg.screenshot(path=str(out / "explorer-m2.png"))
     q = pg.locator('.xi[data-xsel="goals"] .xq')
     check("beat the baseline on held-out data?" in q.inner_text() and q.locator(".katex").count() == 1,

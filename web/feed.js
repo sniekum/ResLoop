@@ -82,7 +82,7 @@ function entryHtml(e) {
       const res = e.results || [], com = e.commits || [], rec = e.record || [];
       const bits = [com.length && plural(com.length, "commit"), res.length && plural(res.length, "experiment"), rec.length && plural(rec.length, "change") + " to the record"].filter(Boolean);
       return `<article class="fe step${isNew}"><div class="fhead"><span class="fteam">${esc(e.team)}</span><strong>Step ${esc(e.step)}</strong>
-          <span class="ws">${esc(e.workstream || "")}</span>${msChip(e.milestone)}${st ? `<span class="spill ${e.status === "DIRECTIVE_DONE" ? "good" : ""}">${esc(st)}</span>` : ""}${v}${time}${askBtn("step", e.n)}</div>
+          <span class="ws" title="${esc(e.workstream || "")}">${esc(e.plain || e.workstream || "")}</span>${msChip(e.milestone)}${st ? `<span class="spill ${e.status === "DIRECTIVE_DONE" ? "good" : ""}">${esc(st)}</span>` : ""}${v}${time}${askBtn("step", e.n)}</div>
         ${longProse(key, e.summary)}
         ${bits.length ? det(key + "d", bits.join(" · "), `
           ${com.length ? `<ul class="flist">${com.map(c => `<li><code>${esc(c.slice(0, 7))}</code> ${esc(c.slice(8))}</li>`).join("")}</ul>` : ""}
@@ -95,7 +95,7 @@ function entryHtml(e) {
       return `<article class="fe cp${isNew}"><div class="fhead"><span class="cpmark">Checkpoint ${esc(cpName(e.id))}</span>
           <span class="hint">${esc(e.reason || "")}</span>${e.plan === "COMPLETE" ? `<span class="spill good">Objective met</span>` : ""}${time}</div>
         ${longProse(key, e.digest)}
-        ${teams.length ? `<ul class="flist">${teams.map(([t, w]) => `<li><span class="fteam">${esc(t)}</span> ${esc(w.workstream || "")} ${msChip(w.milestone)}${w.new_directive ? ` <span class="hint">new directive ${esc(w.directive || "")}</span>` : ""}</li>`).join("")}</ul>` : ""}
+        ${teams.length ? `<ul class="flist">${teams.map(([t, w]) => `<li><span class="fteam">${esc(t)}</span> <span title="${esc(w.workstream || "")}">${esc(w.plain || w.workstream || "")}</span> ${msChip(w.milestone)}${w.new_directive ? ` <span class="hint">new directive ${esc(w.directive || "")}</span>` : ""}</li>`).join("")}</ul>` : ""}
         ${(e.merge_notes || []).length ? `<ul class="flist hint">${e.merge_notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
         ${(e.record || []).length ? det(key + "r", `The project record: ${plural(e.record.length, "change")} applied`, `<ul class="flist">${e.record.map(l => `<li>${esc(recordLineText(l))}</li>`).join("")}</ul>`) : ""}
       </article>`;

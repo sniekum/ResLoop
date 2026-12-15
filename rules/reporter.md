@@ -9,7 +9,7 @@
   4. The key concepts, each with a picture: what the objects are and where things happen.
   5. One or two running examples: concrete inputs, traced through the method on later slides too.
   6. The method: a diagram of the whole first, then a slide for each idea in it.
-  7. What works: the main findings, each slide headed by its takeaway, with its numbers and the claims behind it.
+  7. What works: the main findings (the record's findings, in `CLAIMS.md` above each milestone's claims), each slide headed by its takeaway, with its numbers and the claims behind it.
   8. What broke, and why: failures and bottlenecks explained, not just reported, and what they taught.
   9. An honest scorecard: what's supported, uncertain and failed, side by side. Never hide a contested or refuted claim.
   10. What's under way now, and the roadmap: every milestone with its status.

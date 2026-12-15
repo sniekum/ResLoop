@@ -18,7 +18,7 @@ These files are the judgment part of the agents' rulebook: how they write for yo
 | `coder.md` | How the coder works |
 | `bug-reviewer.md` | What the bug reviewer looks for |
 | `science-reviewer.md` | What the science reviewer looks for |
-| `claims.md` | What counts as a claim, and when one is supported (only in projects with a project record) |
+| `claims.md` | What counts as a claim, when to propose one, and when one is supported (only in projects with a project record) |
 | `milestones.md` | How the planner treats the milestones (only in projects with a project record) |
 | `objective-and-milestones.md` | How to write the scientific objective and milestones so someone new to the project can follow them: for the planner's proposals and the app's objective-and-milestones editor (only in projects with a project record) |
 | `reporter.md` | How the reporter builds and updates the slides: the story they tell, and how they look (in the reporter's task card, not the rulebook) |

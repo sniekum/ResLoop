@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -176,6 +177,57 @@ def unit(code: Path) -> None:
                               "history": []}], H.parse_milestones(MILESTONES))
     check("## M1: A trustworthy baseline" in md and "**acc-90** (supported)" in md and "file `a.txt`" in md
           and "## M8: (not in MILESTONES.md)" in md, "CLAIMS.md groups claims by milestone")
+    # findings: the planner's ideas over the claims
+    ch, pr = H.parse_record_lines("FINDING_SET: m1: base-works: The baseline works: on held-out data\n"
+                                  "FINDING_WHY: base-works: It meets criterion 1.\n"
+                                  "FINDING_CLAIMS: base-works: acc-90, Z;acc-91  acc-90\n"
+                                  "FINDING_DROP: old-idea: folded into base-works\nFINDING_CLAIMS: Big Idea: acc-90\n"
+                                  "FINDING_CLAIMS: x: not an id!\n")
+    check([c["key"] for c in ch] == ["FINDING_SET", "FINDING_WHY", "FINDING_CLAIMS", "FINDING_DROP"]
+          and (ch[0]["milestone"], ch[0]["finding"], ch[0]["text"]) == ("M1", "base-works", "The baseline works: on held-out data")
+          and ch[2]["claims"] == ["acc-90", "z", "acc-91"] and ch[3]["why"] == "folded into base-works" and len(pr) == 2,
+          "finding lines are read (a claim list by commas, semicolons or spaces); bad ids are problems")
+    cl = {"a": {"status": "supported"}, "b": {"status": "proposed"}, "c": {"status": "contested"}, "d": {"status": "retracted"}}
+    check([H.finding_status({"claims": x}, cl) for x in (["a"], ["a", "b"], ["a", "c"], ["d"], ["a", "d"], [])]
+          == ["established", "emerging", "in_question", "unsupported", "established", "unsupported"]
+          and H.finding_status({"claims": ["a"], "dropped": True}, cl) == "dropped", "a finding's status follows from its claims")
+    claims = {"acc-90": {"id": "acc-90", "milestone": "M1", "statement": "s", "status": "supported", "evidence": [], "history": []},
+              "loose": {"id": "loose", "milestone": "M1", "statement": "u", "status": "proposed", "evidence": [], "history": []}}
+    fs = {}
+    for line in ("FINDING_SET: M1: base-works: The baseline works.", "FINDING_WHY: base-works: It meets criterion 1.",
+                 "FINDING_CLAIMS: base-works: acc-90"):
+        H.Loop.apply_change(None, dict(H.parse_record_lines(line)[0][0], by="planner", checkpoint=1), claims, "", [], {}, fs)
+    f = fs.get("base-works", {})
+    check(f.get("statement") == "The baseline works." and f.get("why") == "It meets criterion 1." and f.get("claims") == ["acc-90"]
+          and [h["what"] for h in f.get("history", [])] == ["set", "claims"] and f["history"][0]["checkpoint"] == 1,
+          "applying finding lines builds the finding, with its history")
+    try:
+        H.Loop.apply_change(None, H.parse_record_lines("FINDING_CLAIMS: base-works: nope")[0][0], claims, "", [], {}, fs)
+        bad = False
+    except ValueError:
+        bad = True
+    check(bad and fs["base-works"]["claims"] == ["acc-90"], "a finding can't rest on a claim that doesn't exist")
+    H.Loop.apply_change(None, H.parse_record_lines("FINDING_DROP: base-works: wrong")[0][0], claims, "", [], {}, fs)
+    dropped = fs["base-works"].get("dropped") and fs["base-works"].get("drop_why") == "wrong"
+    H.Loop.apply_change(None, H.parse_record_lines("FINDING_SET: M1: base-works: It works after all.")[0][0], claims, "", [], {}, fs)
+    check(dropped and not fs["base-works"]["dropped"] and H.placed_claims(fs.values()) == {"acc-90"},
+          "a dropped finding comes back when it's set again")
+    A = types.SimpleNamespace
+    probs = [H.Loop.record_problem(None, A(role=r), H.parse_record_lines(x)[0][0], {"M1"}, set(claims), {"base-works"})
+             for r, x in (("coder", "FINDING_SET: M1: f: x"), ("planner", "FINDING_WHY: nope: x"),
+                          ("planner", "FINDING_CLAIMS: base-works: acc-90, gone"), ("planner", "FINDING_SET: M4: f: x"),
+                          ("planner", "FINDING_CLAIMS: base-works: acc-90, loose"))]
+    check(probs[0] and "can't write FINDING_SET" in probs[0] and "no finding nope" in probs[1] and "no claim gone" in probs[2]
+          and "no milestone M4" in probs[3] and probs[4] is None,
+          "only the planner writes findings, over findings and claims that exist, under milestones that exist")
+    md = H.render_claims_md(list(claims.values()), H.parse_milestones(MILESTONES), list(fs.values()))
+    check(md.startswith("# Findings and claims") and "### Findings\n\n- **base-works** (established): It works after all." in md
+          and "  - Why it matters: It meets criterion 1.\n  - Claims: acc-90" in md
+          and md.index("### Findings") < md.index("### Claims") and "**loose** (proposed): u\n  - Not under a finding yet." in md,
+          "CLAIMS.md lists each milestone's findings before its claims, and marks claims not under one")
+    check(H.render_claims_md(list(claims.values()), H.parse_milestones(MILESTONES)).count("Not under a finding") == 0,
+          "with no findings at all, CLAIMS.md doesn't nag about them")
+    check("FINDING" not in H.strip_markers("x\nFINDING_SET: M1: a: b\nFINDING_CLAIMS: a: b"), "finding lines stay out of summaries")
     check("STATUS" not in H.strip_markers("x\nCLAIM_NEW: M1: a: b\nSTATUS: STEP_DONE") and
           "CLAIM_NEW" not in H.strip_markers("x\nCLAIM_NEW: M1: a: b"), "record lines stay out of summaries")
 
@@ -395,6 +447,9 @@ def run_with_record(tmp: Path, code: Path, py: str) -> None:
         "t1-bugs:2": "NEEDS_HUMAN: which benchmark should the baseline use?",
         "planner:c1": "PLAN:baseline=M1,ablation=M2|MILESTONE_STATUS: M2: active: the ablation starts"
                       "|MILESTONE_NOTE: M1: One seed so far: 90% held out. Two more seeds are next."
+                      "|FINDING_SET: M1: base-works: The baseline holds up on data it never saw."
+                      "|FINDING_WHY: base-works: It is what the first criterion asks for."
+                      "|FINDING_CLAIMS: base-works: base-acc"
                       "|MILESTONE_CHECK: M1: 1: partly: One of the three seeds has run."
                       "|PROPOSE:add a milestone that checks the results replicate",
         "t2-coder:*": "CLAIM_NEW: M2: abl-{step}: Removing the attention layer drops accuracy"
@@ -484,6 +539,22 @@ def run_with_record(tmp: Path, code: Path, py: str) -> None:
     check("dropped a record line" not in log, "no record line had to be dropped after the fix")
     cmd = text(rd / "CLAIMS.md")
     check("**base-acc** (contested)" in cmd and "## M2: An ablation" in cmd, "CLAIMS.md is written")
+    fj = {f["id"]: f for f in jsonl(rd / "findings.jsonl")}
+    bw = fj.get("base-works", {})
+    check(bw.get("claims") == ["base-acc"] and bw.get("why") == "It is what the first criterion asks for."
+          and bw["history"][0].get("by") == "planner" and "**base-works** (in question)" in cmd,
+          "the planner's finding is in findings.jsonl and CLAIMS.md (in question: its claim was contested)")
+    cards = sorted((p / ".herdr-loop" / "checkpoints").glob("c*/planner.task.md"))
+    c2 = text(cards[-1]) if cards else ""
+    check("Claims not under a finding yet" in c2 and "`abl-" in c2 and "`base-acc`" not in c2.split("Claims not under a finding yet")[1].split("\n- ")[0],
+          "the planner's last checkpoint card lists the claims not under a finding (the ablation's, not the baseline's)")
+    rv = load(code / "herdr_loop.py", "hl_rv").record_view(p)
+    m1v = next(m for m in rv["milestones"] if m["id"] == "M1")
+    check(m1v["findings"] == ["base-works"] and rv["findings"]["base-works"]["status"] == "in_question"
+          and "base-acc" not in m1v["unplaced"], "the Explorer gets M1's finding with its status, and its claim is placed")
+    ba = rv["claims"]["base-acc"]
+    check(ba["origin"] and ba["origin"][0]["team"] == "t1" and 1 in ba["origin"][0]["steps"],
+          "a claim knows the work it came from (team t1, step 1)")
     ms = {m["id"]: m for m in load(code / "herdr_loop.py", "hl_x").parse_milestones(text(rd / "MILESTONES.md"))}
     check(ms.get("M1", {}).get("status") == "done" and ms.get("M2", {}).get("status") == "active",
           "milestone statuses were set by the planner")

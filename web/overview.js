@@ -23,7 +23,7 @@ function renderDash(s) {
     }).join("");
     const notes = (t.error ? `<div class="note bad">Stopped by an error: ${esc(t.error)}. Check its agents' terminals, then press Resume.</div>` : "")
       + (t.wait ? `<div class="note">Waiting on a background job to finish. <button class="quiet" data-wake="${t.id}">Stop waiting</button></div>` : "");
-    return `<div class="team"><div class="thead"><strong>${t.id}</strong><span class="ws">${esc(t.workstream || "no workstream yet")}</span>
+    return `<div class="team"><div class="thead"><strong>${t.id}</strong><span class="ws" title="${esc(t.workstream || "")}">${esc(t.plain || t.workstream || "no workstream yet")}</span>
       <span class="tstep">${t.step ? "step " + t.step + ", " : ""}${t.parked ? "holding" : phaseText[t.phase] || t.phase}</span></div>
       <ul class="agents">${agents}</ul>${notes}</div>`;
   }).join("") || `<div class="team">No teams yet; the planner sets them up at the first checkpoint.</div>`;

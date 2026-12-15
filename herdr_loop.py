@@ -163,10 +163,13 @@ RECORD_DIR = "research"  # the project record, in the repository: scientific obj
 OBJECTIVE_FILE, OLD_OBJECTIVE_FILE = "OBJECTIVE.md", "GOALS.md"  # the objective was called "the goals" until Dec 2026
 MILESTONE_STATUSES = ("planned", "active", "done", "blocked", "dropped")
 CLAIM_STATUSES = ("proposed", "supported", "contested", "refuted", "retracted")
-RECORD_KEYS = ("CLAIM_NEW", "CLAIM_EVIDENCE", "CLAIM_STATUS", "MILESTONE_STATUS", "MILESTONE_NOTE", "MILESTONE_CHECK")
+RECORD_KEYS = ("CLAIM_NEW", "CLAIM_EVIDENCE", "CLAIM_STATUS", "MILESTONE_STATUS", "MILESTONE_NOTE", "MILESTONE_CHECK",
+               "FINDING_SET", "FINDING_WHY", "FINDING_CLAIMS", "FINDING_DROP")
 RECORD_CAN = {"CLAIM_NEW": ("coder", "science", "planner"), "CLAIM_EVIDENCE": ("coder", "bugs", "science"),
               "MILESTONE_STATUS": ("planner",), "MILESTONE_NOTE": ("planner",),
-              "MILESTONE_CHECK": ("planner",)}  # who may write each record line (CLAIM_STATUS: CLAIM_STATUS_CAN)
+              "MILESTONE_CHECK": ("planner",), "FINDING_SET": ("planner",), "FINDING_WHY": ("planner",),
+              "FINDING_CLAIMS": ("planner",), "FINDING_DROP": ("planner",)}  # who may write each record line
+#                                                                                 (CLAIM_STATUS: CLAIM_STATUS_CAN)
 CHECK_STATES = ("met", "partly", "open", "moot")  # the progress of a milestone's "Done when" criterion
 CLAIM_STATUS_CAN = {"supported": ("science",), "refuted": ("science",), "proposed": ("science",),
                     "contested": ("science", "bugs"), "retracted": ("coder", "science", "planner")}
@@ -313,7 +316,8 @@ def read_marker(path: Path, key: str, since=None):
 def strip_markers(text: str) -> str:
     return "\n".join(l for l in text.splitlines() if not re.match(
         r"^\W*(STATUS|VERDICT|ASSESSMENT|PLAN|ORDER_MET|WAIT_FOR|CLAIM_NEW|CLAIM_EVIDENCE|CLAIM_STATUS|"
-        r"MILESTONE_STATUS|MILESTONE_NOTE|MILESTONE_CHECK)\s*:", l)).strip()
+        r"MILESTONE_STATUS|MILESTONE_NOTE|MILESTONE_CHECK|FINDING_SET|FINDING_WHY|FINDING_CLAIMS|FINDING_DROP)\s*:",
+        l)).strip()
 
 
 def section(text: str, title: str) -> str:
@@ -547,7 +551,7 @@ def parse_record_lines(text: str):
             continue
         key, rest = m.group(1), m.group(2)
         n = {"CLAIM_NEW": 3, "CLAIM_EVIDENCE": 3, "CLAIM_STATUS": 3, "MILESTONE_STATUS": 3, "MILESTONE_NOTE": 2,
-             "MILESTONE_CHECK": 4}[key]
+             "MILESTONE_CHECK": 4, "FINDING_SET": 3, "FINDING_WHY": 2, "FINDING_CLAIMS": 2, "FINDING_DROP": 2}[key]
         parts = [x.strip() for x in rest.split(":", n - 1)]
         if len(parts) < n or not all(parts):
             problems.append((line, "it doesn't match the format in PROTOCOL.md (every part is required)"))
@@ -563,10 +567,22 @@ def parse_record_lines(text: str):
             c.update(milestone=parts[0].upper(), text=parts[1])
         elif key == "MILESTONE_CHECK":
             c.update(milestone=parts[0].upper(), n=parts[1], state=parts[2].lower(), why=parts[3])
+        elif key == "FINDING_SET":
+            c.update(milestone=parts[0].upper(), finding=parts[1].lower(), text=parts[2])
+        elif key == "FINDING_WHY":
+            c.update(finding=parts[0].lower(), text=parts[1])
+        elif key == "FINDING_CLAIMS":
+            c.update(finding=parts[0].lower(), claims=list(dict.fromkeys(
+                x.lower() for x in re.split(r"[,;\s]+", parts[1]) if x)))
+        elif key == "FINDING_DROP":
+            c.update(finding=parts[0].lower(), why=parts[1])
         else:
             c.update(milestone=parts[0].upper(), status=parts[1].lower(), why=parts[2])
-        if "claim" in c and not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,79}", c["claim"]):
+        ok_id = re.compile(r"[a-z0-9][a-z0-9._-]{0,79}")
+        if "claim" in c and not ok_id.fullmatch(c["claim"]) or any(not ok_id.fullmatch(x) for x in c.get("claims", [])):
             problems.append((line, "a claim id is short, lowercase, with dashes instead of spaces"))
+        elif "finding" in c and not ok_id.fullmatch(c["finding"]):
+            problems.append((line, "a finding id is short, lowercase, with dashes instead of spaces"))
         elif "milestone" in c and not re.fullmatch(r"M\d+", c["milestone"]):
             problems.append((line, "a milestone is named by its id, like M2"))
         elif key == "CLAIM_STATUS" and c["status"] not in CLAIM_STATUSES:
@@ -582,19 +598,50 @@ def parse_record_lines(text: str):
     return changes, problems
 
 
-def render_claims_md(claims: list, milestones: list) -> str:
-    """CLAIMS.md: the claims grouped by milestone, for people and agents (claims.jsonl holds the same data)."""
+def finding_status(f: dict, claims: dict) -> str:
+    """A finding's status follows from its claims: established when they're all supported, in question when one is
+    contested or refuted, emerging while some are only proposed; unsupported with no live claim; or dropped."""
+    if f.get("dropped"):
+        return "dropped"
+    st = {claims[i]["status"] for i in f.get("claims", []) if i in claims and claims[i]["status"] != "retracted"}
+    return ("unsupported" if not st else "in_question" if st & {"contested", "refuted"} else
+            "established" if st == {"supported"} else "emerging")
+
+
+def placed_claims(findings) -> set:
+    """The ids of the claims under a finding that hasn't been dropped."""
+    return {i for f in findings if not f.get("dropped") for i in f.get("claims", [])}
+
+
+def render_claims_md(claims: list, milestones: list, findings: list = ()) -> str:
+    """CLAIMS.md: each milestone's findings, then its claims, for people and agents (findings.jsonl and claims.jsonl
+    hold the same data)."""
     titles = {m["id"]: m["title"] for m in milestones}
     by_ms: dict = {}
     for c in claims:
         by_ms.setdefault(c["milestone"], []).append(c)
-    L = ["# Claims", "", "_The loop writes this file at each checkpoint, from `claims.jsonl`. Don't edit it: claims "
-         "change through record lines in the agents' reports._", ""]
-    for mid in [m["id"] for m in milestones] + sorted(k for k in by_ms if k not in titles):
-        if mid not in by_ms:
+    f_ms: dict = {}
+    for f in findings:
+        if not f.get("dropped"):
+            f_ms.setdefault(f["milestone"], []).append(f)
+    by_id, placed = {c["id"]: c for c in claims}, placed_claims(findings)
+    L = ["# Findings and claims", "", "_The loop writes this file at each checkpoint, from `findings.jsonl` and "
+         "`claims.jsonl`. Don't edit it: they change through record lines in the agents' reports._", ""]
+    for mid in [m["id"] for m in milestones] + sorted(k for k in set(by_ms) | set(f_ms) if k not in titles):
+        if mid not in by_ms and mid not in f_ms:
             continue
         L += [f"## {mid}: {titles.get(mid, '(not in MILESTONES.md)')}", ""]
-        for c in by_ms[mid]:
+        if f_ms.get(mid):
+            L += ["### Findings", ""]
+            for f in f_ms[mid]:
+                L.append(f"- **{f['id']}** ({finding_status(f, by_id).replace('_', ' ')}): {f['statement']}")
+                if f.get("why"):
+                    L.append(f"  - Why it matters: {f['why']}")
+                L.append("  - Claims: " + (", ".join(f.get("claims", [])) or "none yet"))
+            L.append("")
+        if by_ms.get(mid):
+            L += ["### Claims", ""]
+        for c in by_ms.get(mid, []):
             L.append(f"- **{c['id']}** ({c['status']}): {c['statement']}")
             if c.get("evidence"):
                 L.append("  - Evidence: " + "; ".join(
@@ -603,10 +650,22 @@ def render_claims_md(claims: list, milestones: list) -> str:
             if last and last.get("why"):
                 who = "imported from the project's documents" if last.get("by") == "import" else f"by {last.get('by', '?')}"
                 L.append(f"  - Latest: {last['status']}, {who}: {last['why']}")
+            if findings and c["id"] not in placed and c["status"] != "retracted":
+                L.append("  - Not under a finding yet.")
         L.append("")
-    if not claims:
-        L.append("No claims yet.")
+    if not claims and not f_ms:
+        L.append("No findings or claims yet.")
     return "\n".join(L).rstrip() + "\n"
+
+
+def directive_plain(loop_dir: Path, directive, team) -> dict:
+    """The planner's words for the human about a team's directive (its `### In plain words` section): a title and
+    a summary, or {} if it has none."""
+    if not directive or not team:
+        return {}
+    body = read_text(loop_dir / "directives" / f"{directive}-{team}.md")
+    plain = [x.strip().lstrip("-* ").strip() for x in heading_body(body, "In plain words").splitlines() if x.strip()]
+    return {"title": plain[0].rstrip(".:"), "summary": " ".join(plain[1:])} if plain else {}
 
 
 def clip_words(text: str, n: int) -> str:
@@ -781,8 +840,20 @@ def feed_view(repo: Path, team: str = "", kind: str = "", milestone: str = "", l
     hit = _feed_cache.get(str(p))
     if not hit or hit[0] != key:
         rows = jsonl_dicts(p)
+        plain = {}  # the planner's title for each directive, in place of the workstream's short name
+
+        def title(d, tid):
+            if (d, tid) not in plain:
+                plain[(d, tid)] = directive_plain(p.parent, d, tid).get("title")
+            return plain[(d, tid)]
         for i, e in enumerate(rows):
             e["n"] = i
+            if e.get("kind") == "step" and title(e.get("directive"), e.get("team")):
+                e["plain"] = title(e.get("directive"), e.get("team"))
+            elif e.get("kind") == "checkpoint":
+                for tid, w in (e.get("teams") or {}).items():
+                    if isinstance(w, dict) and title(w.get("directive"), tid):
+                        w["plain"] = title(w.get("directive"), tid)
         asked = {}
         for e in rows:
             if e.get("kind") == "question":
@@ -828,6 +899,7 @@ def record_view(repo: Path) -> dict:
     ms = parse_milestones(read_text(p.milestones))
     ids = {m["id"] for m in ms}
     claims = {c["id"]: c for c in jsonl_dicts(p.claims) if c.get("id") and c.get("milestone")}
+    findings = {f["id"]: f for f in jsonl_dicts(p.findings) if f.get("id") and f.get("milestone")}
     results = {str(r["id"]): r for r in jsonl_dicts(p.results) if r.get("id") is not None}
     try:
         pend = json.loads(p.pending.read_text()).get("events", [])
@@ -875,9 +947,7 @@ def record_view(repo: Path) -> dict:
         body = read_text(p.directives / f"{key}.md")
         s["objective"] = first_line_of(body, "Objective")
         s["done_when"] = heading_body(body, "Done when")
-        plain = [x.strip().lstrip("-* ").strip() for x in heading_body(body, "In plain words").splitlines() if x.strip()]
-        if plain:  # the planner's words for the human: a title, then a sentence or two
-            s["title"], s["summary"] = plain[0].rstrip(".:"), " ".join(plain[1:])
+        s.update(directive_plain(p.root, s["directive"], s["team"]))  # the planner's words for the human
     for i, key in enumerate(order):  # a directive from before the planner named milestones: its workstream's later one
         s = subs[key]
         if not s["milestone"]:
@@ -888,7 +958,8 @@ def record_view(repo: Path) -> dict:
 
     def brief(c):  # a held change, for showing as "waiting for the next checkpoint"
         out = {k: c.get(k) for k in ("do", "line", "by", "t", "team", "step", "claim", "milestone", "status", "why", "text",
-                                     "ref", "kind", "shows", "n", "state", "answer", "proposal", "qid") if c.get(k) is not None}
+                                     "ref", "kind", "shows", "n", "state", "answer", "proposal", "qid", "finding", "claims")
+               if c.get(k) is not None}
         if out.get("do") == "claim_evidence":
             source(out)
         return out
@@ -914,13 +985,42 @@ def record_view(repo: Path) -> dict:
                 subjects[sha] = git(repo, "log", "-1", "--format=%s", sha)
             except RuntimeError:
                 subjects[sha] = None
+    # where a claim came from: the work (a team's directive) of the step that proposed it, or that linked its evidence
+    step_work, team_steps = {}, {}
+    for f in feed:
+        if f.get("kind") == "step" and f.get("directive") and f.get("team"):
+            key = f"{f['directive']}-{f['team']}"
+            step_work[(f["team"], f.get("step"))] = key
+            team_steps.setdefault(f["team"], []).append((f.get("t") or 0, key))
+
+    def origin(c):
+        works = {}
+        for x in (c.get("history") or [])[:1] + c.get("evidence", []):
+            tid = x.get("team")
+            key = step_work.get((tid, x.get("step"))) if x.get("step") is not None else None
+            if not key and tid:  # at a checkpoint: the team's work up to then
+                before = [k for t, k in team_steps.get(tid, []) if t <= (x.get("t") or 0)]
+                key = before[-1] if before else None
+            if key in subs:
+                w = works.setdefault(key, {"work": key, "title": subs[key].get("title") or subs[key].get("workstream")
+                                           or subs[key]["directive"], "team": subs[key]["team"], "steps": []})
+                if x.get("step") is not None and x["step"] not in w["steps"]:
+                    w["steps"].append(x["step"])
+        return [dict(w, steps=sorted(w["steps"])) for w in works.values()]
     for c in claims.values():
         c["badges"] = claim_badges(c, results)
         for e in c.get("evidence", []):
             source(e)
         c["pending"] = [brief(x) for x in pend if x.get("claim") == c["id"] and x.get("do") != "claim_new"]
+        c["origin"] = origin(c)
     new_claims = [dict(brief(x), id=x["claim"], statement=x.get("text"), status="proposed", pending_new=True)
                   for x in pend if x.get("do") == "claim_new"]
+    for f in findings.values():
+        f["status"] = finding_status(f, claims)
+        f["pending"] = [brief(x) for x in pend if x.get("finding") == f["id"]]
+    new_findings = [dict(brief(x), id=x["finding"], statement=x.get("text"), status="new", pending_new=True)
+                    for x in pend if x.get("do") == "finding_set" and x.get("finding") not in findings]
+    placed = placed_claims(findings.values())
     progress = load_json(p.progress, {})
     for m in ms:
         pr = progress.get(m["id"]) or {}
@@ -928,7 +1028,11 @@ def record_view(repo: Path) -> dict:
         m["checks"] = [(pr.get("checks") or {}).get(d) for d in m["done_when"]]  # by the criterion's text
         m["claims"] = [c["id"] for c in claims.values() if c["milestone"] == m["id"]]
         m["new_claims"] = [c for c in new_claims if c["milestone"] == m["id"]]
+        m["findings"] = [f["id"] for f in findings.values() if f["milestone"] == m["id"]]
+        m["new_findings"] = [f for f in new_findings if f["milestone"] == m["id"]]
+        m["unplaced"] = [i for i in m["claims"] if i not in placed and claims[i]["status"] != "retracted"]
         m["subgoals"] = [k for k in order if subs[k]["milestone"] == m["id"]]
+        m["now"] = [k for k in m["subgoals"] if subs[k]["status"] == "active"]  # being worked on now
         m["steps"] = sum(1 for f in feed if f.get("kind") == "step" and f.get("milestone") == m["id"])
         m["pending"] = [brief(x) for x in pend if x.get("milestone") == m["id"] and x.get("do") == "milestone_status"]
         m["decisions"] = [d for d in decisions if d.get("milestone") == m["id"]][-20:]
@@ -941,7 +1045,7 @@ def record_view(repo: Path) -> dict:
     proposals = [dict(x, diff=milestones_diff(x.get("base", ""), x.get("text", "")))
                  for x in st.get("proposals", []) if x.get("status") == "pending"]
     return {
-        "on": True, "goals": read_text(p.objective), "milestones_text": read_text(p.milestones), "milestones": ms, "claims": claims, "subgoals": subs,
+        "on": True, "goals": read_text(p.objective), "milestones_text": read_text(p.milestones), "milestones": ms, "claims": claims, "findings": findings, "subgoals": subs,
         "pending": [brief(x) for x in pend], "decisions": decisions[-50:], "proposals": proposals,
         "unlinked": {
             "steps": [dict({k: f.get(k) for k in ("team", "step", "workstream", "directive", "t")},
@@ -1067,6 +1171,7 @@ class Paths:
         self.milestones = self.record / "MILESTONES.md"
         self.claims = self.record / "claims.jsonl"
         self.claims_md = self.record / "CLAIMS.md"
+        self.findings = self.record / "findings.jsonl"  # the planner's findings, each over the claims that support it
         self.decisions = self.record / "decisions.jsonl"
         self.progress = self.record / "progress.json"  # the planner's marks: where each milestone stands, its criteria
         self.pending = self.root / "record-pending.json"  # record changes held for the next checkpoint
@@ -1114,7 +1219,7 @@ def protocol_text(L: "Loop") -> str:
 The project's scientific objective, milestones and claims live in `{RECORD_DIR}/`, in the repository. Read them; **never edit or commit anything in `{RECORD_DIR}/`**. The loop updates it at every checkpoint from the record lines in your reports.
 - `{OBJECTIVE_FILE}`: the scientific objective: the question, why it matters, what success looks like, how the work is done, and the terms it uses.
 - `MILESTONES.md`: milestones `M1`, `M2`, …, each with a status, an objective and "done when" criteria.
-- `CLAIMS.md`: the claims so far, grouped by milestone, with their status and evidence (`claims.jsonl` has the same data).
+- `CLAIMS.md`: for each milestone, its findings (what the project has learned, each over the claims that support it), then its claims, with their status and evidence (`findings.jsonl` and `claims.jsonl` have the same data).
 - `decisions.jsonl`: the human's answers to questions, and changes to the milestones, with reasons.
 
 {r['claims']}
@@ -1127,11 +1232,16 @@ To change the record, put record lines in a `## Record` section of your report, 
     MILESTONE_STATUS: <milestone>: <status>: <one-line reason>
     MILESTONE_NOTE: <milestone>: <where it stands, in one to three plain sentences>
     MILESTONE_CHECK: <milestone>: <a "Done when" criterion's number, from 1>: <{' | '.join(CHECK_STATES)}>: <one plain sentence>
+    FINDING_SET: <milestone>: <finding-id>: <the finding, in one or two plain sentences> (a new finding, or new wording for one)
+    FINDING_WHY: <finding-id>: <why it matters, in one plain sentence, naming the "Done when" criterion it bears on if any>
+    FINDING_CLAIMS: <finding-id>: <claim-id>, <claim-id>, … (the claims it rests on; this replaces its list)
+    FINDING_DROP: <finding-id>: <why: wrong, or folded into another finding>
 - A claim id is short, lowercase, with dashes (for example `heldout-acc-beats-baseline`). A new claim needs a new id; put its CLAIM_NEW line before any other line about it.
 - The last part of a CLAIM_EVIDENCE line is for the human, who reads it under the claim with the source a click away: say what this source shows for the claim, in plain words and with the numbers that matter (for example: `Random directions of the same size changed the answer on only 4% of held-out inputs.`). Linking a source again replaces that sentence.
 - Claim statuses: {', '.join(CLAIM_STATUSES)}. A new claim starts as proposed. Who may set each status: {can_st}.
 - Who may write each kind: {can}; CLAIM_STATUS as above.
 - Milestone statuses: {', '.join(MILESTONE_STATUSES)}. MILESTONE_NOTE replaces the milestone's "Where it stands" line; MILESTONE_CHECK marks how one of its "Done when" criteria is going (met, partly met, not yet, or no longer needed), with the reason. The human reads both at the top of the milestone's page.
+- A finding's status follows from its claims: established when they're all supported, emerging while some are only proposed, in question when one is contested or refuted. Findings are the planner's; the others read them in `CLAIMS.md`.
 - Changes take effect at the next checkpoint. Until then, refer to the claims you created by their ids; the loop checks every line and asks you to fix any that are wrong.
 """ if rec else ""
     milestone_fmt = "### Milestone (the id of the milestone it advances, e.g. M2)\n" if rec else ""
@@ -1144,11 +1254,12 @@ To change the record, put record lines in a `## Record` section of your report, 
     owns = ("owns the plan (`PLAN.md`) and `NOTEBOOK.md`, keeps the milestones' status up to date in the project "
             "record, and proposes changes to the milestones" if rec else
             "owns the objective, the milestones, `NOTEBOOK.md` and the plan (`PLAN.md`)")
-    notebook = ("progress with evidence, findings, decisions, open questions (the objective, milestones and claims are "
+    notebook = ("progress with evidence, decisions, open questions (the objective, milestones, findings and claims are "
                 f"in `{RECORD_DIR}/`)" if rec else
                 "the objective, milestones and their status, findings with evidence, decisions, open questions")
     planner_rec = (f"\n{r['milestones']}\n- **Milestones:** tie each workstream to the milestone it advances (`### Milestone` "
-                   "in PLAN.md). Set milestone statuses with MILESTONE_STATUS lines. To change the milestones "
+                   "in PLAN.md). Set milestone statuses with MILESTONE_STATUS lines, and keep the findings with "
+                   "FINDING lines. To change the milestones "
                    "themselves, write a proposal (your checkpoint task card says where); the human approves or "
                    "rejects it.\n\n### How to write the objective and milestones\n" + r["goals_milestones"]) if rec else ""
     return f"""\
@@ -1909,6 +2020,9 @@ class Loop:
                 continue
         return out
 
+    def load_findings(self) -> dict:
+        return {f["id"]: f for f in jsonl_dicts(self.p.findings) if f.get("id") and f.get("milestone")}
+
     def pending_record(self) -> list:
         try:
             return json.loads(self.p.pending.read_text()).get("events", [])
@@ -1938,7 +2052,7 @@ class Loop:
             return "commit"
         return None
 
-    def record_problem(self, a: Agent, c: dict, milestones: set, claims: set):
+    def record_problem(self, a: Agent, c: dict, milestones: set, claims: set, findings: set = frozenset()):
         key = c["key"]
         if key == "CLAIM_STATUS":
             who = CLAIM_STATUS_CAN.get(c["status"], ())
@@ -1958,6 +2072,12 @@ class Loop:
                    "CLAIM_STATUS for the existing one"
         if key in ("CLAIM_EVIDENCE", "CLAIM_STATUS") and c["claim"] not in claims:
             return f"there's no claim {c['claim']} (a new claim needs a CLAIM_NEW line first)"
+        if key in ("FINDING_WHY", "FINDING_CLAIMS", "FINDING_DROP") and c["finding"] not in findings:
+            return f"there's no finding {c['finding']} (a new finding needs a FINDING_SET line first)"
+        if key == "FINDING_CLAIMS":
+            unknown = [x for x in c["claims"] if x not in claims]
+            if unknown:
+                return f"there's no claim {', '.join(unknown)}"
         if key == "CLAIM_EVIDENCE":
             c["kind"] = self.evidence_kind(c["ref"], a.cwd)
             if not c["kind"]:
@@ -1968,16 +2088,19 @@ class Loop:
         """The record lines in a report -> (changes ready to hold, [(line, problem)])."""
         changes, problems = parse_record_lines(text)
         milestones = {m["id"] for m in self.milestones()}
-        claims = set(self.load_claims()) | {e["claim"] for e in self.pending_record()
-                                            if e.get("do") == "claim_new" and e.get("src") != src}
+        held = [e for e in self.pending_record() if e.get("src") != src]
+        claims = set(self.load_claims()) | {e["claim"] for e in held if e.get("do") == "claim_new"}
+        findings = set(self.load_findings()) | {e["finding"] for e in held if e.get("do") == "finding_set"}
         ok = []
         for c in changes:
-            why = self.record_problem(a, c, milestones, claims)
+            why = self.record_problem(a, c, milestones, claims, findings)
             if why:
                 problems.append((c["line"], why))
                 continue
             if c["do"] == "claim_new":
                 claims.add(c["claim"])
+            elif c["do"] == "finding_set":
+                findings.add(c["finding"])
             ok.append(dict(c, by=a.label, role=a.role, src=src, t=time.time(), eid=secrets.token_hex(6), **where))
         return ok, problems
 
@@ -2000,9 +2123,11 @@ class Loop:
         if changes:
             self.ev(f"{a.label}: {len(changes)} record change(s) held for the next checkpoint")
 
-    def apply_change(self, c: dict, claims: dict, ms_text: str, decisions: list, progress: dict) -> str:
-        """Apply one held change to the claims, decisions and progress marks (in place) and to the milestones text
-        (returned)."""
+    def apply_change(self, c: dict, claims: dict, ms_text: str, decisions: list, progress: dict,
+                     findings: dict = None) -> str:
+        """Apply one held change to the claims, findings, decisions and progress marks (in place) and to the
+        milestones text (returned)."""
+        findings = {} if findings is None else findings
         do = c["do"]
         stamp = {"by": c.get("by", "human"), "t": c.get("t", time.time())}
         stamp.update({k: c[k] for k in ("team", "step", "checkpoint") if c.get(k) is not None})
@@ -2026,6 +2151,28 @@ class Loop:
             else:
                 cl["status"] = c["status"]
                 cl["history"].append(dict(stamp, status=c["status"], why=c["why"]))
+        elif do == "finding_set":  # a new finding, or new wording (or milestone) for one; it revives a dropped one
+            f = findings.get(c["finding"])
+            if not f:
+                f = findings[c["finding"]] = {"id": c["finding"], "milestone": c["milestone"], "statement": "", "why": "",
+                                              "claims": [], "history": []}
+            f.update(milestone=c["milestone"], statement=c["text"], dropped=False)
+            f["history"].append(dict(stamp, what="set", text=c["text"]))
+        elif do in ("finding_why", "finding_claims", "finding_drop"):
+            f = findings.get(c["finding"])
+            if not f:
+                raise ValueError(f"there's no finding {c['finding']}")
+            if do == "finding_why":
+                f["why"] = c["text"]
+            elif do == "finding_claims":
+                unknown = [x for x in c["claims"] if x not in claims]
+                if unknown:
+                    raise ValueError(f"there's no claim {', '.join(unknown)}")
+                f["claims"] = list(c["claims"])
+                f["history"].append(dict(stamp, what="claims", claims=list(c["claims"])))
+            else:
+                f.update(dropped=True, drop_why=c["why"])
+                f["history"].append(dict(stamp, what="dropped", why=c["why"]))
         elif do == "milestone_note":  # where it stands: in MILESTONES.md, and when it was said in progress.json
             ms_text = set_milestone_field(ms_text, c["milestone"], "Where it stands", c["text"])
             progress.setdefault(c["milestone"], {})["stands"] = stamp
@@ -2073,6 +2220,8 @@ class Loop:
         ms_text, goals, decisions, skipped = ms_old, goals_old, [], []
         progress = load_json(self.p.progress, {})
         progress_old = json.dumps(progress, sort_keys=True)
+        findings = self.load_findings()
+        findings_old = json.dumps(findings, sort_keys=True)
         for c in changes:
             try:
                 if c.get("do") == "goals_replace":
@@ -2080,7 +2229,7 @@ class Loop:
                     decisions.append({"by": c.get("by", "human"), "t": c.get("t", time.time()), "kind": "goals_changed",
                                       "why": c.get("why", "")})
                     continue
-                ms_text = self.apply_change(c, claims, ms_text, decisions, progress)
+                ms_text = self.apply_change(c, claims, ms_text, decisions, progress, findings)
             except (ValueError, KeyError) as e:
                 skipped.append(f"{c.get('line') or c.get('do')}: {e}")
         self.p.record.mkdir(exist_ok=True)
@@ -2092,6 +2241,8 @@ class Loop:
             self.p.objective.write_text(goals)
         if json.dumps(progress, sort_keys=True) != progress_old:
             save_json(self.p.progress, progress)
+        if json.dumps(findings, sort_keys=True) != findings_old:
+            self.p.findings.write_text("".join(json.dumps(f) + "\n" for f in findings.values()))
         was = {m["id"]: m.get("status") for m in parse_milestones(ms_old)}
         newly_done = [m["id"] for m in parse_milestones(ms_text) if m.get("status") == "done" and was.get(m["id"]) != "done"]
         if decisions:
@@ -2104,7 +2255,7 @@ class Loop:
             md_deck = self.p.record_deck.with_name("deck.md")  # the Markdown deck it replaces
             if md_deck.exists():
                 md_deck.unlink()
-        md = render_claims_md(list(claims.values()), parse_milestones(ms_text))
+        md = render_claims_md(list(claims.values()), parse_milestones(ms_text), list(findings.values()))
         if read_text(self.p.claims_md) != md:
             self.p.claims_md.write_text(md)
         with self.lock:
@@ -2681,6 +2832,19 @@ class Loop:
             L += self.record_lines(a) + [f"- The human's decisions so far: `{self.R(a, self.p.decisions)}`"
                                          if self.p.decisions.exists() else None]
             held = self.pending_record()
+            claims, findings = self.load_claims(), self.load_findings()
+            placed = placed_claims(findings.values())
+            loose = [c for c in claims.values() if c["id"] not in placed and c["status"] != "retracted"] + [
+                {"id": c["claim"], "milestone": c.get("milestone"), "status": "new", "statement": c.get("text", "")}
+                for c in held if c.get("do") == "claim_new"]
+            if findings:
+                L.append(f"- The findings so far are in `{self.R(a, self.p.claims_md)}`, above each milestone's claims.")
+            if loose:
+                L.append("- Claims not under a finding yet: place each under a finding with FINDING_CLAIMS (a new "
+                         "finding if none fits), or ask the science reviewer to merge or withdraw it if it repeats "
+                         "another:")
+                L += [f"  - `{c['id']}` ({c['milestone']}, {c['status']}): {clip_words(c['statement'], 200)}"
+                      for c in loose[:40]]
             if held:
                 L.append("- Record changes from the agents and the human since the last checkpoint (the loop applies "
                          "them when this checkpoint finishes):")
@@ -2694,8 +2858,8 @@ class Loop:
               f"- {cap} The first workstream goes to team t1 (the main checkout). Keep a workstream's name to let its "
               "team continue; drop it to end it. Parallelize only genuinely independent, substantial work.", ""]
         L += self.orders_block()
-        notebook = ("Progress with evidence, Findings, Decisions, Open questions; the objective, milestones and claims are "
-                    f"in `{RECORD_DIR}/`, so refer to them by id instead of copying them" if rec else
+        notebook = ("Progress with evidence, Decisions, Open questions; the objective, milestones, findings and claims "
+                    f"are in `{RECORD_DIR}/`, so refer to them by id instead of copying them" if rec else
                     "Objective, Milestone status, Progress with evidence, Findings, Decisions, Open questions")
         L += ["## Do, in order",
               f"1. {'Create' if not self.p.notebook.exists() else 'Update'} `{self.R(a, self.p.notebook)}` (sections: "
@@ -2715,8 +2879,11 @@ class Loop:
             f"`## For the human`: the checkpoint digest: Context, what we learned, what changed in the plan and why, "
             f"and what each team does next. {self.reminder}",
             "`## For the team`: your reasoning, including where you overruled a reviewer and why",
-            *(["`## Record`: MILESTONE_STATUS lines for milestones whose status changed, and any claims you propose "
-               "or retract (only if any)", "`## Milestone proposal`: only if you propose new milestones"]
+            *(["`## Record`: a MILESTONE_NOTE line, and MILESTONE_CHECK lines for criteria whose progress changed, for "
+               "the active milestone; MILESTONE_STATUS lines for milestones whose status changed; FINDING_SET, "
+               "FINDING_WHY, FINDING_CLAIMS and FINDING_DROP lines so that every live claim sits under a finding that "
+               "still says what the project has learned; and any claims you propose or retract",
+               "`## Milestone proposal`: only if you propose new milestones"]
               if rec else [])])
         return "\n".join([x for x in L if x is not None]) + "\n"
 
@@ -3598,6 +3765,7 @@ class Loop:
                 if not t.get("active"):
                     continue
                 teams.append({"id": tid, "workstream": t.get("workstream"), "directive": t.get("directive"),
+                              "plain": directive_plain(self.p.root, t.get("directive"), tid).get("title"),
                               "phase": t["phase"], "step": t.get("step") or t.get("last_step"),
                               "steps_since_cp": t.get("steps_since_cp", 0), "wait": t.get("wait"),
                               "error": t.get("error"), "parked": bool(self.parked.get(tid)),

@@ -400,3 +400,17 @@ ul.crit li{display:grid;grid-template-columns:108px minmax(0,1fr);gap:10px;align
 details.gone{margin:10px 0}details.gone > summary{font-size:13px;color:var(--soft)}
 .sub .raw{margin:6px 0 4px 18px;padding:6px 10px;border-left:2px solid var(--rule)}.sub .raw .prose{font-size:14px}
 .term{text-decoration:underline dotted var(--soft);text-underline-offset:3px;cursor:help}
+/* findings: what the project has learned, over the claims it rests on */
+.finding{border:1px solid var(--rule);border-radius:10px;padding:12px 16px;margin:10px 0;background:var(--sheet)}
+.finding.fs-established{border-left:4px solid var(--good)}.finding.fs-in_question{border-left:4px solid var(--hl)}
+.finding.fs-emerging{border-left:4px solid var(--work)}.finding.fs-dropped{opacity:.7}.finding.pending-new{border-style:dashed}
+.finding .fstate{font-family:var(--prose);font-size:17px;font-weight:600;line-height:1.45}
+.finding > details{margin-top:8px}.finding > details > summary{font-size:13px;color:var(--soft)}
+.finding > details .claim{margin:8px 0 8px 6px}
+.pill.fs-established{color:var(--sheet);background:var(--good);border-color:var(--good)}
+.pill.fs-in_question{color:var(--hlink);background:var(--hl);border-color:var(--hl)}
+.pill.fs-emerging{color:var(--work);border-color:var(--work)}
+.pill.fs-dropped{text-decoration:line-through;text-decoration-color:var(--rule)}
+.corigin{font-size:13.5px;margin:4px 0 2px;color:var(--soft)}.corigin .lbl{font-size:12px;font-weight:600;margin-right:5px}
+.stands .now-lbl{margin-top:10px}
+ul.now{list-style:none;margin:2px 0 0;padding:0}ul.now li{padding:3px 0}ul.now .askit{margin-left:6px}

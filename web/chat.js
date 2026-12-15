@@ -28,7 +28,19 @@ function aboutItem(kind, id) {   // {label, detail}: what the model is told the 
     L.push(`Claim \`${c.id}\` under milestone ${c.milestone}${m ? ` (“${m.title}”)` : ""}. Status: ${c.status}.`, `Statement: ${c.statement}`);
     if (c.evidence.length) L.push("Evidence:", ...c.evidence.map(e => `- ${e.kind} \`${e.ref}\`${e.shows ? `: ${e.shows}` : ""}`));
     L.push("History:", ...c.history.map(h => `- ${h.status}, by ${whoName(h.by)}${where(h)}, ${when(h.t)}${h.why ? `: ${h.why}` : ""}`));
+    if ((c.origin || []).length) L.push("It came from:", ...c.origin.map(o => `- “${o.title}” (team ${o.team}'s work, directive file .herdr-loop/directives/${o.work}.md${o.steps.length ? `, steps ${o.steps.join(", ")}` : ""})`));
+    const under = Object.values(XP.findings || {}).filter(f => f.claims.includes(c.id));
+    if (under.length) L.push("It supports the findings:", ...under.map(f => `- [${f.status}] ${f.statement}`));
     return {label: `the claim “${clip(c.statement, 70)}”`, detail: L.join("\n")};
+  }
+  if (kind === "finding" && XP && (XP.findings || {})[id]) {
+    const f = XP.findings[id], m = XP.milestones.find(x => x.id === f.milestone);
+    L.push(`Finding \`${f.id}\` under milestone ${f.milestone}${m ? ` (“${m.title}”)` : ""}: what the project has learned, written by the planner. Status: ${f.status} (it follows from its claims).`,
+      `Statement: ${f.statement}`);
+    if (f.why) L.push(`Why it matters: ${f.why}`);
+    if (f.dropped) L.push(`Dropped: ${f.drop_why || ""}`);
+    L.push("The claims it rests on:", ...f.claims.map(k => XP.claims[k] ? `- \`${k}\` [${XP.claims[k].status}] ${XP.claims[k].statement}` : `- \`${k}\``));
+    return {label: `the finding “${clip(f.statement, 70)}”`, detail: L.join("\n")};
   }
   if (kind === "milestone" && XP) {
     const m = XP.milestones.find(x => x.id === id); if (!m) return null;
@@ -38,19 +50,21 @@ function aboutItem(kind, id) {   // {label, detail}: what the model is told the 
     if (m.done_when.length) L.push("Done when:", ...m.done_when.map((d, i) => `- ${d}${m.checks && m.checks[i] ? ` [${m.checks[i].state}: ${m.checks[i].why}]` : ""}`));
     if (m.depends_on) L.push(`Depends on: ${m.depends_on}`);
     if (m.notes.length) L.push("Notes:", ...m.notes);
-    if (m.claims.length) L.push("Its claims:", ...m.claims.map(k => `- [${XP.claims[k].status}] ${XP.claims[k].statement}`));
-    if (m.subgoals.length) L.push("Its sub-goals (the teams' directives, in .herdr-loop/directives/):", ...m.subgoals.map(k => { const s = XP.subgoals[k]; return `- ${k} (${s.status}): ${s.summary || s.objective || s.workstream || ""}`; }));
+    const fs = (m.findings || []).map(k => XP.findings[k]).filter(f => !f.dropped);
+    if (fs.length) L.push("Its findings:", ...fs.map(f => `- [${f.status}] ${f.statement} (claims: ${f.claims.join(", ")})`));
+    if (m.claims.length) L.push("Its claims:", ...m.claims.map(k => `- \`${k}\` [${XP.claims[k].status}] ${XP.claims[k].statement}`));
+    if ((m.now || []).length) L.push("Being worked on now (the teams' directives, in .herdr-loop/directives/):", ...m.now.map(k => { const s = XP.subgoals[k]; return `- ${k}: ${s.title || s.workstream || ""}${s.summary ? ` — ${s.summary}` : ""}`; }));
     return {label: `milestone ${m.id}, “${clip(m.title, 60)}”`, detail: L.join("\n")};
   }
   if (kind === "goals" && XP) return {label: "the project's scientific objective", detail: "The scientific objective, from research/OBJECTIVE.md:\n\n" + XP.goals};
   if (kind === "subgoal" && XP && XP.subgoals[id]) {
     const s = XP.subgoals[id];
-    L.push(`A sub-goal: team ${s.team}'s directive ${s.directive} (workstream \`${s.workstream || "?"}\`) toward milestone ${s.milestone || "none"}. Status: ${s.status}; ${s.steps} steps so far.`,
+    L.push(`A piece of the teams' work: team ${s.team}'s directive ${s.directive} (workstream \`${s.workstream || "?"}\`) toward milestone ${s.milestone || "none"}. Status: ${s.status}; ${s.steps} steps so far.`,
       `The directive is in .herdr-loop/directives/${s.id}.md.`);
     if (s.summary) L.push(`In plain words: ${s.summary}`);
     if (s.objective) L.push(`Objective: ${s.objective}`);
     if (s.done_when) L.push(`Done when:\n${s.done_when}`);
-    return {label: `the sub-goal “${clip(s.title || s.workstream || s.directive, 60)}”`, detail: L.join("\n")};
+    return {label: `the work “${clip(s.title || s.workstream || s.directive, 60)}”`, detail: L.join("\n")};
   }
   if (kind === "slide" && SL) {
     const sl = slList(SL), x = sl[+id]; if (!x) return null;
