@@ -1,11 +1,11 @@
-// The goals-and-milestones editor (from the Explorer): a form with a card per milestone, a Markdown view, and a
+// The objective-and-milestones editor (from the Explorer): a form with a card per milestone, a Markdown view, and a
 // conversation with a model that drafts them (the chat's "record" mode in herdr_app.py). Saving goes through the loop
 // when one is running (it applies the change at the next checkpoint); otherwise the files are written and committed.
 let RE = null;   // {repo, task, goals, preamble, ms: [...], raw: null | Markdown text, touched, problem, saved}
 let RC = null, rcSig = "", rcPoll = null, reCheckT = null;
 const RE_STATUS = ["planned", "active", "done", "blocked", "dropped"];
-const RE_TITLE = {setup: "Set up the goals and milestones", import: "Import your goals and milestones",
-                  write: "Set up the goals and milestones", edit: "Edit the goals and milestones"};
+const RE_TITLE = {setup: "Set up the scientific objective and milestones", import: "Import your objective and milestones",
+                  write: "Set up the scientific objective and milestones", edit: "Edit the objective and milestones"};
 const blankMs = (n) => ({id: "M" + n, title: "", status: n === 1 ? "active" : "planned", objective: "", done_when: "", depends_on: "", source: "", stands: "", notes: ""});
 const lines = (s) => String(s || "").split("\n").map(x => x.trim()).filter(Boolean);
 
@@ -39,7 +39,7 @@ async function openRecordEditor(task, {files = [], start = ""} = {}) {
   const saved = {goals: XP && XP.on ? XP.goals : "", milestones: XP && XP.on ? XP.milestones_text : ""};
   RE = {repo: SEL, task, goals: saved.goals, preamble: "# Milestones", ms: [], raw: null, touched: false, problem: null, saved};
   if (saved.milestones) await reFromText(saved.milestones);
-  else if (task === "write") { RE.ms = [blankMs(1)]; RE.goals = "# Goals\n\n## The question\n\n## Why it matters\n\n## What success looks like\n\n## Out of scope\n"; }
+  else if (task === "write") { RE.ms = [blankMs(1)]; RE.goals = "# Scientific objective\n\n## The question\n\n## Why it matters\n\n## What success looks like\n\n## Out of scope\n"; }
   RC = null; rcSig = "";
   renderRecordEditor(); reSync();
   if (task !== "write") {
@@ -71,12 +71,12 @@ function renderRecordEditor() {
       <button id="re-cancel">Cancel</button><button class="primary" id="re-save">Save</button></div>
      <div id="re-status" class="busy"></div>
      <p class="hint">${running ? "The loop is running, so what you save goes into the record at its next checkpoint, and the planner is told."
-       : "Saving writes <code>research/GOALS.md</code> and <code>research/MILESTONES.md</code> and commits them to git."}</p>
-     <h3>Goals</h3>
+       : "Saving writes <code>research/OBJECTIVE.md</code> and <code>research/MILESTONES.md</code> and commits them to git."}</p>
+     <h3>Scientific objective</h3>
      <div class="hint">What the project is trying to show: the question, why it matters, what success looks like, what's out of scope.</div>
      <textarea id="re-goals" rows="9"></textarea>
      <h3>Milestones <button class="quiet" id="re-mode"></button></h3>
-     <div class="hint">The steps toward the goals. Each one's "done when" criteria should be things a reviewer could check.</div>
+     <div class="hint">The stages toward the objective. Each one's "done when" criteria should be things a reviewer could check.</div>
      <div id="re-ms"></div>
     </section></div>`;
   $("#re-goals").value = RE.goals;
@@ -118,7 +118,7 @@ async function reSave() {
   if (RE.problem) return;
   const repo = RE.repo; let why = "";
   if (ST && ST.running) {
-    why = await ask({title: "Save the goals and milestones?", body: "<p>The loop is running, so your changes go into the record at its next checkpoint. The planner is told about them, with your reason if you give one (optional).</p>", input: "", ok: "Save"});
+    why = await ask({title: "Save the objective and milestones?", body: "<p>The loop is running, so your changes go into the record at its next checkpoint. The planner is told about them, with your reason if you give one (optional).</p>", input: "", ok: "Save"});
     if (why === null) return;
   }
   $("#re-save").disabled = true;
@@ -156,13 +156,13 @@ function renderRecordChat() {
   if (!busy && last >= 0 && !RE.touched) (msgs[last].drafts || []).forEach((d, j) => { if (!d.sent) putDraft(last, j, true); });
   const html = (msgs.length ? "" : RE.task === "edit"
       ? `<div class="cm empty"><p>Edit the form yourself, or ask a model for help, e.g. “split M2 into two milestones” or “make the criteria for M1 checkable”. It drafts the change into the editor; you review it and save.</p></div>`
-      : `<div class="cm empty"><p>The model reads the project, asks what it needs to know, and drafts the goals and milestones into the editor. It can't change the project; you edit and save.</p></div>`)
+      : `<div class="cm empty"><p>The model reads the project, asks what it needs to know, and drafts the objective and milestones into the editor. It can't change the project; you edit and save.</p></div>`)
     + msgs.map((m, i) => m.who === "you"
       ? `<div class="cm me"><div class="who"><strong>You</strong> at ${esc(clock(m.t))}</div><div class="prose">${md(m.text)}</div></div>`
       : `<div class="cm"><div class="who"><strong>${esc(m.who)}</strong>${m.busy ? "" : ` at ${esc(clock(m.t))}`}</div>
          ${m.busy ? `<div class="hint thinking">Reading the project and thinking. This can take a few minutes. <button class="quiet" data-rcstop>Stop</button></div>`
            : m.text ? `<div class="prose">${md(m.text, {repo: SEL, base: ""})}</div>` : (m.drafts || []).length ? "" : `<div class="err">${esc(m.error || "No reply.")}</div>`}
-         ${(m.drafts || []).map((d, j) => `<div class="draft"><div class="dhead">A draft of the ${d.kind === "goals" ? "goals" : "milestones"}</div>
+         ${(m.drafts || []).map((d, j) => `<div class="draft"><div class="dhead">A draft of the ${d.kind === "goals" ? "objective" : "milestones"}</div>
            ${d.sent ? `<div class="hint">In the editor since ${esc(clock(d.sent))}. <button class="quiet" data-reput="${i}:${j}">Put it in again</button></div>`
              : `<div class="row"><button class="primary" data-reput="${i}:${j}">Put it in the editor</button><span class="hint">This replaces what's there.</span></div>`}</div>`).join("")}</div>`).join("");
   const box = $("#re-msgs");
@@ -188,10 +188,10 @@ document.addEventListener("click", async (e) => {
     if (task === "import") {
       const files = [...document.querySelectorAll("#explorer .imp:checked")].map(x => x.value)
         .concat(lines(($("#imp-other") || {}).value.replace(/,/g, "\n")));
-      if (!files.length) { tell("Choose the documents to import", "<p>Tick the ones that describe the project's goals or milestones, or type their paths.</p>"); return; }
-      return openRecordEditor("import", {files, start: `Please turn these documents into the project's goals and milestones: ${files.join(", ")}.`});
+      if (!files.length) { tell("Choose the documents to import", "<p>Tick the ones that describe the project's objective or milestones, or type their paths.</p>"); return; }
+      return openRecordEditor("import", {files, start: `Please turn these documents into the project's scientific objective and milestones: ${files.join(", ")}.`});
     }
-    return openRecordEditor(task, task === "setup" ? {start: "Please read the project, then help me set up its goals and milestones."} : {});
+    return openRecordEditor(task, task === "setup" ? {start: "Please read the project, then help me set up its scientific objective and milestones."} : {});
   }
   if (b.dataset.reedit !== undefined) return openRecordEditor("edit");
   if (b.dataset.gosetup !== undefined) { setView("explorer"); return; }

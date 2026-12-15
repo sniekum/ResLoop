@@ -497,7 +497,8 @@ reviewers assess progress and the planner re-plans. Answer the researcher's ques
 **You can read this folder but not change it.** Don't edit, create or delete files, and don't run anything that writes.
 
 Where things are, when they exist:
-- `research/GOALS.md` and `research/MILESTONES.md`: the goals and milestones.
+- `research/OBJECTIVE.md` (`research/GOALS.md` in older projects) and `research/MILESTONES.md`: the scientific \
+objective and the milestones.
 - `research/CLAIMS.md`: the claims, with their status and evidence (details in `research/claims.jsonl`). \
 `research/decisions.jsonl`: the researcher's decisions.
 - `.herdr-loop/NOTEBOOK.md`: the planner's summary at the last checkpoint. `.herdr-loop/PLAN.md`: the plan. \
@@ -510,19 +511,20 @@ Where things are, when they exist:
 
 When they ask for a change, don't make it: draft it for them to send, as a line at the very end of your reply.
 - A change to the slides: `SLIDES: <the change, as a request to the reporter>`
-- A change to the goals, the milestones or the direction of the work, or anything else the agents should do: \
+- A change to the scientific objective, the milestones or the direction of the work, or anything else the agents should do: \
 `PLANNER: <a message to the planner, in the researcher's voice>`
 
 One line per draft. They see each draft and decide whether to send it."""
-RECORD_INTRO = """# The goals and milestones of a research project
+RECORD_INTRO = """# The scientific objective and milestones of a research project
 
 You're helping a researcher {task}. AI agents work on the project with Sloop, and this record is what they work \
-toward: the **goals** (what the project is trying to show) and the **milestones** (the steps toward them, each with \
-criteria for when it's done). It lives in `research/GOALS.md` and `research/MILESTONES.md`.
+toward: the **scientific objective** (what the project is trying to find out, and why) and the **milestones** (the \
+stages toward it, each with criteria for when it's done). It lives in `research/OBJECTIVE.md` and \
+`research/MILESTONES.md`.
 
 **You can read this folder but not change it.** The researcher edits your drafts in the app and saves them there.
 
-Whenever you write or change a draft, put the whole of it in your reply, in a fenced block tagged `goals` or \
+Whenever you write or change a draft, put the whole of it in your reply, in a fenced block tagged `objective` or \
 `milestones`. The researcher's editor takes them from there. The milestones must follow this format exactly:
 
 ```milestones
@@ -543,10 +545,12 @@ Whenever you write or change a draft, put the whole of it in your reply, in a fe
 ```
 
 A status is one of planned, active, done, blocked or dropped. Anything else under a milestone is kept as a note."""
-RECORD_TASKS = {"setup": "set up the goals and milestones of their project",
-                "import": "turn their own planning documents into the goals and milestones of their project",
-                "edit": "change the goals and milestones of their project (the current ones are in `research/`)"}
-RECORD_BLOCK = re.compile(r"^```[ \t]*(goals|milestones)[^\n]*\n(.*?)^```[ \t]*$", re.M | re.S)
+RECORD_TASKS = {"setup": "set up the scientific objective and milestones of their project",
+                "import": "turn their own planning documents into the scientific objective and milestones of their "
+                          "project",
+                "edit": "change the scientific objective and milestones of their project (the current ones are in "
+                        "`research/`)"}
+RECORD_BLOCK = re.compile(r"^```[ \t]*(objective|goals|milestones)[^\n]*\n(.*?)^```[ \t]*$", re.M | re.S)
 
 
 def chat_file(repo: Path) -> Path:
@@ -647,10 +651,11 @@ def chat_parse(kind: str, out: str) -> tuple:
 
 
 def chat_drafts(text: str, mode: str = "chat") -> tuple:
-    """The reply without its drafts, and the drafts: SLIDES:/PLANNER: lines in the chat, whole goals and milestones
-    in fenced blocks in the record editor."""
+    """The reply without its drafts, and the drafts: SLIDES:/PLANNER: lines in the chat, the whole objective and
+    milestones in fenced blocks in the record editor (an objective draft keeps its old kind, "goals")."""
     if mode == "record":
-        drafts = [{"kind": k, "text": v.strip() + "\n", "sent": 0} for k, v in RECORD_BLOCK.findall(text)]
+        drafts = [{"kind": "goals" if k == "objective" else k, "text": v.strip() + "\n", "sent": 0}
+                  for k, v in RECORD_BLOCK.findall(text)]
         return RECORD_BLOCK.sub("", text).strip(), drafts
     drafts = [{"kind": k.lower(), "text": v.strip(), "sent": 0} for k, v in CHAT_DRAFT.findall(text)]
     return CHAT_DRAFT.sub("", text).strip(), drafts
@@ -663,7 +668,7 @@ def chat_prompt(th: dict, first: bool) -> str:
         rules = H.load_rules()
         parts += [RECORD_INTRO.format(task=RECORD_TASKS.get(th.get("task", ""), RECORD_TASKS["setup"])),
                   "## How to go about it\n\n" + rules["setup"],
-                  "## How to write the goals and milestones\n\n" + rules["goals_milestones"],
+                  "## How to write the objective and milestones\n\n" + rules["goals_milestones"],
                   "## How to write for them\n\n" + rules["writing"]]
         if th.get("files"):
             parts.append("The documents to import:\n" + "\n".join(f"- `{f}`" for f in th["files"]))
@@ -681,7 +686,7 @@ def chat_prompt(th: dict, first: bool) -> str:
                      + q["about"]["detail"])
     if q.get("editor"):  # the record editor's text, which may have changes the files don't
         parts.append("What their editor has now (maybe not saved yet):\n\n" + "\n\n".join(
-            f"```{k}\n{v.strip()}\n```" for k, v in q["editor"].items() if v.strip()))
+            f"```{'objective' if k == 'goals' else k}\n{v.strip()}\n```" for k, v in q["editor"].items() if v.strip()))
     parts.append("Their question:\n\n" + "\n".join("> " + x for x in q["text"].splitlines()))
     return "\n\n".join(parts)
 
@@ -840,7 +845,7 @@ def record_save(repo: Path, body: dict) -> dict:
             timeout=30, on_resp=out.append)
         last = out[-1] if out else {"ok": False, "msg": "no answer from the loop"}
         return {"ok": bool(last.get("ok")), "msg": last.get("msg", ""), "held": True}
-    r = H.write_record(repo, goals, ms, "Set the project's goals and milestones (from the Sloop app)")
+    r = H.write_record(repo, goals, ms, "Set the project's scientific objective and milestones (from the Sloop app)")
     if not r["changed"]:
         return {"ok": True, "msg": "Nothing changed."}
     return {"ok": True, "msg": "Saved" + (" and committed to git." if r["commit"] == "committed"
@@ -1056,7 +1061,7 @@ def make_handler(conf: dict):
                     return self._json({"running": False, "setup": dict(setup_info(repo), old_loop=old)})
                 if u.path == "/api/setup":
                     return self._json(setup_info(known_project(q.get("repo", ""))))
-                if u.path == "/api/record":  # the Explorer: goals, milestones, claims, sub-goals (from files)
+                if u.path == "/api/record":  # the Explorer: objective, milestones, claims, sub-goals (from files)
                     return self._json(H.record_view(known_project(q.get("repo", ""))))
                 if u.path == "/api/slides":  # the Slides tab (from files)
                     return self._json(H.slides_view(known_project(q.get("repo", "")), int(q.get("v") or 0)))

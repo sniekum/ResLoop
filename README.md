@@ -1,12 +1,12 @@
 # Sloop
 
-An app for running automated research with coding agents on [herdr](https://herdr.dev). A planner and teams of agents (a coder and two reviewers) work toward goals you set. You watch, steer and step in from one window, with a live terminal into every agent.
+An app for running automated research with coding agents on [herdr](https://herdr.dev). A planner and teams of agents (a coder and two reviewers) work toward a scientific objective you set. You watch, steer and step in from one window, with a live terminal into every agent.
 
 > **Unofficial and early.** This isn't part of herdr. It has been tested against a simulated herdr with fake agents, in Chrome and in a real app window on Linux, but not yet in long runs with real agents or on macOS's own web view. Expect rough edges, and please report them.
 
 ## How it works
 
-- **Planner** (Antigravity by default, in its own herdr workspace): owns the goals, the milestones, a running notebook and the plan. It decides when to split the work into parallel workstreams, and it's who you talk to.
+- **Planner** (Antigravity by default, in its own herdr workspace): owns the objective, the milestones, a running notebook and the plan. It decides when to split the work into parallel workstreams, and it's who you talk to.
 - **Teams**, one per workstream (up to `MAX_TEAMS`, default 3), each in its own herdr workspace:
   - a **coder** (Antigravity) that works one step at a time and chooses its own steps;
   - a **bug reviewer** (Codex) that checks correctness, tests and reproducibility;
@@ -50,7 +50,7 @@ The agents' rules are Markdown files in `rules/`:
 | `bug-reviewer.md`, `science-reviewer.md` | What each reviewer looks for |
 | `everyone.md` | Evidence standards, and when an agent should stop and ask you |
 | `claims.md`, `milestones.md` | What counts as a claim and when it's supported; how the planner treats the milestones |
-| `goals-and-milestones.md` | How to write the goals and milestones so someone new to the project can follow them (for the planner and the goals-and-milestones editor) |
+| `objective-and-milestones.md` | How to write the scientific objective and milestones so someone new to the project can follow them (for the planner and the objective-and-milestones editor) |
 | `reporter.md`, `slides-kit.html` | The story the slides tell and how they look; their building blocks |
 
 Edit them freely: each agent picks up the change with its next task, even mid-run. The mechanics the loop depends on (marker lines, file formats, report sections) stay in `herdr_loop.py`. `rules/README.md` has the details. For one project only, add to its `.herdr-loop/NOTES.md`, or tell the planner "from now on, …"; notes override the rules where the two conflict.
@@ -59,7 +59,7 @@ Edit them freely: each agent picks up the change with its next task, even mid-ru
 
 **Projects** are in the sidebar. Add a folder (usually a git repo) with *Add a project*. Each one shows whether its loop is running, paused, stopped, or waiting for you. The « button folds the sidebar into a narrow strip, which still counts the requests waiting for you.
 
-**Starting and resuming.** For a project with no loop running, the Overview shows either *Resume this run* (with where it got to) or *Start a run*. The form asks what the run should achieve (optional), which goal files to read, whether to work on a new branch, and how often to checkpoint. A new run begins with **checkpoint c00**: the reviewers assess what already exists (README and milestone files, your description, the code, `git log`, earlier runs), then the planner writes the notebook and the first plan. That's how it picks up a project that's partway done.
+**Starting and resuming.** For a project with no loop running, the Overview shows either *Resume this run* (with where it got to) or *Start a run*. The form asks what the run should achieve (optional), which planning documents to read, whether to work on a new branch, and how often to checkpoint. A new run begins with **checkpoint c00**: the reviewers assess what already exists (README and milestone files, your description, the code, `git log`, earlier runs), then the planner writes the notebook and the first plan. That's how it picks up a project that's partway done.
 
 **The loop doesn't live in the window.** Each loop runs as its own background process, so closing the app never stops a run, and reopening it reconnects. The app also starts herdr's background server if it isn't running. If the computer sleeps, everything pauses until it wakes. After a restart, open the app and press *Resume run*.
 
@@ -92,8 +92,8 @@ Edit them freely: each agent picks up the change with its next task, even mid-ru
 
 System notifications come only for what needs you: questions, proposals, fired orders, an agent waiting in its terminal, and errors that stop work.
 
-**Explorer** tab: where the project stands by its goals and milestones rather than by steps (for projects with a [project record](#the-project-record-goals-milestones-claims)).
-- **Goals**, then each **milestone** with its status and a count of its claims and sub-goals. Terms from the goals' glossary (a `## Terms` list in `GOALS.md`) are underlined on the other pages, with their meaning on hover.
+**Explorer** tab: where the project stands by its scientific objective and milestones rather than by steps (for projects with a [project record](#the-project-record-objective-milestones-claims)).
+- The **scientific objective**, then each **milestone** with its status and a count of its claims and sub-goals. Terms from the objective's glossary (a `## Terms` list in `OBJECTIVE.md`) are underlined on the other pages, with their meaning on hover.
 - A milestone's page leads with **where it stands** and how each of its **"done when" criteria** is going (met, partly met, not yet, no longer needed). The planner keeps both current at every checkpoint.
 - Its **claims** follow, each with why it stands where it does. Under *The evidence*, each source is a sentence saying what it shows, with a small tag (experiment, report, commit, …) that opens the source itself; then who changed the claim's status, when and why. Withdrawn claims are folded away.
   - Badges show the quality of the evidence: *pre-registered* (the experiment stated its expected result before it ran), *independently reviewed* (marked supported by someone outside the team that proposed it).
@@ -141,12 +141,12 @@ Loops started this way show up in the app too. `gui.sh` opens the app and can be
 - At every checkpoint, each parallel team's work is merged into your branch and the team's clone is brought up to date. If a merge conflicts, team t1's coder resolves it as part of its next step. Uncommitted changes to tracked files in your checkout hold the merges until a later checkpoint; untracked files don't, unless a team's work adds a file with the same name.
 - Each checkpoint is tagged `hl-<run>-cNN`, and *Roll back* resets everything to one. The abandoned work is kept under tags, and rollback refuses to run while you have uncommitted changes.
 
-## The project record (goals, milestones, claims)
+## The project record (objective, milestones, claims)
 
 A project can keep a record of where it stands, organised by what it's trying to show rather than by when work happened. It lives in a `research/` folder in your repo, in git, so you and other tools can read it:
 
 ```
-research/GOALS.md         the scientific goals, in your words
+research/OBJECTIVE.md     the scientific objective, in your words (GOALS.md before Dec 2026; see below)
 research/MILESTONES.md    the milestones, each with a status and "done when" criteria
 research/claims.jsonl     the claims: specific results, each tied to a milestone, with its evidence and history
 research/CLAIMS.md        the same claims, readable (written by the loop)
@@ -155,14 +155,16 @@ research/progress.json    the planner's marks on each milestone's "done when" cr
 research/slides/deck.html the slides (see below), as of the last checkpoint
 ```
 
+The scientific objective used to be called the goals, in `research/GOALS.md`. A project with that file has it renamed to `OBJECTIVE.md`, and committed on its own, the next time a loop starts in it; until then the app reads the old name.
+
 **Setting one up.** For a project without a record, the Explorer offers three ways:
-- **Draft them with a model.** It reads the project, asks you what it needs to know, and drafts the goals and milestones into an editor.
-- **Import your documents.** A model turns your own planning documents into goals and milestones, each linked back to where it came from (a `Source` line).
+- **Draft them with a model.** It reads the project, asks you what it needs to know, and drafts the objective and milestones into an editor.
+- **Import your documents.** A model turns your own planning documents into an objective and milestones, each linked back to where it came from (a `Source` line).
 - **Write them yourself**, in the editor.
 
-The editor has the goals as text, and a card for each milestone: title, status, objective, "done when" criteria, what it depends on, notes. You can add, reorder and remove milestones, or switch to the Markdown view. It won't save milestones it can't use, such as a missing title or the same id twice. Saving writes `research/GOALS.md` and `research/MILESTONES.md` and commits them, when no loop is running.
+The editor has the objective as text, and a card for each milestone: title, status, objective, "done when" criteria, what it depends on, notes. You can add, reorder and remove milestones, or switch to the Markdown view. It won't save milestones it can't use, such as a missing title or the same id twice. Saving writes `research/OBJECTIVE.md` and `research/MILESTONES.md` and commits them, when no loop is running.
 
-**Changing them later:** *Edit goals and milestones* in the Explorer opens the same editor, again with a model to help if you want one. While a loop runs, your changes wait for its next checkpoint, like everything else in `research/`. The planner is told what changed, with your reason. A status the agents changed in the meantime stays changed.
+**Changing them later:** *Edit the objective and milestones* in the Explorer opens the same editor, again with a model to help if you want one. While a loop runs, your changes wait for its next checkpoint, like everything else in `research/`. The planner is told what changed, with your reason. A status the agents changed in the meantime stays changed.
 
 You can also write the files yourself. Each milestone is a section:
 
@@ -186,7 +188,7 @@ What changes when a project has a record:
 ### Slides
 
 A project with a record also gets a slide deck that explains it, in the app's **Slides** tab. Where the Explorer and the Research Feed track milestones and steps, the deck tells the project's story in terms of its ideas.
-- **Who makes it:** a separate **reporter** agent, from the record (the goals, the milestones and the claims with their evidence) and the project's own documents. It follows the arc of a research briefing: the question and why it matters, what counts as an answer, the key concepts and a running example, the method, what works, what broke and why, an honest scorecard, and the roadmap. Its rules are in `rules/reporter.md`.
+- **Who makes it:** a separate **reporter** agent, from the record (the objective, the milestones and the claims with their evidence) and the project's own documents. It follows the arc of a research briefing: the question and why it matters, what counts as an answer, the key concepts and a running example, the method, what works, what broke and why, an honest scorecard, and the roadmap. Its rules are in `rules/reporter.md`.
 - **When it updates:**
   - after every checkpoint (`SLIDES_AFTER_CHECKPOINT`);
   - when you press *Update now*;

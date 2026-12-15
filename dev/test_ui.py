@@ -407,6 +407,8 @@ def record_api_checks(app: App, toy: Path, fresh: Path) -> None:
     v = app.get("/api/record?repo=" + urllib.request.quote(str(toy)))
     b = v.get("claims", {}).get("base-acc", {})
     check(v.get("on") and [m["id"] for m in v["milestones"]] == ["M1", "M2"], "the record view lists the milestones")
+    check(v["goals"].startswith("# Scientific objective") and (toy / "research" / "OBJECTIVE.md").exists()
+          and not (toy / "research" / "GOALS.md").exists(), "the loop renamed GOALS.md to OBJECTIVE.md as it started")
     check(b.get("status") == "supported" and "pre-registered" in b.get("badges", []),
           f"base-acc is supported and pre-registered ({b.get('badges')})")
     ev = {e["ref"]: e for e in b.get("evidence", [])}
@@ -601,7 +603,7 @@ def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     def titles():
         return [pg.locator(f"#re-ms .mse >> nth={i} >> [data-f=title]").input_value() for i in range(pg.locator("#re-ms .mse").count())]
 
-    # a new project: from the start form to a conversation that drafts the goals and milestones
+    # a new project: from the start form to a conversation that drafts the objective and milestones
     pg.click(f'button.proj[data-proj="{fresh}"]')
     pg.click("#tab-overview")
     pg.click("#start [data-gosetup]")
@@ -619,7 +621,7 @@ def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.click('[data-resetup="setup"]')
     pg.wait_for_function("() => document.querySelectorAll('#re-ms .mse').length === 2", timeout=30000)
     check(titles() == ["A trustworthy baseline", "The new loss"] and "new loss beats" in pg.input_value("#re-goals"),
-          "the model's drafts go into the editor: a card per milestone, and the goals")
+          "the model's drafts go into the editor: a card per milestone, and the objective")
     pg.fill("#re-text", "Add another one, please.")
     pg.press("#re-text", "Enter")
     pg.wait_for_function("() => document.querySelectorAll('#re-ms .mse').length === 3", timeout=30000)
@@ -652,7 +654,7 @@ def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.click("#re-save")
     pg.wait_for_selector("#explorer:not([hidden]) .xi[data-xsel='M4']", timeout=10000)
     log = subprocess.run(["git", "log", "-1", "--name-only", "--format=%s"], cwd=fresh, capture_output=True, text=True).stdout
-    check("goals and milestones" in log and "research/MILESTONES.md" in log and "research/GOALS.md" in log
+    check("objective and milestones" in log and "research/MILESTONES.md" in log and "research/OBJECTIVE.md" in log
           and "## M4: Robustness" in (fresh / "research" / "MILESTONES.md").read_text(),
           "saving with no loop running writes the record and commits it")
     # changes waiting for the next checkpoint: grouped by the claim they change, shown by its statement
@@ -887,11 +889,12 @@ def explorer_checks(pg, toy: Path, fresh: Path, out: Path) -> None:
           f"M2 shows the parallel team's claims and sub-goal ({pg.locator('.claim').count()} claims; {subs})")
     pg.screenshot(path=str(out / "explorer-m2.png"))
     pg.click('[data-xsel="goals"]')
-    check(pg.locator(".xdetail > .prose .katex").count() == 1, "the goals render, with math")
+    check(pg.locator(".xdetail > .prose .katex").count() == 1 and "Scientific objective" in pg.locator(".xdetail h2.xh").inner_text(),
+          "the scientific objective renders, with math")
     pg.click('[data-xsel="decisions"]')
     check(pg.locator(".decisions li").count() >= 2, "your decisions are listed")
     pg.click(f'button.proj[data-proj="{fresh}"]')
-    pg.wait_for_selector("#explorer h2:text('Set up the goals and milestones')", timeout=10000)
+    pg.wait_for_selector("#explorer h2:text('Set up the scientific objective and milestones')", timeout=10000)
     check(pg.locator("#explorer .choice").count() == 3, "a project without a record offers three ways to set one up")
     pg.click("#tab-overview")
 

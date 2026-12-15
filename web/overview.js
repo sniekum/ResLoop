@@ -226,13 +226,13 @@ function renderStart(u) {
       <div class="who"><strong>${esc(m.who === "you" ? "You" : m.who)}</strong> on ${esc(m.t)}</div><div class="prose">${md(m.text)}</div></div>`).join("")}</section>`;
   }
   const goals = u.goal_files.map(g => `<li><label><input type="checkbox" class="goal" value="${esc(g)}" checked> <code>${esc(g)}</code></label></li>`).join("");
-  const form = (u.record ? `<div class="field hint">The agents work toward the project's goals and milestones (see the Explorer).</div>`
-      : `<div class="field note">This project has no goals and milestones yet. <button class="link" data-gosetup>Set them up</button> first if you like: the agents then work toward them, and the Explorer and Slides follow progress by milestone.</div>`)
+  const form = (u.record ? `<div class="field hint">The agents work toward the project's scientific objective and milestones (see the Explorer).</div>`
+      : `<div class="field note">This project has no scientific objective and milestones yet. <button class="link" data-gosetup>Set them up</button> first if you like: the agents then work toward them, and the Explorer and Slides follow progress by milestone.</div>`)
     + `<div class="field"><label for="kick">What should this run achieve?</label>
-      <div class="hint">Optional. The planner reads this with your goal files and works out the milestones and the first plan.</div>
+      <div class="hint">Optional. The planner reads this with your planning documents and works out the milestones and the first plan.</div>
       <textarea id="kick" rows="5" placeholder="e.g. Find out whether the new loss beats the baseline on the held-out set, and write up why."></textarea></div>
-    <div class="field"><label>Goal files</label>
-      <div class="hint">Files that describe the project's goals and milestones. Add others by their path inside the project.</div>
+    <div class="field"><label>Planning documents</label>
+      <div class="hint">Files that describe what the project is trying to find out, and how. Add others by their path inside the project.</div>
       <ul class="goals" id="goals">${goals || `<li class="hint">None found (looked for README, MILESTONES, ROADMAP and GOALS files).</li>`}</ul>
       <div class="row"><input type="text" id="goal-add" placeholder="docs/plan.md" style="flex:1;min-width:200px"><button id="goal-add-btn">Add file</button></div></div>
     ${u.git ? `<div class="field"><label class="check"><input type="checkbox" id="branch" checked><span><strong>Work on a new branch</strong><br><span class="hint">A new <code>loop/…</code> branch from <code>${esc(u.branch || "HEAD")}</code>. Parallel teams need a branch to merge into.</span></span></label></div>`
@@ -263,7 +263,7 @@ async function startRun(mode) {
   const body = {repo: SEL, mode};
   if (mode === "new") {
     if (ST.setup.run && ST.setup.run.phase !== "done" &&
-        !await ask({title: "Start a new run?", body: "<p>The current run is archived inside the project, and a new planner and teams start from your goals. The planner can still read the old run.</p>", ok: "Start new run"})) return;
+        !await ask({title: "Start a new run?", body: "<p>The current run is archived inside the project, and a new planner and teams start from your objective and milestones. The planner can still read the old run.</p>", ok: "Start new run"})) return;
     Object.assign(body, {prompt: $("#kick").value, goal_files: [...document.querySelectorAll(".goal:checked")].map(x => x.value),
       branch: $("#branch") ? $("#branch").checked : false, checkpoint_every: +$("#every").value || 0, name: $("#aname").value});
   }

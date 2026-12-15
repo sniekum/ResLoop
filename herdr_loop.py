@@ -2,7 +2,7 @@
 """
 herdr_loop.py (v4): an automated research loop on Herdr.
 
-  PLANNER (agy, own herdr workspace): owns the goals, milestones, NOTEBOOK.md and the plan;
+  PLANNER (agy, own herdr workspace): owns the objective, milestones, NOTEBOOK.md and the plan;
       decides when to split the work into parallel workstreams; is your point of contact.
   TEAMS, one per workstream (up to MAX_TEAMS), each in its own herdr workspace:
       CODER (agy) works one step at a time; BUG REVIEWER (Codex) and SCIENCE REVIEWER
@@ -146,20 +146,21 @@ MARKER_HINTS = {
     "DIRECTIVE_DONE": "your directive's 'Done when' criteria are met; cite the evidence",
     "WAITING": "a long job is running; put a WAIT_FOR line just above this one",
     "OK": "no MUST FIX", "CHANGES": "at least one MUST FIX",
-    "OFF_TRACK": "drifting from the directive or goals, or going in circles: calls an early checkpoint",
-    "COMPLETE": "all goals are met: ends the loop",
+    "OFF_TRACK": "drifting from the directive or the objective, or going in circles: calls an early checkpoint",
+    "COMPLETE": "the scientific objective is met: ends the loop",
     "NEEDS_HUMAN": "only if you critically need the human; write a 'Question for the human' section",
 }
 DEFAULT_REMINDER = 'Follow "Writing for the human" in PROTOCOL.md.'
 RULE_FILES = {"everyone": "everyone.md", "writing": "writing.md", "planner": "planner.md", "coder": "coder.md",
               "bugs": "bug-reviewer.md", "science": "science-reviewer.md", "claims": "claims.md",
-              "milestones": "milestones.md", "goals_milestones": "goals-and-milestones.md", "reporter": "reporter.md",
+              "milestones": "milestones.md", "goals_milestones": "objective-and-milestones.md", "reporter": "reporter.md",
               "setup": "setup.md"}
 ORDER_ACTIONS = ("stop", "pause", "notify", "checkpoint")
 ORDER_EVENTS = ("next_checkpoint", "directive_done", "step_done", "milestone_done")
 EVENT_TEXT = {"next_checkpoint": "at the next checkpoint", "directive_done": "when a team next finishes its directive",
               "step_done": "after the next step", "milestone_done": "when {m} is done"}
-RECORD_DIR = "research"  # the project record, in the repository: goals, milestones, claims, decisions
+RECORD_DIR = "research"  # the project record, in the repository: scientific objective, milestones, claims, decisions
+OBJECTIVE_FILE, OLD_OBJECTIVE_FILE = "OBJECTIVE.md", "GOALS.md"  # the objective was called "the goals" until Dec 2026
 MILESTONE_STATUSES = ("planned", "active", "done", "blocked", "dropped")
 CLAIM_STATUSES = ("proposed", "supported", "contested", "refuted", "retracted")
 RECORD_KEYS = ("CLAIM_NEW", "CLAIM_EVIDENCE", "CLAIM_STATUS", "MILESTONE_STATUS", "MILESTONE_NOTE", "MILESTONE_CHECK")
@@ -381,7 +382,31 @@ def first_line_of(body: str, heading: str) -> str:
     return ""
 
 
-# ── the project record (research/): goals, milestones, claims, decisions ──
+# ── the project record (research/): scientific objective, milestones, claims, decisions ──
+def objective_file(record: Path) -> Path:
+    """research/OBJECTIVE.md; GOALS.md in a project from before the rename that no loop has started in since."""
+    new, old = record / OBJECTIVE_FILE, record / OLD_OBJECTIVE_FILE
+    return old if old.exists() and not new.exists() else new
+
+
+def rename_objective(record: Path) -> list:
+    """GOALS.md (the old name) becomes OBJECTIVE.md, with its title. Returns the paths changed, from the repo root."""
+    old, new = record / OLD_OBJECTIVE_FILE, record / OBJECTIVE_FILE
+    if not old.exists() or new.exists():
+        return []
+    new.write_text(re.sub(r"\A(\s*)#[ \t]+Goals\b[^\n]*", r"\1# Scientific objective", read_text(old), count=1))
+    old.unlink()
+    return [f"{RECORD_DIR}/{OLD_OBJECTIVE_FILE}", f"{RECORD_DIR}/{OBJECTIVE_FILE}"]
+
+
+def commit_paths(repo: Path, paths: list, msg: str) -> None:
+    """Commit these paths alone (new, changed or deleted), whatever else is staged or changed."""
+    tracked = set(git(repo, "ls-files", "--", *paths).split("\n"))
+    paths = [p for p in paths if (repo / p).exists() or p in tracked]
+    if paths:
+        git(repo, "add", "-A", "--", *paths)
+        git(repo, "commit", "-q", "-m", msg, "--", *paths)
+
 MS_HEAD = r"^##\s+(M\d+)\s*[:.\-–—]?\s*(.*?)\s*$"
 
 
@@ -472,25 +497,26 @@ def milestones_parts(text: str) -> dict:
             "problem": milestones_problem(text)}
 
 
-def write_record(repo: Path, goals: str, milestones: str, msg: str) -> dict:
-    """The goals and milestones from the app, with no loop running: written to research/ and committed (those files
-    only). With a loop running, they go through Loop.record_edit instead, so research/ changes only at checkpoints."""
+def write_record(repo: Path, objective: str, milestones: str, msg: str) -> dict:
+    """The scientific objective and milestones from the app, with no loop running: written to research/ and committed
+    (those files only). With a loop running, they go through Loop.record_edit instead, so research/ changes only at
+    checkpoints."""
     prob = milestones_problem(milestones)
     if prob:
         raise ValueError(f"the milestones can't be used: {prob}")
     d = repo / RECORD_DIR
     d.mkdir(exist_ok=True)
-    changed = []
-    for name, text in (("GOALS.md", goals), ("MILESTONES.md", milestones)):
+    changed = rename_objective(d)
+    for name, text in ((OBJECTIVE_FILE, objective), ("MILESTONES.md", milestones)):
         text = text.strip() + "\n" if text.strip() else ""
         if text and read_text(d / name) != text:
             (d / name).write_text(text)
-            changed.append(f"{RECORD_DIR}/{name}")
+            if f"{RECORD_DIR}/{name}" not in changed:
+                changed.append(f"{RECORD_DIR}/{name}")
     note = ""
     if changed and is_git(repo):
         try:
-            git(repo, "add", "--", *changed)
-            git(repo, "commit", "-q", "-m", msg, "--", *changed)
+            commit_paths(repo, changed, msg)
             note = "committed"
         except RuntimeError as e:
             note = "not committed: " + " ".join(str(e).split())[:200]
@@ -915,7 +941,7 @@ def record_view(repo: Path) -> dict:
     proposals = [dict(x, diff=milestones_diff(x.get("base", ""), x.get("text", "")))
                  for x in st.get("proposals", []) if x.get("status") == "pending"]
     return {
-        "on": True, "goals": read_text(p.goals), "milestones_text": read_text(p.milestones), "milestones": ms, "claims": claims, "subgoals": subs,
+        "on": True, "goals": read_text(p.objective), "milestones_text": read_text(p.milestones), "milestones": ms, "claims": claims, "subgoals": subs,
         "pending": [brief(x) for x in pend], "decisions": decisions[-50:], "proposals": proposals,
         "unlinked": {
             "steps": [dict({k: f.get(k) for k in ("team", "step", "workstream", "directive", "t")},
@@ -1038,7 +1064,6 @@ class Paths:
         self.archive = self.root / "archive"
         self.logs = self.root / "logs"
         self.record = repo / RECORD_DIR             # in the repository; only the loop writes it, at checkpoints
-        self.goals = self.record / "GOALS.md"
         self.milestones = self.record / "MILESTONES.md"
         self.claims = self.record / "claims.jsonl"
         self.claims_md = self.record / "CLAIMS.md"
@@ -1051,6 +1076,10 @@ class Paths:
         self.deck_md = self.slides / "deck.md"            # the Markdown deck from before decks were HTML
         self.deck_versions = self.slides / "versions.jsonl"
         self.record_deck = self.record / "slides" / "deck.html"  # the copy committed with the record
+
+    @property
+    def objective(self) -> Path:  # the scientific objective (GOALS.md, the old name, until the loop next starts)
+        return objective_file(self.record)
 
     def cp(self, k: int) -> Path:
         return self.cps / f"c{k:02d}"
@@ -1082,8 +1111,8 @@ def protocol_text(L: "Loop") -> str:
     can_st = "; ".join(f"{st}: {', '.join(ROLE_TITLE[x].lower() for x in who)}" for st, who in CLAIM_STATUS_CAN.items())
     record = f"""
 ## The project record (`{RECORD_DIR}/`, relative to the repository root)
-The project's goals, milestones and claims live in `{RECORD_DIR}/`, in the repository. Read them; **never edit or commit anything in `{RECORD_DIR}/`**. The loop updates it at every checkpoint from the record lines in your reports.
-- `GOALS.md`: the scientific goals: the question, why it matters, what success looks like.
+The project's scientific objective, milestones and claims live in `{RECORD_DIR}/`, in the repository. Read them; **never edit or commit anything in `{RECORD_DIR}/`**. The loop updates it at every checkpoint from the record lines in your reports.
+- `{OBJECTIVE_FILE}`: the scientific objective: the question, why it matters, what success looks like, how the work is done, and the terms it uses.
 - `MILESTONES.md`: milestones `M1`, `M2`, …, each with a status, an objective and "done when" criteria.
 - `CLAIMS.md`: the claims so far, grouped by milestone, with their status and evidence (`claims.jsonl` has the same data).
 - `decisions.jsonl`: the human's answers to questions, and changes to the milestones, with reasons.
@@ -1114,14 +1143,14 @@ To change the record, put record lines in a `## Record` section of your report, 
                 "also write a CLAIM_EVIDENCE line in your report.") if rec else ""
     owns = ("owns the plan (`PLAN.md`) and `NOTEBOOK.md`, keeps the milestones' status up to date in the project "
             "record, and proposes changes to the milestones" if rec else
-            "owns the goals, the milestones, `NOTEBOOK.md` and the plan (`PLAN.md`)")
-    notebook = ("progress with evidence, findings, decisions, open questions (goals, milestones and claims are in "
-                f"`{RECORD_DIR}/`)" if rec else
-                "goals, milestones and their status, findings with evidence, decisions, open questions")
+            "owns the objective, the milestones, `NOTEBOOK.md` and the plan (`PLAN.md`)")
+    notebook = ("progress with evidence, findings, decisions, open questions (the objective, milestones and claims are "
+                f"in `{RECORD_DIR}/`)" if rec else
+                "the objective, milestones and their status, findings with evidence, decisions, open questions")
     planner_rec = (f"\n{r['milestones']}\n- **Milestones:** tie each workstream to the milestone it advances (`### Milestone` "
                    "in PLAN.md). Set milestone statuses with MILESTONE_STATUS lines. To change the milestones "
                    "themselves, write a proposal (your checkpoint task card says where); the human approves or "
-                   "rejects it.\n\n### How to write the goals and milestones\n" + r["goals_milestones"]) if rec else ""
+                   "rejects it.\n\n### How to write the objective and milestones\n" + r["goals_milestones"]) if rec else ""
     return f"""\
 # Research loop protocol
 _Generated by herdr_loop.py from its rules folder; don't edit. The human's standing instructions are in `{LOOP}/NOTES.md`._
@@ -1132,14 +1161,14 @@ _Paths below are relative to your working directory._
 - Work happens in **teams**, one per workstream (up to {MAX_TEAMS} at once). Each team has:
   - a **CODER** ({k['coder']['kind']}): does the work one step per turn inside its team's directive, choosing its own steps;
   - a **BUG REVIEWER** ({k['bugs']['kind']}): checks that the code is correct and the results are reproducible;
-  - a **SCIENCE REVIEWER** ({k['science']['kind']}): checks that the science is sound and that the work advances the goals.
+  - a **SCIENCE REVIEWER** ({k['science']['kind']}): checks that the science is sound and that the work advances the scientific objective.
 - Team t1 works in the main checkout. Parallel teams work in their own clones of the repository on their own branches; the script merges their work into the main branch at every checkpoint.
 
 A script runs the loop and hands out work as **task cards** (`*.task.md`): each says what to read and which file to write.
 You never message the other agents; everything goes through files in `{LOOP}/`. Don't commit anything in `{LOOP}/`.
 
 ## Shared files (in `{LOOP}/`)
-- Goal files: {goals}; plus `KICKOFF.md`, the human's kickoff prompt, if present.
+- Planning documents: {goals}; plus `KICKOFF.md`, the human's kickoff prompt, if present.
 - `NOTEBOOK.md`: the planner's living summary: {notebook}. Only the planner edits it.
 - `PLAN.md`: the planner's current plan, one section per workstream. `DIRECTIVE.md`: your team's part of it.
 - `NOTES.md`: standing instructions from the human. **They override this protocol where the two conflict.**
@@ -1177,11 +1206,11 @@ You never message the other agents; everything goes through files in `{LOOP}/`. 
 - Review independently: don't read the other reviewer's review of the same step. Don't edit code or commit.
 - Sections: **MUST FIX** (blocking) · **SHOULD FIX** · **Notes** · optionally **Suggested next**. MUST FIX is for correctness and validity problems, not for scope, ambition or taste.
 - Add a `## For the human` section only if something in your review changes the big picture for the human.
-- Marker: `VERDICT: OK | CHANGES | OFF_TRACK | NEEDS_HUMAN: <reason>`. OK = no MUST FIX; CHANGES = at least one MUST FIX; OFF_TRACK = the work is drifting from the directive or goals, or going in circles (this calls an early checkpoint).
+- Marker: `VERDICT: OK | CHANGES | OFF_TRACK | NEEDS_HUMAN: <reason>`. OK = no MUST FIX; CHANGES = at least one MUST FIX; OFF_TRACK = the work is drifting from the directive or the objective, or going in circles (this calls an early checkpoint).
 
 ## Checkpoints (every {L.N} steps per team, or earlier)
 - Each active team's reviewers assess their workstream: the bug reviewer its engineering health, the science reviewer its scientific progress and direction. Marker: `ASSESSMENT: ON_TRACK | DRIFTING | STUCK | NEEDS_HUMAN: <reason>`. The planner owns direction: give it your evidence and your honest read.
-- The **PLANNER** then updates `NOTEBOOK.md`, writes the new `PLAN.md`, and writes its checkpoint report. Marker: `PLAN: CONTINUE | COMPLETE | NEEDS_HUMAN: <reason>`. COMPLETE means all goals are met and ends the loop.
+- The **PLANNER** then updates `NOTEBOOK.md`, writes the new `PLAN.md`, and writes its checkpoint report. Marker: `PLAN: CONTINUE | COMPLETE | NEEDS_HUMAN: <reason>`. COMPLETE means the scientific objective is met and ends the loop.
 
 ## PLANNER
 {r['planner']}
@@ -1360,6 +1389,7 @@ class Loop:
         if self.rules["missing"]:
             self.ev(f">>> rules missing from {rules_dir()}: {', '.join(self.rules['missing'])} "
                     "(those parts of the agents' rules are left out)")
+        self.migrate_objective()
         self.write_protocol()
         if is_git(self.repo):
             add_git_exclude(self.repo, [f"{LOOP}/"])
@@ -1848,6 +1878,21 @@ class Loop:
         return "noted"
 
     # ── the project record (research/): only the loop writes it, at checkpoints, while every team is parked ──
+    def migrate_objective(self) -> None:
+        """A record from before the rename: research/GOALS.md becomes OBJECTIVE.md, committed on its own. Done as the
+        loop starts, before the agents get the rules that name the file."""
+        moved = rename_objective(self.p.record)
+        if not moved:
+            return
+        note = ""
+        if is_git(self.repo):
+            try:
+                commit_paths(self.repo, moved, "loop: rename research/GOALS.md to OBJECTIVE.md (the scientific objective)")
+                note = " and committed"
+            except RuntimeError as e:
+                note = ", not committed: " + " ".join(str(e).split())[:200]
+        self.ev(f">>> {RECORD_DIR}/{OLD_OBJECTIVE_FILE} renamed to {OBJECTIVE_FILE}{note}")
+
     def record_on(self) -> bool:
         return self.p.milestones.exists()
 
@@ -2024,7 +2069,7 @@ class Loop:
             changes = sorted(self.pending_record(), key=lambda c: c.get("t", 0))
         if not self.record_on() and not any(c.get("do") == "milestones_replace" for c in changes):
             return []  # (a record set up from the app while the loop runs starts here)
-        claims, ms_old, goals_old = self.load_claims(), read_text(self.p.milestones), read_text(self.p.goals)
+        claims, ms_old, goals_old = self.load_claims(), read_text(self.p.milestones), read_text(self.p.objective)
         ms_text, goals, decisions, skipped = ms_old, goals_old, [], []
         progress = load_json(self.p.progress, {})
         progress_old = json.dumps(progress, sort_keys=True)
@@ -2044,7 +2089,7 @@ class Loop:
         if ms_text != ms_old:
             self.p.milestones.write_text(ms_text)
         if goals != goals_old:
-            self.p.goals.write_text(goals)
+            self.p.objective.write_text(goals)
         if json.dumps(progress, sort_keys=True) != progress_old:
             save_json(self.p.progress, progress)
         was = {m["id"]: m.get("status") for m in parse_milestones(ms_old)}
@@ -2202,12 +2247,12 @@ class Loop:
                 changes.append({"do": "milestones_replace", "text": ms, "base": base, "why": why,
                                 "line": f"The human edited the milestones ({summary})"})
                 what.append(f"the milestones ({summary})")
-        if ch.get("goals") is not None and str(ch["goals"]).strip() != read_text(self.p.goals).strip():
+        if ch.get("goals") is not None and str(ch["goals"]).strip() != read_text(self.p.objective).strip():
             if not self.record_on() and not changes:
                 raise ValueError("a project record needs milestones; add at least one")
             changes.append({"do": "goals_replace", "text": str(ch["goals"]).strip() + "\n", "why": why,
-                            "line": "The human edited the goals"})
-            what.append("the goals")
+                            "line": "The human edited the scientific objective"})
+            what.append("the scientific objective")
         if not changes:
             return "Nothing changed."
         for c in changes:
@@ -2373,7 +2418,7 @@ class Loop:
         if fresh:
             L += ["**Fresh context.** This is your first task, or your context was just reset.", ""]
         L += ["## Your rules", self.rules["reporter"], "", "## Writing for the human", self.rules["writing"], "",
-              "## Read", f"- `{R(rd / 'GOALS.md')}`: the project's scientific goals",
+              "## Read", f"- `{R(objective_file(rd))}`: the project's scientific objective",
               f"- `{R(rd / 'MILESTONES.md')}`: the milestones and their status",
               f"- `{R(rd / 'CLAIMS.md')}`: the claims and their evidence (`{R(rd / 'claims.jsonl')}` has each one's "
               "history)",
@@ -2435,10 +2480,10 @@ class Loop:
                       "Before anything else, read:",
                       f"- `{self.R(a, ld / 'PROTOCOL.md')}`: how the loop works and your role"]
             rd = a.cwd / RECORD_DIR
-            for path, what in ((rd / "GOALS.md", "the project's scientific goals"),
+            for path, what in ((objective_file(rd), "the project's scientific objective"),
                                (rd / "MILESTONES.md", "the milestones and their status"),
                                (rd / "CLAIMS.md", "the claims so far, with their evidence"),
-                               (ld / "NOTEBOOK.md", "goals and progress so far" if not self.record_on() else
+                               (ld / "NOTEBOOK.md", "the objective and progress so far" if not self.record_on() else
                                 "progress so far"),
                                (ld / ("PLAN.md" if a.role == "planner" else "DIRECTIVE.md"),
                                 "the current plan" if a.role == "planner" else "your team's directive"),
@@ -2482,7 +2527,7 @@ class Loop:
         mid = self.team(a.team).get("milestone") if a.team else None
         title = next((m["title"] for m in self.milestones() if m["id"] == mid), "")
         return ([f"- Your team's milestone: **{mid}: {title}** (in `{self.R(a, rd / 'MILESTONES.md')}`)"] if mid else [])\
-            + [f"- The project record: `{self.R(a, rd / 'GOALS.md')}`, `{self.R(a, rd / 'MILESTONES.md')}`, "
+            + [f"- The project record: `{self.R(a, objective_file(rd))}`, `{self.R(a, rd / 'MILESTONES.md')}`, "
                f"`{self.R(a, rd / 'CLAIMS.md')}` (read-only; you change it with record lines, see \"The project "
                "record\" in PROTOCOL.md)"]
 
@@ -2572,7 +2617,7 @@ class Loop:
         if k == 0:
             L += ["## Starting assessment (checkpoint c00)",
                   "A new loop run is starting. The project may be brand new or already partway done. Assess the "
-                  "repository against its goals:"] + self.goal_lines(a) + self.record_lines(a)
+                  "repository against its objective:"] + self.goal_lines(a) + self.record_lines(a)
             L += ["- The code, `git log`, tests, and any existing results or outputs"]
             for pm in self.st.get("prior", []):
                 L.append(f"- Material from earlier loop runs: `{pm}` (its NOTEBOOK.md, if present, summarizes it)")
@@ -2592,7 +2637,7 @@ class Loop:
             L += (["Answer as the bug reviewer: is the code healthy enough to build on? Tests, reproducibility, fragile "
                    "results, and technical debt that's slowing the team."] if role == "bugs" else
                   ["Answer as the science reviewer: what has actually been learned (with evidence)? Is the workstream "
-                   "on track for the milestones and the scientific goals? Any rabbit holes, unproductive loops or "
+                   "on track for the milestones and the scientific objective? Any rabbit holes, unproductive loops or "
                    "shaky results? What should the priority be now?"])
             L += ["The planner owns direction and may weigh things differently; give it your evidence and your "
                   "honest read.", ""]
@@ -2649,9 +2694,9 @@ class Loop:
               f"- {cap} The first workstream goes to team t1 (the main checkout). Keep a workstream's name to let its "
               "team continue; drop it to end it. Parallelize only genuinely independent, substantial work.", ""]
         L += self.orders_block()
-        notebook = ("Progress with evidence, Findings, Decisions, Open questions; the goals, milestones and claims are "
+        notebook = ("Progress with evidence, Findings, Decisions, Open questions; the objective, milestones and claims are "
                     f"in `{RECORD_DIR}/`, so refer to them by id instead of copying them" if rec else
-                    "Goals, Milestone status, Progress with evidence, Findings, Decisions, Open questions")
+                    "Objective, Milestone status, Progress with evidence, Findings, Decisions, Open questions")
         L += ["## Do, in order",
               f"1. {'Create' if not self.p.notebook.exists() else 'Update'} `{self.R(a, self.p.notebook)}` (sections: "
               f"{notebook}; under ~200 lines, condensing older history).",
@@ -3099,7 +3144,7 @@ class Loop:
         self.archive_old()
         self.fire_event("next_checkpoint")
         if v == "COMPLETE":
-            self.alert(f"The planner marked the goals COMPLETE at checkpoint c{k:02d}.")
+            self.alert(f"The planner marked the scientific objective met (COMPLETE) at checkpoint c{k:02d}.")
             unmerged = [self.team(t)["branch"] for t in self.team(LEAD).get("integrate") or []]
             if unmerged:
                 self.alert("Some parallel work was never merged because of conflicts; it's on branch(es) "
@@ -4662,7 +4707,7 @@ def main() -> int:
         ap.add_argument("--repo", help="repo root (default: the git repo you're in)")
         ap.add_argument("--prompt", help="kickoff prompt for a new run")
         ap.add_argument("--prompt-file", help="read the kickoff prompt from a file")
-        ap.add_argument("--goal-files", nargs="*", help="goal files (default: README/MILESTONES/ROADMAP/GOALS)")
+        ap.add_argument("--goal-files", nargs="*", help="planning documents (default: README/MILESTONES/ROADMAP/GOALS)")
         ap.add_argument("--yes", action="store_true", help="accept defaults, don't ask")
         ap.add_argument("--fresh", action="store_true", help="start a new run; the previous one is archived")
         ap.add_argument("--no-branch", action="store_true", help="work on the current branch")

@@ -277,7 +277,7 @@ ul.pgroups>li.pgroup{display:block;padding:8px 0}ul.pgroups>li.pgroup.prow{displ
 .proposal{border-color:var(--hl);border-width:2px}
 .decisions li{font-size:14px}
 
-/* the goals and milestones editor */
+/* the objective and milestones editor */
 #record-ed{height:100%}
 .re{display:grid;grid-template-columns:380px minmax(0,1fr);height:100%}
 .re.solo{grid-template-columns:minmax(0,1fr)}

@@ -1,10 +1,10 @@
-<!-- How to write the goals and milestones so that someone new to the project can follow them. Goes into the
-     instructions of the model in the app's goals-and-milestones editor, and into the rulebook under "PLANNER" (for its
+<!-- How to write the scientific objective and milestones so that someone new to the project can follow them. Goes
+     into the instructions of the model in the app's objective-and-milestones editor, and into the rulebook under "PLANNER" (for its
      milestone proposals and status reasons). Used only in projects with a project record. The file format is in the
      code; this is how to write what goes in it. -->
-The goals and milestones are how the human keeps track of the project as a whole, often weeks later and without the details in mind. Write them for a colleague in the field who is new to the project: someone who should understand every line without opening another document.
+The scientific objective and the milestones are how the human keeps track of the project as a whole, often weeks later and without the details in mind. Write them for a colleague in the field who is new to the project: someone who should understand every line without opening another document.
 
-**The goals** (`GOALS.md`), in about a page, under these headings:
+**The scientific objective** (`OBJECTIVE.md`, titled `# Scientific objective`), in about a page, under these headings:
 - **The question:** one or two sentences, in the words the field uses.
 - **Why it matters:** what's missing today, and what an answer would make possible.
 - **How we go about it:** the method in a short paragraph or list: its main steps, how a result is tested, and the bar a result must clear, with the actual thresholds. The milestones and claims refer back to this, so a reader shouldn't have to find the bar anywhere else.

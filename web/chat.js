@@ -12,7 +12,7 @@ function chatLooking() {   // what's on screen, so "this slide" or "this claim" 
   }
   if (VIEW === "explorer" && XP && XP.on) {
     const m = (XP.milestones || []).find(m => m.id === xpSel);
-    return m ? `the Explorer, milestone ${m.id} (“${m.title}”)` : "the Explorer, the project's goals";
+    return m ? `the Explorer, milestone ${m.id} (“${m.title}”)` : "the Explorer, the project's scientific objective";
   }
   if (VIEW === "agents") return `the Agents tab, ${whoIs(selAgent())}'s terminal`;
   return "the Overview: requests, teams, instructions and the research feed";
@@ -42,7 +42,7 @@ function aboutItem(kind, id) {   // {label, detail}: what the model is told the 
     if (m.subgoals.length) L.push("Its sub-goals (the teams' directives, in .herdr-loop/directives/):", ...m.subgoals.map(k => { const s = XP.subgoals[k]; return `- ${k} (${s.status}): ${s.summary || s.objective || s.workstream || ""}`; }));
     return {label: `milestone ${m.id}, “${clip(m.title, 60)}”`, detail: L.join("\n")};
   }
-  if (kind === "goals" && XP) return {label: "the project's goals", detail: "The goals, from research/GOALS.md:\n\n" + XP.goals};
+  if (kind === "goals" && XP) return {label: "the project's scientific objective", detail: "The scientific objective, from research/OBJECTIVE.md:\n\n" + XP.goals};
   if (kind === "subgoal" && XP && XP.subgoals[id]) {
     const s = XP.subgoals[id];
     L.push(`A sub-goal: team ${s.team}'s directive ${s.directive} (workstream \`${s.workstream || "?"}\`) toward milestone ${s.milestone || "none"}. Status: ${s.status}; ${s.steps} steps so far.`,

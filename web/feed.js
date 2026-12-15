@@ -93,7 +93,7 @@ function entryHtml(e) {
     case "checkpoint": {
       const teams = Object.entries(e.teams || {});
       return `<article class="fe cp${isNew}"><div class="fhead"><span class="cpmark">Checkpoint ${esc(cpName(e.id))}</span>
-          <span class="hint">${esc(e.reason || "")}</span>${e.plan === "COMPLETE" ? `<span class="spill good">Goals complete</span>` : ""}${time}</div>
+          <span class="hint">${esc(e.reason || "")}</span>${e.plan === "COMPLETE" ? `<span class="spill good">Objective met</span>` : ""}${time}</div>
         ${longProse(key, e.digest)}
         ${teams.length ? `<ul class="flist">${teams.map(([t, w]) => `<li><span class="fteam">${esc(t)}</span> ${esc(w.workstream || "")} ${msChip(w.milestone)}${w.new_directive ? ` <span class="hint">new directive ${esc(w.directive || "")}</span>` : ""}</li>`).join("")}</ul>` : ""}
         ${(e.merge_notes || []).length ? `<ul class="flist hint">${e.merge_notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}

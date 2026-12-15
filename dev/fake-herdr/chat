@@ -7,7 +7,7 @@ Env: FAKE_DIR (sessions in chat/, calls in chat-calls.jsonl).
 Replies: it quotes the question and what the human is looking at, counts the questions in the conversation, and says
 whether it saw an earlier conversation. "write a file" makes it try to write wrote.txt in its folder (and say whether
 that worked); "slide" adds a SLIDES: draft and "milestone" a PLANNER: draft; "slowly" makes it take 60 s.
-In the record editor's conversations it drafts goals and milestones instead: question n gives milestones M1..M(n+1),
+In the record editor's conversations it drafts the objective and milestones instead: question n gives milestones M1..M(n+1),
 and an import turns each `## ` heading of the documents into a milestone with a Source line.
 """
 import json, os, re, sys, time, uuid
@@ -36,7 +36,7 @@ sd.mkdir(exist_ok=True)
 sid = session or str(uuid.uuid4())
 sf = sd / f"{sid}.json"
 st = json.loads(sf.read_text()) if session and sf.exists() else {}
-st.setdefault("mode", "record" if "# The goals and milestones of a research project" in prompt else "chat")
+st.setdefault("mode", "record" if "# The scientific objective and milestones of a research project" in prompt else "chat")
 past = st.setdefault("qs", [])
 q = " ".join(re.findall(r"^> (.*)$", prompt, re.M))
 looking = re.search(r"They're looking at (.+?) in the app\.", prompt)
@@ -71,7 +71,7 @@ if st["mode"] == "record":
         ms = [(t, f"{d}#{t.lower().replace(' ', '-')}") for d, t in heads]
     else:
         ms = [(t, "") for t in ["A trustworthy baseline", "The new loss", "Ablations", "A write-up"][:len(past) + 1]]
-    lines.append("```goals\n# Goals\n\nFind out whether the new loss beats the baseline on held-out data.\n```")
+    lines.append("```objective\n# Scientific objective\n\nFind out whether the new loss beats the baseline on held-out data.\n```")
     lines.append("```milestones\n# Milestones\n\n" + "\n\n".join(
         f"## M{i}: {t}\n- Status: {'active' if i == 1 else 'planned'}\n- Objective: Get {t.lower()} done.\n"
         f"- Done when:\n  - {t.lower()} is reviewed" + (f"\n- Source: {src}" if src else "")

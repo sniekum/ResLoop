@@ -195,7 +195,7 @@ def unit(code: Path) -> None:
     check(H.protocol_text(a) == O.protocol_text(b), "without a record, PROTOCOL.md is unchanged from the last commit")
     r = H.load_rules()
     check(not r["missing"] and "**A milestone is an outcome" in r["goals_milestones"] and "<!--" not in r["goals_milestones"],
-          "the rules include how to write the goals and milestones")
+          "the rules include how to write the objective and milestones")
 
     class FakeRec(Fake):
         def record_on(self):
@@ -203,8 +203,8 @@ def unit(code: Path) -> None:
     f = FakeRec()
     f.rules = r
     text = H.protocol_text(f)
-    check(text.index("### How to write the goals and milestones") > text.index("## PLANNER")
-          and text.index("### How to write the goals and milestones") < text.index("## The project record"),
+    check(text.index("### How to write the objective and milestones") > text.index("## PLANNER")
+          and text.index("### How to write the objective and milestones") < text.index("## The project record"),
           "with a record, the planner's part of the rulebook says how to write milestones")
 
     # the reporter: a run whose reporter was another tool gets a new one of the configured kind, under a new name
@@ -298,6 +298,7 @@ class Run:
         (self.proj / "README.md").write_text("# Toy project\nA baseline, then an ablation.\n")
         if record:
             (self.proj / "research").mkdir()
+            # the old name, from before the scientific objective was renamed: the loop renames it as it starts
             (self.proj / "research" / "GOALS.md").write_text("# Goals\n## Question\nDoes the toy model work?\n")
             (self.proj / "research" / "MILESTONES.md").write_text(MILESTONES)
         g("add", "-A")
@@ -406,6 +407,12 @@ def run_with_record(tmp: Path, code: Path, py: str) -> None:
     r.start()
     try:
         check(r.wait(r"planner: ", 60), "the loop is up")
+        rd0, mig = r.proj / "research", r.git("log", "--format=%H", "--grep=rename research/GOALS.md to OBJECTIVE.md")
+        check(not (rd0 / "GOALS.md").exists() and text(rd0 / "OBJECTIVE.md").startswith("# Scientific objective\n## Question")
+              and len(mig.split()) == 1 and r.git("show", "--no-renames", "--name-status", "--format=", mig).split() ==
+              ["D", "research/GOALS.md", "A", "research/OBJECTIVE.md"]
+              and "`OBJECTIVE.md`: the scientific objective" in text(r.proj / ".herdr-loop" / "PROTOCOL.md"),
+              "as the loop starts, GOALS.md (the old name) becomes OBJECTIVE.md, committed on its own, and the rules name it")
         out = r.send("order", json.dumps({"event": "milestone_done", "milestone": "M1", "then": "notify"}))
         check(out.get("ok"), f"an order for when M1 is done is added ({out.get('msg')})")
         out = r.send("order", json.dumps({"event": "milestone_done", "milestone": "M7", "then": "notify"}))
@@ -418,16 +425,16 @@ def run_with_record(tmp: Path, code: Path, py: str) -> None:
         check(ok, "the planner's milestone proposal reaches the human")
         if ok:
             check("Approved mp1" in r.cli("approve", "mp1", "replication matters"), "the proposal is approved")
-        if r.wait(r"c02 done", 180):  # the human edits the goals and milestones in the app while the loop runs
+        if r.wait(r"c02 done", 180):  # the human edits the objective and milestones in the app while the loop runs
             bad = r.send("record_edit", json.dumps({"milestones": "# nothing\n"}))
             check(not bad.get("ok") and "can't be used" in bad.get("msg", ""), "an unusable edit of the milestones is refused")
             ms = text(r.proj / "research" / "MILESTONES.md")
             edit = (ms.replace("## M2: An ablation", "## M2: An ablation study") + "\n## M10: Hand-checked results\n"
                     "- Status: planned\n- Objective: Check the numbers by hand.\n- Done when: every table is rechecked\n")
-            out = r.send("record_edit", json.dumps({"milestones": edit, "goals": "# Goals\n\nShow that the new loss helps.\n",
+            out = r.send("record_edit", json.dumps({"milestones": edit, "goals": "# Scientific objective\n\nShow that the new loss helps.\n",
                                                     "why": "tidying up"}))
             check(out.get("ok") and "next checkpoint" in out.get("msg", ""),
-                  "an edit of the goals and milestones is held for the next checkpoint")
+                  "an edit of the objective and milestones is held for the next checkpoint")
             check("## M10" not in text(r.proj / "research" / "MILESTONES.md"), "... and research/ doesn't change before it")
         check(r.wait(r"c03 done", 180), "the run gets through checkpoint c03")
         rs = r.state().get("record", {})
@@ -453,7 +460,7 @@ def run_with_record(tmp: Path, code: Path, py: str) -> None:
     check("no-such-claim" not in claims, "the unknown claim was not created")
     ms = {m["id"]: m for m in load(code / "herdr_loop.py", "hl_ed").parse_milestones(text(rd / "MILESTONES.md"))}
     check(ms.get("M2", {}).get("title") == "An ablation study" and "M10" in ms and "M9" in ms
-          and ms.get("M1", {}).get("status") == "done" and text(rd / "GOALS.md") == "# Goals\n\nShow that the new loss helps.\n",
+          and ms.get("M1", {}).get("status") == "done" and text(rd / "OBJECTIVE.md") == "# Scientific objective\n\nShow that the new loss helps.\n",
           "the human's edit landed at the next checkpoint, keeping the statuses changed before it")
     dec = jsonl(rd / "decisions.jsonl")
     check(any(d.get("kind") == "milestones_changed" and not d.get("proposal") and d.get("why") == "tidying up" for d in dec)
@@ -512,10 +519,11 @@ def run_with_record(tmp: Path, code: Path, py: str) -> None:
     check(any(d["kind"] == "answer" and d["answer"] == "Use the toy benchmark." and d.get("milestone") == "M1"
               for d in dec), "decisions: the human's answer, tied to the team's milestone")
 
-    # research/ is written only at checkpoints, and only by the loop
+    # research/ is written only at checkpoints, and only by the loop (and once as it starts, to rename GOALS.md)
     subjects = r.git("log", "--format=%H %s", "--", "research").splitlines()
     rec = [s.split(" ", 1) for s in subjects if "project record" in s]
-    check(all("loop: update the project record at checkpoint c" in s or s.endswith(" init") for s in subjects),
+    check(all("loop: update the project record at checkpoint c" in s or s.endswith(" init")
+              or s.endswith(" loop: rename research/GOALS.md to OBJECTIVE.md (the scientific objective)") for s in subjects),
           "every commit touching research/ is the loop's (or the first one)")
     only = all(all(f.startswith("research/") for f in r.git("show", "--name-only", "--format=", sha).splitlines())
                for sha, _ in rec)
@@ -587,15 +595,16 @@ def run_without_record(tmp: Path, code: Path, py: str) -> None:
         check((p / ".herdr-loop" / "feed.jsonl").exists(), "the feed is kept")
 
         # the human sets up a record in the app while the loop runs: it starts at the next checkpoint
-        out = r.send("record_edit", json.dumps({"milestones": MILESTONES, "goals": "# Goals\n\nShow it works.\n"}))
+        out = r.send("record_edit", json.dumps({"milestones": MILESTONES, "goals": "# Scientific objective\n\nShow it works.\n"}))
         check(out.get("ok") and "next checkpoint" in out.get("msg", "") and not (p / "research").exists(),
               "a record set up while the loop runs is held for the next checkpoint")
         r.send("checkpoint", "the record is set up")
         check(r.wait(r"c04 done", 180), "the run gets through checkpoint c04")
         rs = r.state().get("record", {})
         check(rs.get("on") and [m["id"] for m in rs.get("milestones", [])] == ["M1", "M2"]
-              and "research/MILESTONES.md" in r.git("log", "--name-only", "--format=", "--", "research"),
-              "at the checkpoint, the record appears and is committed")
+              and "research/MILESTONES.md" in r.git("log", "--name-only", "--format=", "--", "research")
+              and text(p / "research" / "OBJECTIVE.md") == "# Scientific objective\n\nShow it works.\n",
+              "at the checkpoint, the record appears and is committed, with the objective under its new name")
     finally:
         r.stop()
 
