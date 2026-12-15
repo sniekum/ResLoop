@@ -2,7 +2,8 @@
 # Installs the Sloop app. Run it once from a terminal (and again after you update or move this folder):
 #   sh install_app.sh
 # It sets up:
-#   - a private Python environment with pywebview (the app's own window), in ~/.local/share/herdr-loop/venv
+#   - a private Python environment with pywebview (the app's own window) and cryptography (phone notifications),
+#     in ~/.local/share/herdr-loop/venv
 #   - a `sloop` command in ~/.local/bin
 #   - on a Mac, "Sloop.app" in ~/Applications, so it opens from Spotlight, Launchpad or the Dock
 #   - if herdr isn't installed, and you say yes: the version Sloop is tested with, in ~/.local/bin (install_herdr.sh)
@@ -34,6 +35,9 @@ echo "Installing pywebview (the window) into it; this takes a minute the first t
 "$VENV/bin/python" -m pip install --quiet --upgrade pip
 "$VENV/bin/python" -m pip install --quiet --upgrade pywebview
 "$VENV/bin/python" -c "import webview" || { echo "pywebview didn't install; the app will open in your browser instead."; }
+echo "Installing cryptography (for notifications on your phone)"
+"$VENV/bin/python" -m pip install --quiet --upgrade cryptography || true
+"$VENV/bin/python" -c "import cryptography" 2>/dev/null || echo "cryptography didn't install; everything works except notifications on your phone."
 
 if [ ! -f "$DIR/herdr_loop_config.py" ]; then
   echo "Note: there's no herdr_loop_config.py yet. Copy herdr_loop_config.example.py to it and edit it;"

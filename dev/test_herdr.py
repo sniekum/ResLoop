@@ -82,6 +82,10 @@ def attach(name: str, takeover: bool = False, secs: float = 3.0):
             data += chunk
         elif t.proc.poll() is not None:
             break
+    try:
+        t.proc.wait(1)   # it may still be exiting after it closed the terminal
+    except subprocess.TimeoutExpired:
+        pass
     return t, data, t.proc.poll() is None
 
 
@@ -222,6 +226,12 @@ def main() -> int:
         check(len(d3) > 100 and up3, f"with --takeover it attaches ({len(d3)} bytes)")
         for t in (t1, t3):
             close(t)
+        # the phone's view-only terminal: the agent's recent screen as text, read while a terminal is attached
+        scr = A.agent_screen(name, 50)
+        raw = json.dumps(H.herdr("agent", "read", name, "--source", "visible", "--lines", "3"))[:300]
+        check(scr.get("ok") and len(scr.get("text", "").strip()) > 20,
+              f"the phone's view of {name} reads its screen as text ({len(scr.get('text', ''))} characters; "
+              f"herdr's reply: {raw})")
 
         if args.turn:
             name = names.get(args.turn)

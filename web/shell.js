@@ -35,6 +35,7 @@ function renderSidebar() {
   badge.textContent = waiting; badge.hidden = !waiting;
   badge.title = `${waiting} request${waiting === 1 ? "" : "s"} waiting for you`;
   $("#herdr").title = warn ? h.warn : $("#herdr").textContent;
+  renderProjPick(); renderPhoneBtn();
 }
 function setSide(off) {   // the project list folds into a narrow strip (remembered)
   $(".app").classList.toggle("side-off", off); store.set("sideOff", off);
@@ -198,4 +199,8 @@ async function refreshAll() {
 }
 const PRINT = new URLSearchParams(location.search);
 if (PRINT.get("print") === "slides") printDeck(PRINT.get("repo") || "");   // the slides' print view, in a browser
-else { setView(VIEW); setChatOpen(chOpen); refreshAll(); setInterval(refreshAll, 3000); setInterval(refreshProject, 2000); }
+else {
+  if (PRINT.get("repo")) {   // a notification's link: that project's Overview, where its requests are
+    SEL = PRINT.get("repo"); store.set("sel", SEL); VIEW = "overview"; history.replaceState(null, "", "/?t=" + encodeURIComponent(TOKEN)); }
+  setView(VIEW); setChatOpen(chOpen && !NARROW.matches); refreshAll(); setInterval(refreshAll, 3000); setInterval(refreshProject, 2000);
+}

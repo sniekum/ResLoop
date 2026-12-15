@@ -51,6 +51,7 @@ import tarfile
 import threading
 import time
 import traceback
+import urllib.request
 import webbrowser
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -388,6 +389,26 @@ def notify_os(msg: str) -> None:
         subprocess.run(["osascript", "-e", "on run argv", "-e",
                         "display notification (item 1 of argv) with title (item 2 of argv)",
                         "-e", "end run", msg[:250], APP_TITLE], capture_output=True)
+
+
+def notify_app(msg: str, repo: Path) -> None:
+    """Hand a notification to the app's server, which sends it on to your phone when phone access is on."""
+    try:
+        c = json.loads((state_dir() / "app.json").read_text())
+    except (OSError, ValueError):
+        return
+    if not (c.get("phone") or {}).get("on") or not c.get("port") or not c.get("token"):
+        return
+
+    def go():
+        req = urllib.request.Request(f"http://127.0.0.1:{c['port']}/api/notify", method="POST",
+                                     data=json.dumps({"repo": str(repo), "text": msg[:600]}).encode(),
+                                     headers={"Content-Type": "application/json", "X-Token": c["token"]})
+        try:
+            urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=10).close()
+        except OSError as e:
+            log.warning(f"phone notification: the app's server didn't take it ({e})")
+    threading.Thread(target=go, daemon=True).start()
 
 
 def mtime(p: Path) -> float:
@@ -1490,6 +1511,7 @@ class Loop:
         self.ev(">>> " + msg)
         if notify:
             notify_os(msg)
+            notify_app(msg, self.p.repo)
 
     def say_convo(self, who: str, text: str, **extra) -> None:
         with self.lock:
