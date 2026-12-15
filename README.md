@@ -93,11 +93,12 @@ Edit them freely: each agent picks up the change with its next task, even mid-ru
 System notifications come only for what needs you: questions, proposals, fired orders, an agent waiting in its terminal, and errors that stop work.
 
 **Explorer** tab: where the project stands by its goals and milestones rather than by steps (for projects with a [project record](#the-project-record-goals-milestones-claims)).
-- **Goals**, then each **milestone** with its status and a count of its claims and sub-goals.
-- A milestone's **sub-goals** are the directives the planner gave the teams toward it, each marked in progress, done, or replaced by a newer one.
-- Its **claims** come with their evidence: the experiments behind them (hypothesis, expected and measured results), files and commits, and who changed their status, when and why.
-  - Badges show the quality of the evidence: *pre-registered* (the experiment stated its expected result before it ran), *replicated* (two or more experiments), *independently reviewed* (marked supported by someone outside the team that proposed it).
+- **Goals**, then each **milestone** with its status and a count of its claims and sub-goals. Terms from the goals' glossary (a `## Terms` list in `GOALS.md`) are underlined on the other pages, with their meaning on hover.
+- A milestone's page leads with **where it stands** and how each of its **"done when" criteria** is going (met, partly met, not yet, no longer needed). The planner keeps both current at every checkpoint.
+- Its **claims** follow, each with why it stands where it does. Under *The evidence*, each source is a sentence saying what it shows, with a small tag (experiment, report, commit, …) that opens the source itself; then who changed the claim's status, when and why. Withdrawn claims are folded away.
+  - Badges show the quality of the evidence: *pre-registered* (the experiment stated its expected result before it ran), *independently reviewed* (marked supported by someone outside the team that proposed it).
   - *Challenge this claim* marks it contested and tells the planner why.
+- Its **sub-goals** are what the planner asked the teams to do toward it, in plain words, each marked in progress, done, or replaced by a newer one. The directive the team actually got is one click away.
 - The planner's **proposals to change the milestones** appear at the top, with *Approve* and *Reject*.
 - **Not tied to a milestone** lists work that advances none of them. **Your decisions** lists your answers and milestone decisions.
 - Changes wait for the next checkpoint, and the Explorer shows them as waiting until then.
@@ -110,6 +111,7 @@ System notifications come only for what needs you: questions, proposals, fired o
 
 **Chat** (the button at the right of the tabs): ask a model about the project, beside any tab.
 - **What it's for:** what a claim rests on, what a term means, why the plan changed, what a slide shows. The model knows which tab you're on and what's selected there, so "this slide" or "this milestone" works.
+- **Asking about one thing:** the small *Ask* button on a milestone, claim, sub-goal, step in the feed or agent's question (and *Ask about this slide*) opens the chat with that item attached, so the model is told exactly what you mean. Selecting any text in the app shows an *Ask about this* button that does the same with the text. It's one chat for everything, so a follow-up keeps the context.
 - **Which model:** a drop-down with Claude Code, Codex and Antigravity. Each runs as its command-line tool, on your own subscription, using that tool's default model; tools that aren't installed are greyed out. `CHAT_MODELS` in `herdr_loop_config.py` changes the list, for example to add a specific model.
 - **It can read the project, but not change it.** On macOS the app runs it so that writing anywhere in the project's folder is refused, whatever the tool tries. (On Linux it relies on each tool's own read-only setting, which Codex and Antigravity don't always keep to.)
 - **Changes come back as drafts.** Ask for a change to the slides, and the reply ends with a request for the reporter. Ask for a change to the milestones or the work, and it ends with a message for the planner. *Send* passes a draft on, and *Edit and send* lets you reword it first. Drafts need a running loop.
@@ -149,6 +151,7 @@ research/MILESTONES.md    the milestones, each with a status and "done when" cri
 research/claims.jsonl     the claims: specific results, each tied to a milestone, with its evidence and history
 research/CLAIMS.md        the same claims, readable (written by the loop)
 research/decisions.jsonl  your decisions: answers to questions, milestone changes
+research/progress.json    the planner's marks on each milestone's "done when" criteria
 research/slides/deck.html the slides (see below), as of the last checkpoint
 ```
 
@@ -176,8 +179,8 @@ The status is one of planned, active, done, blocked or dropped. A running loop n
 
 What changes when a project has a record:
 - **Every workstream names the milestone it advances**, and so does every step that comes from it.
-- **Agents record claims as they go.** A coder proposes a claim when a step produces a result worth stating, and links its evidence: an entry in the experiment registry, a file or a commit. Only the science reviewer can mark a claim *supported* or *refuted*; either reviewer can mark it *contested*, with what would settle it. What counts as a claim, and when one is supported, is in `rules/claims.md`.
-- **The milestones stay yours.** The planner marks a milestone's status as work moves on, but it can't rewrite the milestones. It proposes changes instead, with its reasons, and you approve or reject them (`approve mp1` or `reject mp1 <why>`; the app will get buttons for this).
+- **Agents record claims as they go.** A coder proposes a claim when a step produces a result worth stating, and links its evidence: an entry in the experiment registry, a file or a commit, each with a sentence saying what it shows. Only the science reviewer can mark a claim *supported* or *refuted*; either reviewer can mark it *contested*, with what would settle it. What counts as a claim, and when one is supported, is in `rules/claims.md`.
+- **The milestones stay yours.** The planner marks a milestone's status as work moves on, keeps its "where it stands" line current and marks the progress of its criteria, but it can't rewrite the milestones. It proposes changes instead, with its reasons, and you approve or reject them (`approve mp1` or `reject mp1 <why>`; the app will get buttons for this).
 - **Only the loop writes `research/`, and only at checkpoints.** Changes the agents ask for wait until the next checkpoint, when every team is paused. The loop then applies them and commits `research/` on its own, so a step never leaves those files half-changed and merges stay clean.
 
 ### Slides

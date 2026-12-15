@@ -78,7 +78,7 @@ function renderRequests(s) {
 }
 function buildQuestion(el, q) {
   el.classList.add("rq");
-  el.innerHTML = `<div class="rhead"><mark>${esc(whoIs(q.agent))} needs you</mark><span class="qid">${esc(q.id)}</span><span class="hint since"></span></div>
+  el.innerHTML = `<div class="rhead"><mark>${esc(whoIs(q.agent))} needs you</mark><span class="qid">${esc(q.id)}</span><span class="hint since"></span>${askBtn("request", q.id)}</div>
     <div class="ctx"></div>
     <div class="prose qtext"></div>
     <details class="more rep-box"><summary>Its report so far</summary><div class="prose rep"></div></details>

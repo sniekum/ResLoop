@@ -1,7 +1,7 @@
 // The chat: ask a command-line agent about the project (the chat section of herdr_app.py). It reads the project but
 // can't change it. Changes it's asked for come back as drafts, for the reporter (the slides) or the planner (the
 // work), which the human sends with a click.
-let CH = null, chRepo = null, chSig = "", chPoll = null, chOpen = store.get("chatOpen", false);
+let CH = null, chRepo = null, chSig = "", chPoll = null, chOpen = store.get("chatOpen", false), chAbout = null;
 const chSending = new Set();   // "i:j" drafts on their way
 
 function chatLooking() {   // what's on screen, so "this slide" or "this claim" means something to the model
@@ -18,12 +18,116 @@ function chatLooking() {   // what's on screen, so "this slide" or "this claim" 
   return "the Overview: requests, teams, instructions and the research feed";
 }
 
+// ── asking about one thing: an Ask button on an item, or text selected anywhere, opens the chat with it attached ──
+const ABOUT_MAX = 8000;
+const clip = (t, n) => (t = String(t || "").replace(/\s+/g, " ").trim()).length > n ? t.slice(0, n - 1) + "…" : t;
+function aboutItem(kind, id) {   // {label, detail}: what the model is told the question is about
+  const L = [];
+  if (kind === "claim" && XP && XP.claims[id]) {
+    const c = XP.claims[id], m = XP.milestones.find(x => x.id === c.milestone);
+    L.push(`Claim \`${c.id}\` under milestone ${c.milestone}${m ? ` (“${m.title}”)` : ""}. Status: ${c.status}.`, `Statement: ${c.statement}`);
+    if (c.evidence.length) L.push("Evidence:", ...c.evidence.map(e => `- ${e.kind} \`${e.ref}\`${e.shows ? `: ${e.shows}` : ""}`));
+    L.push("History:", ...c.history.map(h => `- ${h.status}, by ${whoName(h.by)}${where(h)}, ${when(h.t)}${h.why ? `: ${h.why}` : ""}`));
+    return {label: `the claim “${clip(c.statement, 70)}”`, detail: L.join("\n")};
+  }
+  if (kind === "milestone" && XP) {
+    const m = XP.milestones.find(x => x.id === id); if (!m) return null;
+    L.push(`Milestone ${m.id}, “${m.title}”. Status: ${m.status || "none"}.`);
+    if (m.objective) L.push(`Objective: ${m.objective}`);
+    if (m.stands) L.push(`Where it stands: ${m.stands}`);
+    if (m.done_when.length) L.push("Done when:", ...m.done_when.map((d, i) => `- ${d}${m.checks && m.checks[i] ? ` [${m.checks[i].state}: ${m.checks[i].why}]` : ""}`));
+    if (m.depends_on) L.push(`Depends on: ${m.depends_on}`);
+    if (m.notes.length) L.push("Notes:", ...m.notes);
+    if (m.claims.length) L.push("Its claims:", ...m.claims.map(k => `- [${XP.claims[k].status}] ${XP.claims[k].statement}`));
+    if (m.subgoals.length) L.push("Its sub-goals (the teams' directives, in .herdr-loop/directives/):", ...m.subgoals.map(k => { const s = XP.subgoals[k]; return `- ${k} (${s.status}): ${s.summary || s.objective || s.workstream || ""}`; }));
+    return {label: `milestone ${m.id}, “${clip(m.title, 60)}”`, detail: L.join("\n")};
+  }
+  if (kind === "goals" && XP) return {label: "the project's goals", detail: "The goals, from research/GOALS.md:\n\n" + XP.goals};
+  if (kind === "subgoal" && XP && XP.subgoals[id]) {
+    const s = XP.subgoals[id];
+    L.push(`A sub-goal: team ${s.team}'s directive ${s.directive} (workstream \`${s.workstream || "?"}\`) toward milestone ${s.milestone || "none"}. Status: ${s.status}; ${s.steps} steps so far.`,
+      `The directive is in .herdr-loop/directives/${s.id}.md.`);
+    if (s.summary) L.push(`In plain words: ${s.summary}`);
+    if (s.objective) L.push(`Objective: ${s.objective}`);
+    if (s.done_when) L.push(`Done when:\n${s.done_when}`);
+    return {label: `the sub-goal “${clip(s.title || s.workstream || s.directive, 60)}”`, detail: L.join("\n")};
+  }
+  if (kind === "slide" && SL) {
+    const sl = slList(SL), x = sl[+id]; if (!x) return null;
+    const text = x.sec ? x.sec.textContent : x.text;
+    return {label: `slide ${+id + 1}, “${clip(x.title, 60)}”`, detail: `Slide ${+id + 1} of ${sl.length} in the deck (.herdr-loop/slides/), “${x.title}”. Its text:\n\n${clip(text, 4000)}`};
+  }
+  if (kind === "step" && FD) {
+    const e = FD.entries.find(x => String(x.n) === String(id)); if (!e) return null;
+    L.push(`Step ${e.step} of team ${e.team} (workstream \`${e.workstream || "?"}\`${e.milestone ? `, toward ${e.milestone}` : ""}), ${when(e.t)}. Status: ${e.status || "?"}.`,
+      `Its reports are in .herdr-loop/steps/ (or archived). Summary:\n\n${e.summary || ""}`);
+    if ((e.commits || []).length) L.push("Commits:", ...e.commits.map(c => "- " + c));
+    if ((e.results || []).length) L.push("Experiments:", ...e.results.map(r => `- ${r.id}`));
+    return {label: `step ${e.step} of team ${e.team}`, detail: L.join("\n")};
+  }
+  if (kind === "request" && ST && ST.running) {
+    const q = (ST.state.requests || []).find(x => x.id === id); if (!q) return null;
+    L.push(`A question to the researcher from ${whoIs(q.agent)} (${q.id}), still waiting for an answer.`);
+    if (q.team) L.push(`Team ${q.team} is working on \`${q.workstream || "its directive"}\`${q.milestone ? ` toward ${q.milestone}` : ""}${q.step ? `, step ${q.step}` : ""}.`);
+    if (q.objective) L.push(`Its directive: ${q.objective}`);
+    L.push(`The question:\n\n${q.question}`);
+    if (q.report && q.report.trim() !== q.question.trim()) L.push(`Its report so far:\n\n${clip(q.report, 3000)}`);
+    return {label: `${whoIs(q.agent)}'s question ${q.id}`, detail: L.join("\n")};
+  }
+  return null;
+}
+function askAbout(a) {
+  if (!a) return;
+  chAbout = {label: a.label, detail: String(a.detail || "").slice(0, ABOUT_MAX)};
+  renderAbout(); setChatOpen(true);
+}
+function renderAbout() {
+  const box = $("#chat-about"), ta = $("#chat-text");
+  box.hidden = !chAbout;
+  box.innerHTML = chAbout ? `<span class="grow">About ${esc(chAbout.label)}</span><button type="button" class="quiet" id="chat-about-x" aria-label="Don't attach it" title="Don't attach it">✕</button>` : "";
+  ta.placeholder = chAbout ? "Your question about it" : "Ask anything about the project, or for a change to the slides";
+  if (chAbout) $("#chat-about-x").onclick = () => { chAbout = null; renderAbout(); ta.focus(); };
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-ask]"); if (!b) return;
+  e.preventDefault(); e.stopPropagation();
+  askAbout(aboutItem(b.dataset.ask, b.dataset.askid));
+}, true);
+// selected text: a small button next to it
+const selAsk = document.createElement("button");
+selAsk.className = "selask"; selAsk.type = "button"; selAsk.textContent = "Ask about this"; selAsk.hidden = true;
+document.body.append(selAsk);
+function selectionToAsk() {
+  const s = window.getSelection(), text = s && !s.isCollapsed ? s.toString().trim() : "";
+  if (text.length < 3 || !s.rangeCount) return null;
+  const n = s.getRangeAt(0).commonAncestorContainer, el = n.nodeType === 1 ? n : n.parentElement;
+  if (!el || !el.closest(".view, #dlg") || el.closest("input, textarea, select, .xterm, #chat")) return null;
+  return {text, rect: s.getRangeAt(0).getBoundingClientRect()};
+}
+document.addEventListener("mouseup", (e) => {
+  if (e.target === selAsk) return;
+  setTimeout(() => {
+    const x = selectionToAsk();
+    if (!x) { selAsk.hidden = true; return; }
+    selAsk.style.left = Math.max(8, Math.min(window.innerWidth - 130, x.rect.right - 60)) + "px";
+    selAsk.style.top = Math.min(window.innerHeight - 40, x.rect.bottom + 8) + "px";
+    selAsk.dataset.text = x.text.slice(0, 3000); selAsk.hidden = false;
+  }, 0);
+});
+document.addEventListener("mousedown", (e) => { if (e.target !== selAsk) selAsk.hidden = true; });
+document.addEventListener("scroll", () => { selAsk.hidden = true; }, true);
+selAsk.onmousedown = (e) => e.preventDefault();   // keeps the selection
+selAsk.onclick = () => {
+  const t = selAsk.dataset.text; selAsk.hidden = true;
+  askAbout({label: `“${clip(t, 60)}”`, detail: `Text they selected in the app, on ${chatLooking()}:\n\n${t.split("\n").map(x => "> " + x).join("\n")}`});
+};
+
 function setChatOpen(on) {
   chOpen = on; store.set("chatOpen", on);
   $("#chat").hidden = !on; $("#chat-toggle").setAttribute("aria-pressed", on);
   if (on) { loadChat(); $("#chat-text").focus(); } else clearTimeout(chPoll);
 }
-function resetChat() { CH = null; chRepo = null; chSig = ""; chSending.clear(); clearTimeout(chPoll); $("#chat-msgs").innerHTML = ""; if (chOpen) loadChat(); }
+function resetChat() { CH = null; chRepo = null; chSig = ""; chAbout = null; renderAbout(); chSending.clear(); clearTimeout(chPoll); $("#chat-msgs").innerHTML = ""; if (chOpen) loadChat(); }
 
 async function loadChat() {
   if (!SEL || !chOpen) return;
@@ -65,7 +169,7 @@ function renderChat() {
     <p class="hint">The model reads the project but can't change it${CH.guard ? "" : " (on this system, that relies on each tool's own read-only setting)"}.
     If you ask for a change to the slides or to the work, it drafts a request for you to send.</p></div>`;
   const html = intro + msgs.map((m, i) => m.who === "you"
-      ? `<div class="cm me"><div class="who"><strong>You</strong> at ${esc(clock(m.t))}</div><div class="prose">${md(m.text)}</div></div>`
+      ? `<div class="cm me"><div class="who"><strong>You</strong> at ${esc(clock(m.t))}</div>${m.about ? `<div class="about-tag">About ${esc(m.about.label)}</div>` : ""}<div class="prose">${md(m.text)}</div></div>`
       : `<div class="cm"><div class="who"><strong>${esc(m.who)}</strong>${m.busy ? "" : ` at ${esc(clock(m.t))}`}</div>
          ${m.busy ? `<div class="hint thinking">Reading the project and thinking. This can take a minute. <button class="quiet" data-chstop>Stop</button></div>`
            : m.text ? `<div class="prose">${md(m.text, {repo: SEL, base: ""})}</div>` : `<div class="err">${esc(m.error || "No reply.")}</div>`}
@@ -107,8 +211,8 @@ $("#chat-form").onsubmit = async (e) => {
   const text = $("#chat-text").value.trim(), model = $("#chat-model").value; if (!text || !SEL) return;
   if (!model) { $("#chat-busy").textContent = "None of the chat's tools is installed."; return; }
   $("#chat-send").disabled = true;
-  const r = await post("/api/chat", {repo: SEL, op: "ask", thread: (CH && chRepo === SEL && CH.current) || "", model, text, looking: chatLooking()});
-  if (r.ok) { $("#chat-text").value = ""; delete $("#chat-msgs").dataset.seen; loadChat(); }
+  const r = await post("/api/chat", {repo: SEL, op: "ask", thread: (CH && chRepo === SEL && CH.current) || "", model, text, looking: chatLooking(), about: chAbout});
+  if (r.ok) { $("#chat-text").value = ""; chAbout = null; renderAbout(); delete $("#chat-msgs").dataset.seen; loadChat(); }
   else { $("#chat-send").disabled = false; $("#chat-busy").textContent = r.msg; }
 };
 $("#chat-text").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("#chat-form").requestSubmit(); } };

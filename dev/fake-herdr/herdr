@@ -267,11 +267,11 @@ if m:
     parts = [p.replace("{step}", sm.group(1) if sm else "").strip() for p in rule.split("|")]
     plan_part = next((p for p in parts if p.startswith("PLAN:")), "")
     om_part = next((p for p in parts if p.startswith("ORDER_MET:")), "")
-    rec_parts = [p for p in parts if p.startswith(("CLAIM_", "MILESTONE_STATUS"))]
+    rec_parts = [p for p in parts if p.startswith(("CLAIM_", "MILESTONE_STATUS", "MILESTONE_NOTE", "MILESTONE_CHECK"))]
     prop_part = next((p for p in parts if p.startswith("PROPOSE:")), "")
     res_parts = [p.split(":", 1)[1].strip() for p in parts if p.startswith("RESULT:")]
     rule = next((p for p in parts if not p.startswith(("PLAN:", "ORDER_MET:", "CLAIM_", "MILESTONE_STATUS",
-                                                         "PROPOSE:", "RESULT:"))), "")
+                                                         "MILESTONE_NOTE", "MILESTONE_CHECK", "PROPOSE:", "RESULT:"))), "")
     msfile = cwd / "research" / "MILESTONES.md"
     first_ms = (re.findall(r"^##\s+(M\d+)", msfile.read_text(), re.M) or [None])[0] if msfile.exists() else None
     n = bump(outrel)
@@ -308,6 +308,7 @@ if m:
                 w, _, mid = w.partition("=")
                 mid = mid or first_ms
                 plan += (f"## Workstream: {w}\n" + (f"### Milestone\n{mid}\n" if mid and mid != "none" else "")
+                         + f"### In plain words\nGet the {w} right\nSo the {w} result can be trusted.\n"
                          + f"### Objective\nDo {w} well.\n### Why\nGoals.\n### Done when\nIt works.\n")
             write(".herdr-loop/PLAN.md", plan)
         body += ("## For the human\n### Context\n- Checkpoint digest from the planner.\n- Next: "

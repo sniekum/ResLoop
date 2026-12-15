@@ -67,7 +67,7 @@ function recordLineText(line) {
   if (!m) return line;
   const p = m[2].split(/\s*:\s*/);
   if (m[1] === "CLAIM_NEW") return `New claim for ${p[0]}: ${p.slice(2).join(": ")}`;
-  if (m[1] === "CLAIM_EVIDENCE") return `Evidence for ${p[0]}: ${p.slice(1).join(": ")}`;
+  if (m[1] === "CLAIM_EVIDENCE") return `Evidence for ${p[0]}: ${p.length > 2 ? `${p.slice(2).join(": ")} (${p[1]})` : p[1]}`;
   if (m[1] === "CLAIM_STATUS") return `Mark ${p[0]} ${p[1] || ""}${p.length > 2 ? ": " + p.slice(2).join(": ") : ""}`;
   return `Set ${p[0]} to ${p[1] || ""}${p.length > 2 ? ": " + p.slice(2).join(": ") : ""}`;
 }
@@ -82,7 +82,7 @@ function entryHtml(e) {
       const res = e.results || [], com = e.commits || [], rec = e.record || [];
       const bits = [com.length && plural(com.length, "commit"), res.length && plural(res.length, "experiment"), rec.length && plural(rec.length, "change") + " to the record"].filter(Boolean);
       return `<article class="fe step${isNew}"><div class="fhead"><span class="fteam">${esc(e.team)}</span><strong>Step ${esc(e.step)}</strong>
-          <span class="ws">${esc(e.workstream || "")}</span>${msChip(e.milestone)}${st ? `<span class="spill ${e.status === "DIRECTIVE_DONE" ? "good" : ""}">${esc(st)}</span>` : ""}${v}${time}</div>
+          <span class="ws">${esc(e.workstream || "")}</span>${msChip(e.milestone)}${st ? `<span class="spill ${e.status === "DIRECTIVE_DONE" ? "good" : ""}">${esc(st)}</span>` : ""}${v}${time}${askBtn("step", e.n)}</div>
         ${longProse(key, e.summary)}
         ${bits.length ? det(key + "d", bits.join(" · "), `
           ${com.length ? `<ul class="flist">${com.map(c => `<li><code>${esc(c.slice(0, 7))}</code> ${esc(c.slice(8))}</li>`).join("")}</ul>` : ""}

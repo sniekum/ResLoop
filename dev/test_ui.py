@@ -384,14 +384,17 @@ MILESTONES = """# Milestones
 RULES = {
     "planner:c0": "PLAN:baseline=M1|MILESTONE_STATUS: M1: active: the baseline comes first",
     "t1-coder:1": "RESULT:exp-1|CLAIM_NEW: M1: base-acc: The baseline reaches $0.90$ held-out accuracy"
-                  "|CLAIM_EVIDENCE: base-acc: exp-1|CLAIM_EVIDENCE: base-acc: work/t1-coder-1.txt",
+                  "|CLAIM_EVIDENCE: base-acc: exp-1: Three seeds reach 90% on held-out data"
+                  "|CLAIM_EVIDENCE: base-acc: work/t1-coder-1.txt: The run log",
     "t1-science:1": "CLAIM_STATUS: base-acc: supported: the held-out split is clean",
-    "t1-coder:2": "RESULT:exp-2|CLAIM_EVIDENCE: base-acc: exp-2"
+    "t1-coder:2": "RESULT:exp-2|CLAIM_EVIDENCE: base-acc: exp-2: Three seeds reach 90% on held-out data"
                   "|CLAIM_NEW: M1: split-clean: The test split shares no examples with training",
     "planner:c1": "PLAN:baseline=M1,ablation=M2|MILESTONE_STATUS: M2: active: the ablation starts"
+                  "|MILESTONE_NOTE: M1: The baseline reaches 90% with one seed; two more seeds are next."
+                  "|MILESTONE_CHECK: M1: 1: partly: One of the three seeds has run."
                   "|PROPOSE:add a milestone that checks the results replicate",
     "t2-coder:*": "CLAIM_NEW: M2: abl-{step}: Removing the attention layer drops accuracy"
-                  "|CLAIM_EVIDENCE: abl-{step}: work/t2-coder-{step}.txt",
+                  "|CLAIM_EVIDENCE: abl-{step}: work/t2-coder-{step}.txt: The ablation's log",
     "planner:c2": "PLAN:baseline=M1,ablation=M2",
     # steps are numbered across teams, and the run checkpoints every 3 steps: c02 is due when the first team has taken
     # 3 steps since c01 (at worst t1 takes 4, 6, 8 and t2 5, 7, 9, finishing its step), so the last step before c02 is
@@ -404,15 +407,21 @@ def record_api_checks(app: App, toy: Path, fresh: Path) -> None:
     v = app.get("/api/record?repo=" + urllib.request.quote(str(toy)))
     b = v.get("claims", {}).get("base-acc", {})
     check(v.get("on") and [m["id"] for m in v["milestones"]] == ["M1", "M2"], "the record view lists the milestones")
-    check(b.get("status") == "supported" and {"pre-registered", "replicated"} <= set(b.get("badges", [])),
-          f"base-acc is supported, pre-registered and replicated ({b.get('badges')})")
+    check(b.get("status") == "supported" and "pre-registered" in b.get("badges", []),
+          f"base-acc is supported and pre-registered ({b.get('badges')})")
     ev = {e["ref"]: e for e in b.get("evidence", [])}
     check(ev.get("exp-1", {}).get("result", {}).get("hypothesis") == "the new loss helps"
           and ev.get("work/t1-coder-1.txt", {}).get("exists"), "evidence carries the experiment's details and files")
+    check(ev.get("exp-1", {}).get("shows") == "Three seeds reach 90% on held-out data", "and what each source shows")
     m1 = v["milestones"][0]
     subs = [v["subgoals"][k] for k in m1["subgoals"]]
     check([s["status"] for s in subs] == ["replaced", "replaced", "active"] and all(s["objective"] for s in subs),
           f"M1's sub-goals: two earlier directives, one in progress ({[s['status'] for s in subs]})")
+    check(all(s.get("title") == "Get the baseline right" and s.get("summary") == "So the baseline result can be trusted."
+              for s in subs), "each sub-goal has the planner's plain title and summary")
+    check(m1.get("stands") == "The baseline reaches 90% with one seed; two more seeds are next."
+          and (m1.get("checks") or [None])[0] and m1["checks"][0].get("state") == "partly" and m1["checks"][1] is None,
+          f"M1: where it stands, and the mark on its first criterion ({m1.get('checks')})")
     check(m1["steps"] >= 4 and any(v["subgoals"][k]["team"] == "t2" for k in v["milestones"][1]["subgoals"]),
           "steps and the parallel team's sub-goals are tied to their milestones")
     check(len(v["proposals"]) == 1 and v["proposals"][0]["diff"] == [
@@ -452,6 +461,20 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
                          timeout=10000)
     check(pg.locator(".dpage table").count() == 1, "a slide shows a table, and a figure from the repository")
     pg.screenshot(path=str(out / "slides.png"))
+    pg.add_style_tag(content=".sllist{max-height:90px}")   # a list that scrolls: choosing a slide keeps its place
+    pg.evaluate("() => { document.querySelector('.sllist').scrollTop = 40 }")
+    top = pg.evaluate("() => document.querySelector('.sllist').scrollTop")
+    seen = pg.evaluate("""() => { const l = document.querySelector('.sllist'), b = l.getBoundingClientRect();
+      return [...l.querySelectorAll('.sli')].findIndex(x => { const r = x.getBoundingClientRect();
+        return !x.classList.contains('sel') && r.top >= b.top && r.bottom <= b.bottom; }); }""")
+    pg.locator(".sli").nth(seen).click()
+    pg.wait_for_timeout(200)
+    after = pg.evaluate("() => document.querySelector('.sllist').scrollTop")
+    check(seen >= 0 and top > 0 and after == top, f"choosing a slide in a scrolled list keeps the list where it was ({seen}: {top}, {after})")
+    pg.click("[data-ask='slide']")
+    check(f"About slide {seen + 1}," in pg.locator("#chat-about").inner_text(), "Ask about this slide opens the chat about it")
+    pg.click("#chat-about-x")
+    pg.click("#chat-close")
     pg.select_option("#sl-ver", "1")
     pg.wait_for_function("() => document.querySelector('#sl-ver').value === '1' && document.querySelector('.dpage')", timeout=10000)
     pg.click(".sli:has-text('Where things stand')")
@@ -460,7 +483,7 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     pg.wait_for_function("() => document.querySelector('#sl-ver').value === '0'", timeout=10000)
     pg.click(".sli:has-text('Where things stand')")
     pg.click('.dpage a.xlink[data-xclaim="base-acc"]')
-    pg.wait_for_selector('#v-explorer:not([hidden]) .claim details[open] [data-challenge], #v-explorer:not([hidden]) .claim details[open] .hist',
+    pg.wait_for_selector('#v-explorer:not([hidden]) .claim details[open] [data-challenge], #v-explorer:not([hidden]) .claim details[open] .trail',
                          timeout=10000)
     check(pg.locator(".xi.sel").inner_text().startswith("M1"), "a claim link in a slide opens the claim in the Explorer")
     pg.click("#tab-slides")
@@ -807,15 +830,36 @@ def explorer_checks(pg, toy: Path, fresh: Path, out: Path) -> None:
     pg.click("#tab-explorer")
     pg.wait_for_selector(".xp .claim", timeout=20000)
     check(pg.locator(".xi.sel").inner_text().startswith("M1"), "the Explorer opens on the active milestone")
-    claim = pg.locator(".claim", has=pg.locator("code", has_text="base-acc"))
+    claim = pg.locator('.claim[data-claim="base-acc"]')
+    check("the held-out split is clean" in claim.locator(".cwhy").inner_text(), "a claim says why it's supported")
     claim.locator("summary").click()
     pg.wait_for_timeout(300)
-    check(claim.locator(".badge").count() == 2 and claim.locator(".katex").count() == 1,
-          "a claim shows its badges, and math in its statement")
-    check(claim.locator(".evid li").count() == 3 and "Hypothesis" in claim.locator(".evid").inner_text(),
-          "a claim's evidence: two experiments (with their hypotheses) and a file")
-    n = pg.locator(".xdetail .sub").count()
-    check(n == 3, f"M1 lists its three sub-goals ({n})")
+    check(claim.locator(".badge").count() == 1 and claim.locator(".katex").count() == 1,
+          "a claim shows its badge, and math in its statement")
+    items = claim.locator(".evid li").all_inner_texts()
+    check(len(items) == 2 and items[0].startswith("Three seeds reach 90% on held-out data")
+          and claim.locator(".evid li").first.locator(".src").count() == 2,
+          f"evidence says what each source shows; two experiments that show the same thing share a line ({items})")
+    claim.locator(".src", has_text="experiment").first.click()
+    pg.wait_for_selector("#dlg[open]")
+    check("Hypothesis" in pg.locator("#dlg-body").inner_text(), "a source's tag opens it: the experiment and its hypothesis")
+    pg.click("#dlg-ok")
+    check("two more seeds are next" in pg.locator(".stands").inner_text() and pg.locator("ul.crit .ck-partly").count() == 1,
+          "M1's page says where it stands, and marks the progress of its first criterion")
+    subs = pg.locator(".xdetail .sub summary strong").all_inner_texts()
+    check(len(subs) == 3 and set(subs) == {"Get the baseline right"}, f"M1 lists its three sub-goals, in plain words ({subs})")
+    claim.locator(".askit").click()
+    check("About the claim" in pg.locator("#chat-about").inner_text() and pg.locator("#chat").is_visible(),
+          "Ask on a claim opens the chat about it")
+    pg.click("#chat-about-x")
+    pg.evaluate("""() => { const el = document.querySelector('.xdetail > .prose'), r = document.createRange();
+      r.selectNodeContents(el); getSelection().removeAllRanges(); getSelection().addRange(r);
+      el.dispatchEvent(new MouseEvent('mouseup', {bubbles: true})); }""")
+    pg.wait_for_selector(".selask:not([hidden])", timeout=3000)
+    pg.click(".selask")
+    check("Measure the baseline" in pg.locator("#chat-about").inner_text(), "selected text can be asked about")
+    pg.click("#chat-about-x")
+    pg.click("#chat-close")
     pg.screenshot(path=str(out / "explorer.png"))
     pg.click("[data-approve]")
     pg.click("#dlg-ok")

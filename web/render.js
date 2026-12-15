@@ -183,7 +183,7 @@ async function drawDiagrams() {
 }
 
 // ── the renderer ──
-function md(text, opts = {}) { return finish(MD.parse(String(text ?? "")), opts); }
+function md(text, opts = {}) { return finish(MD.parse(String(text ?? ""), opts.soft ? {breaks: false} : undefined), opts); }   // soft: a hand-wrapped file
 function mdInline(text, opts = {}) { return finish(MD.parseInline(String(text ?? "")), opts); }   // no paragraph around it
 function finish(html, opts) {
   const repo = opts.repo || (typeof SEL !== "undefined" ? SEL : null), base = opts.base || "";

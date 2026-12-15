@@ -141,16 +141,34 @@ def unit(code: Path) -> None:
     check(H.plan_milestone("### Milestone: m3 (the ablation)\n") == "M3", "plan milestone on the heading line")
     check(H.plan_milestone("### Why (the milestone it serves)\nM1\n") is None, "'Why (the milestone...)' isn't it")
     good = ("intro\n## Record\n- `CLAIM_NEW: M1: acc-90: Accuracy: 90% on held-out data`\n"
-            "**CLAIM_EVIDENCE**: acc-90: runs/exp1/metrics.json\nCLAIM_STATUS: acc-90: supported: three seeds agree\n"
+            "**CLAIM_EVIDENCE**: acc-90: runs/exp1/metrics.json: Three seeds average 90% held out\nCLAIM_STATUS: acc-90: supported: three seeds agree\n"
             "MILESTONE_STATUS: m2: active: starting\nSTATUS: STEP_DONE\n")
     ch, pr = H.parse_record_lines(good)
     check(not pr and [c["key"] for c in ch] == ["CLAIM_NEW", "CLAIM_EVIDENCE", "CLAIM_STATUS", "MILESTONE_STATUS"],
           "record lines in bullets, backticks and bold are read")
     check(ch[0]["text"] == "Accuracy: 90% on held-out data" and ch[3]["milestone"] == "M2", "colons in the claim; M2")
+    check(ch[1]["ref"] == "runs/exp1/metrics.json" and ch[1]["shows"] == "Three seeds average 90% held out",
+          "an evidence line says what its source shows")
+    ch, pr = H.parse_record_lines("MILESTONE_NOTE: m1: 90% on one seed: two more to go\n"
+                                  "MILESTONE_CHECK: M1: 2: met: no overlap found\nMILESTONE_CHECK: M1: two: met: x\n"
+                                  "MILESTONE_CHECK: M1: 1: done: x\n")
+    check([c["key"] for c in ch] == ["MILESTONE_NOTE", "MILESTONE_CHECK"] and ch[0]["milestone"] == "M1"
+          and ch[0]["text"] == "90% on one seed: two more to go" and (ch[1]["n"], ch[1]["state"]) == ("2", "met")
+          and len(pr) == 2, "milestone notes and progress marks are read; a criterion by name or a wrong mark isn't")
+    ms2 = H.set_milestone_field(MILESTONES, "M1", "Where it stands", "one seed so far")
+    ms3 = H.set_milestone_field(ms2, "M1", "Where it stands", "three seeds")
+    m1 = H.parse_milestones(ms3)[0]
+    check(m1["stands"] == "three seeds" and ms3.count("Where it stands") == 1 and not m1["notes"]
+          and "- Where it stands: one seed so far\n\n## M2" in ms2 and H.parse_milestones(ms3)[1]["stands"] == "",
+          "a milestone's note on where it stands is added at its end, then replaced")
+    check(H.step_gist("### Context\n- **Where we are:** x\n- **What this step is for:** Check the **split**.\n") == "Check the split."
+          and H.step_gist("### Context\n- where\n### What was done\n- **Built** it\n") == "Built it"
+          and H.clip_words("one two three four", 12) == "one two…", "a step's one-line gist, and clipping at a word")
     bad = ("CLAIM_STATUS: acc-90: supported\nCLAIM_STATUS: acc-90: great: yes\nCLAIM_NEW: M1: Big Claim: x\n"
-           "CLAIM_NEW: one: x-1: y\nMILESTONE_STATUS: M1: finished: yes\nCLAIM_EVIDENCE: acc-90:\n")
+           "CLAIM_NEW: one: x-1: y\nMILESTONE_STATUS: M1: finished: yes\nCLAIM_EVIDENCE: acc-90:\n"
+           "CLAIM_EVIDENCE: acc-90: runs/exp1/metrics.json\n")
     ch, pr = H.parse_record_lines(bad)
-    check(not ch and len(pr) == 6, "six malformed record lines are all problems")
+    check(not ch and len(pr) == 7, "seven malformed record lines are all problems (evidence needs what it shows)")
     md = H.render_claims_md([{"id": "acc-90", "milestone": "M1", "statement": "s", "status": "supported",
                               "evidence": [{"kind": "file", "ref": "a.txt"}],
                               "history": [{"status": "supported", "by": "t1-science", "why": "ok"}]},
@@ -366,18 +384,20 @@ def run_with_record(tmp: Path, code: Path, py: str) -> None:
     rules = {
         "planner:c0": "PLAN:baseline=M1|MILESTONE_STATUS: M1: active: the baseline comes first",
         "t1-coder:1": "CLAIM_NEW: M1: base-acc: The baseline reaches 90% held-out accuracy"
-                      "|CLAIM_EVIDENCE: base-acc: work/t1-coder-1.txt",
+                      "|CLAIM_EVIDENCE: base-acc: work/t1-coder-1.txt: the first run's accuracy log",
         "t1-science:1": "CLAIM_STATUS: base-acc: supported: the held-out split is clean",
-        "t1-coder:2": "CLAIM_EVIDENCE: base-acc: work/t1-coder-2.txt"
+        "t1-coder:2": "CLAIM_EVIDENCE: base-acc: work/t1-coder-2.txt: a second run agrees"
                       "|CLAIM_STATUS: base-acc: refuted: coders may not do this"
-                      "|CLAIM_EVIDENCE: no-such-claim: work/t1-coder-2.txt"
-                      "|CLAIM_EVIDENCE: base-acc: does/not/exist.txt"
+                      "|CLAIM_EVIDENCE: no-such-claim: work/t1-coder-2.txt: x"
+                      "|CLAIM_EVIDENCE: base-acc: does/not/exist.txt: x"
                       "|CLAIM_NEW: M1: base-acc: the same id again",
         "t1-bugs:2": "NEEDS_HUMAN: which benchmark should the baseline use?",
         "planner:c1": "PLAN:baseline=M1,ablation=M2|MILESTONE_STATUS: M2: active: the ablation starts"
+                      "|MILESTONE_NOTE: M1: One seed so far: 90% held out. Two more seeds are next."
+                      "|MILESTONE_CHECK: M1: 1: partly: One of the three seeds has run."
                       "|PROPOSE:add a milestone that checks the results replicate",
         "t2-coder:*": "CLAIM_NEW: M2: abl-{step}: Removing the attention layer drops accuracy"
-                      "|CLAIM_EVIDENCE: abl-{step}: work/t2-coder-{step}.txt",
+                      "|CLAIM_EVIDENCE: abl-{step}: work/t2-coder-{step}.txt: the ablation's log",
         "t2-bugs:*": "CLAIM_STATUS: abl-{step}: contested: the split leaks test data",
         "t1-science:c2": "CLAIM_STATUS: base-acc: contested: only one seed so far",
         "planner:c2": "PLAN:baseline=none,ablation=M2|MILESTONE_STATUS: M1: done: the baseline is reported",
@@ -425,6 +445,8 @@ def run_with_record(tmp: Path, code: Path, py: str) -> None:
           "the checkpoint review's contest is applied")
     check(sorted(e["ref"] for e in b.get("evidence", [])) == ["work/t1-coder-1.txt", "work/t1-coder-2.txt"]
           and all(e["kind"] == "file" for e in b.get("evidence", [])), "base-acc's evidence: two files")
+    check(sorted(e.get("shows", "") for e in b.get("evidence", [])) == ["a second run agrees", "the first run's accuracy log"],
+          "each piece of evidence keeps what it shows")
     abl = [c for k, c in claims.items() if k.startswith("abl-")]
     check(bool(abl) and all(c["milestone"] == "M2" and c["status"] == "contested" and c["evidence"] for c in abl),
           f"the parallel team's claims are recorded and contested ({len(abl)})")
@@ -458,6 +480,12 @@ def run_with_record(tmp: Path, code: Path, py: str) -> None:
     ms = {m["id"]: m for m in load(code / "herdr_loop.py", "hl_x").parse_milestones(text(rd / "MILESTONES.md"))}
     check(ms.get("M1", {}).get("status") == "done" and ms.get("M2", {}).get("status") == "active",
           "milestone statuses were set by the planner")
+    check(ms.get("M1", {}).get("stands") == "One seed so far: 90% held out. Two more seeds are next.",
+          "the planner's note on where M1 stands is in MILESTONES.md")
+    pr = json.loads(text(rd / "progress.json") or "{}").get("M1", {})
+    ck = (pr.get("checks") or {}).get("held-out accuracy is reported with three seeds") or {}
+    check(ck.get("state") == "partly" and ck.get("why") == "One of the three seeds has run." and pr.get("stands", {}).get("by") == "planner",
+          "its mark on M1's first criterion is in progress.json, with who said where M1 stands")
     check(re.search(r"standing order O\d+ \(when M1 is done → notify\) fired: M1 was marked done at checkpoint c02",
                     log) is not None, "the order fired when checkpoint c02 marked M1 done")
 

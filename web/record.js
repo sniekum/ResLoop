@@ -6,7 +6,7 @@ let RC = null, rcSig = "", rcPoll = null, reCheckT = null;
 const RE_STATUS = ["planned", "active", "done", "blocked", "dropped"];
 const RE_TITLE = {setup: "Set up the goals and milestones", import: "Import your goals and milestones",
                   write: "Set up the goals and milestones", edit: "Edit the goals and milestones"};
-const blankMs = (n) => ({id: "M" + n, title: "", status: n === 1 ? "active" : "planned", objective: "", done_when: "", depends_on: "", source: "", notes: ""});
+const blankMs = (n) => ({id: "M" + n, title: "", status: n === 1 ? "active" : "planned", objective: "", done_when: "", depends_on: "", source: "", stands: "", notes: ""});
 const lines = (s) => String(s || "").split("\n").map(x => x.trim()).filter(Boolean);
 
 // ── the milestones as Markdown (the format parse_milestones() reads) ──
@@ -19,6 +19,7 @@ function msText() {
     const dw = lines(m.done_when); if (dw.length) out.push("- Done when:", ...dw.map(x => "  - " + x));
     if (m.depends_on.trim()) out.push(`- Depends on: ${m.depends_on.trim()}`);
     if (m.source.trim()) out.push(`- Source: ${m.source.trim()}`);
+    if (m.stands.trim()) out.push(`- Where it stands: ${m.stands.trim().replace(/\s+/g, " ")}`);
     const notes = lines(m.notes); if (notes.length) out.push("", ...notes);
     out.push("");
   }
@@ -28,7 +29,7 @@ async function reFromText(text) {   // Markdown -> the form (parsed by the app, 
   const r = await post("/api/record/parse", {repo: RE.repo, text});
   RE.preamble = r.preamble || "# Milestones";
   RE.ms = (r.milestones || []).map(m => ({id: m.id, title: m.title, status: m.status || "planned", objective: m.objective,
-    done_when: m.done_when.join("\n"), depends_on: m.depends_on, source: m.source, notes: m.notes.join("\n")}));
+    done_when: m.done_when.join("\n"), depends_on: m.depends_on, source: m.source, stands: m.stands || "", notes: m.notes.join("\n")}));
   return r;
 }
 
@@ -95,6 +96,7 @@ function renderMsForm() {
       <label>Done when <span class="hint">(one criterion per line)</span><textarea data-f="done_when" rows="3"></textarea></label>
       <div class="mse-2"><label>Depends on<input type="text" data-f="depends_on" placeholder="e.g. M1"></label>
        <label>Source<input type="text" data-f="source" placeholder="where it came from, if anywhere"></label></div>
+      <label>Where it stands <span class="hint">(the planner keeps this current)</span><textarea data-f="stands" rows="2"></textarea></label>
       <label>Notes<textarea data-f="notes" rows="2"></textarea></label>
     </div>`).join("") + `<button id="re-add">Add a milestone</button>`;
   box.querySelectorAll(".mse").forEach(el => { const m = RE.ms[+el.dataset.i]; el.querySelectorAll("[data-f]").forEach(x => { x.value = m[x.dataset.f]; }); });

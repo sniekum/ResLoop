@@ -676,6 +676,9 @@ def chat_prompt(th: dict, first: bool) -> str:
                 f"**{'The researcher' if m['who'] == 'you' else m['who']}:**\n{m['text']}" for m in earlier))
     if q.get("looking"):
         parts.append(f"They're looking at {q['looking']} in the app.")
+    if q.get("about"):  # an item they pressed Ask on, or text they selected
+        parts.append(f"They're asking about {q['about']['label']}. What the app shows of it:\n\n"
+                     + q["about"]["detail"])
     if q.get("editor"):  # the record editor's text, which may have changes the files don't
         parts.append("What their editor has now (maybe not saved yet):\n\n" + "\n\n".join(
             f"```{k}\n{v.strip()}\n```" for k, v in q["editor"].items() if v.strip()))
@@ -775,8 +778,11 @@ def chat_post(repo: Path, body: dict) -> dict:
         with CHAT_LOCK:
             d = chat_load(repo)
             th = chat_thread(d, tid) if tid else None
+            ab = body.get("about") if mode == "chat" and isinstance(body.get("about"), dict) else {}
+            about = {"label": str(ab.get("label") or "")[:200], "detail": str(ab.get("detail") or "")[:8000]}
             if th is None:
-                th = {"id": f"c{int(time.time() * 1000)}", "t": time.time(), "title": text[:80], "sessions": {},
+                title = f"About {about['label']}: {text}" if about["label"] else text
+                th = {"id": f"c{int(time.time() * 1000)}", "t": time.time(), "title": title[:80], "sessions": {},
                       "msgs": [], "mode": mode}
                 if mode == "record":
                     th["task"] = body.get("task") if body.get("task") in RECORD_TASKS else "setup"
@@ -788,7 +794,8 @@ def chat_post(repo: Path, body: dict) -> dict:
             now = time.time()
             ed = body.get("editor") if mode == "record" and isinstance(body.get("editor"), dict) else {}
             th["msgs"] += [{"who": "you", "text": text, "t": now, "looking": str(body.get("looking") or "")[:300],
-                            "editor": {k: str(ed.get(k) or "")[:40000] for k in ("goals", "milestones") if ed.get(k)}},
+                            "editor": {k: str(ed.get(k) or "")[:40000] for k in ("goals", "milestones") if ed.get(k)},
+                            **({"about": about} if about["label"] else {})},
                            {"who": model, "text": "", "t": now, "busy": True}]
             d[cur] = th["id"]
             chat_save(repo, d)

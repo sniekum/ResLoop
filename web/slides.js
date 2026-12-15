@@ -54,7 +54,7 @@ function renderSlides() {
       <select id="sl-ver" aria-label="Version"><option value="0">Latest</option>${SL.versions.map(x => `<option value="${x.v}"${x.v === slVer ? " selected" : ""}>Version ${x.v}, ${esc(slWhen(x.t))}</option>`).join("")}</select>
       <span class="hint grow">${esc(status)}</span>
       ${running ? `<button data-slupdate>Update now</button><button data-slask>Ask for a change…</button>` : ""}
-      ${n ? `<button data-slprint>Print or save as PDF</button>` : ""}</div>`;
+      ${n ? `<button data-ask="slide" data-askid="${slIdx}">Ask about this slide</button><button data-slprint>Print or save as PDF</button>` : ""}</div>`;
   if (!n) {
     box.innerHTML = `<div class="slmain solo">${tools}<section><h2>No slides yet</h2><p class="prose">The reporter makes them from the project record after the next checkpoint${running ? ", or now if you press <em>Update now</em>" : ", once the run is going"}.</p></section></div>`;
     return;
@@ -68,6 +68,9 @@ function renderSlides() {
       ${cur.removed.length ? `<p><span class="hint">Removed:</span> ${cur.removed.map(esc).join(", ")}</p>` : ""}
       ${cur.note ? `<div class="prose">${md(cur.note)}</div>` : ""}</details>` : "";
   const s = slides[slIdx];
+  const oldList = box.querySelector(".sllist"), oldMain = box.querySelector(".slmain");   // kept across the redraw
+  const keep = {list: oldList ? oldList.scrollTop : 0, main: oldMain && +box.dataset.idx === slIdx ? oldMain.scrollTop : 0};
+  box.dataset.idx = slIdx;
   const view = slHtml(SL) ? `<div class="dslot"></div>`
     : `<div class="stage"><div class="slide prose">${md(s.text, {repo: SEL, base: ""})}</div></div>`;
   box.innerHTML = `<div class="sl"><nav class="sllist">${slides.map((x, i) => `<button class="sli${i === slIdx ? " sel" : ""}" data-sl="${i}">
@@ -81,6 +84,8 @@ function renderSlides() {
     box.querySelector(".dslot").replaceWith(st);
     deckShow(st);
   }
+  const list = box.querySelector(".sllist"); list.scrollTop = keep.list; box.querySelector(".slmain").scrollTop = keep.main;
+  const sel = list.querySelector(".sli.sel"); if (sel) sel.scrollIntoView({block: "nearest"});
   const d = box.querySelector(".slchg"); if (d) d.ontoggle = () => store.set("slchg", d.open);
   $("#sl-ver").onchange = (e) => { slVer = +e.target.value; loadSlides(true); };
 }

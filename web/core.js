@@ -40,6 +40,8 @@ function ask({title, body = "", input = null, ok = "OK", cancel = "Cancel", dang
   });
 }
 const tell = (title, body) => ask({title, body, cancel: null});
+// an Ask button: opens the chat about one item (aboutItem in chat.js says what the model is told)
+const askBtn = (kind, id) => `<button class="askit" data-ask="${kind}" data-askid="${esc(id)}" title="Ask the chat about this">Ask</button>`;
 
 // ── state ──
 let OV = null, SEL = store.get("sel", null), VIEW = store.get("view", "overview"), ST = null, startSig = "", seenQ = new Set(), firstLoad = true;
