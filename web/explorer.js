@@ -72,7 +72,7 @@ function renderExplorer() {
   const un = XP.unlinked, nUn = un.steps_total + un.results_total + un.claims.length + un.subgoals.length;
   box.innerHTML = `<div class="xp"><nav class="xlist">
       <button class="xedit" data-reedit>Edit the objective and milestones</button>
-      <button class="xi${xpSel === "goals" ? " sel" : ""}" data-xsel="goals"><span class="xt">Scientific objective</span></button>
+      <button class="xi${xpSel === "goals" ? " sel" : ""}" data-xsel="goals"><span class="xt">Scientific objective</span><span class="xs xq">${objectiveGist() || "The question, why it matters, and how it's tested"}</span></button>
       <h3>Milestones</h3>${XP.milestones.map(msItem).join("")}
       <h3>Also</h3>
       <button class="xi${xpSel === "unlinked" ? " sel" : ""}" data-xsel="unlinked"><span class="xt">Not tied to a milestone</span><span class="xs">${nUn ? nUn + " item" + (nUn === 1 ? "" : "s") : "nothing"}</span></button>
@@ -124,6 +124,11 @@ function counts(m) {
   const parts = ["supported", "contested", "proposed", "refuted", "retracted"].filter(s => by[s]).map(s => `${by[s]} ${s === "retracted" ? "withdrawn" : s}`);
   const subs = m.subgoals.map(k => XP.subgoals[k]), act = subs.filter(s => s.status === "active").length;
   return [parts.join(", ") || "no claims yet", subs.length ? `${subs.length} sub-goal${subs.length === 1 ? "" : "s"}${act ? `, ${act} in progress` : ""}` : ""].filter(Boolean).join(" · ");
+}
+function objectiveGist() {   // the project's question, for the list: the paragraph under "## The question", else the first one
+  const t = String(XP.goals || "").replace(/^\s*#\s+[^\n]*\n/, "");
+  const m = t.match(/^##[ \t]*(?:the[ \t]+)?question\b[^\n]*\n+([\s\S]*?)(?=\n[ \t]*\n|\n#|$)/im) || t.match(/^(?!#)(\S[\s\S]*?)(?=\n[ \t]*\n|\n#|$)/m);
+  return m && m[1].trim() ? mdInline(m[1].trim().replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")) : "";   // links' text only: it sits in a button
 }
 function msItem(m) {
   return `<button class="xi${xpSel === m.id ? " sel" : ""}" data-xsel="${esc(m.id)}">

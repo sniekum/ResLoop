@@ -888,6 +888,9 @@ def explorer_checks(pg, toy: Path, fresh: Path, out: Path) -> None:
     check(pg.locator(".claim").count() >= 1 and any("team t2" in x for x in subs),
           f"M2 shows the parallel team's claims and sub-goal ({pg.locator('.claim').count()} claims; {subs})")
     pg.screenshot(path=str(out / "explorer-m2.png"))
+    q = pg.locator('.xi[data-xsel="goals"] .xq')
+    check("beat the baseline on held-out data?" in q.inner_text() and q.locator(".katex").count() == 1,
+          "the list shows the project's question under the scientific objective, with its math, so it reads as an item to open")
     pg.click('[data-xsel="goals"]')
     check(pg.locator(".xdetail > .prose .katex").count() == 1 and "Scientific objective" in pg.locator(".xdetail h2.xh").inner_text(),
           "the scientific objective renders, with math")
