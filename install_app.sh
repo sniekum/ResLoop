@@ -5,7 +5,8 @@
 #   - a private Python environment with pywebview (the app's own window), in ~/.local/share/herdr-loop/venv
 #   - a `sloop` command in ~/.local/bin
 #   - on a Mac, "Sloop.app" in ~/Applications, so it opens from Spotlight, Launchpad or the Dock
-# Nothing else on your system changes. To remove it, delete those three things.
+#   - if herdr isn't installed, and you say yes: the version Sloop is tested with, in ~/.local/bin (install_herdr.sh)
+# Nothing else on your system changes. To remove it, delete those things.
 set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
 VENV="${HERDR_LOOP_VENV:-$HOME/.local/share/herdr-loop/venv}"
@@ -38,8 +39,16 @@ if [ ! -f "$DIR/herdr_loop_config.py" ]; then
   echo "Note: there's no herdr_loop_config.py yet. Copy herdr_loop_config.example.py to it and edit it;"
   echo "      without it the defaults apply, and the agents ask you for approvals."
 fi
-if ! command -v herdr >/dev/null 2>&1; then
-  echo "Note: herdr isn't on your PATH right now. Install it (herdr.dev) before starting runs."
+if command -v herdr >/dev/null 2>&1; then
+  HAVE="$(herdr --version 2>/dev/null | awk '{print $NF}')"
+  WANT="$("$PY" -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$DIR/herdr-tested.json" 2>/dev/null || true)"
+  if [ -n "$WANT" ] && [ "$HAVE" != "$WANT" ]; then
+    echo "Note: you have herdr $HAVE; Sloop was tested with $WANT. To check yours: python3 \"$DIR/dev/test_herdr.py\""
+  fi
+elif PY="$PY" sh "$DIR/install_herdr.sh"; then
+  case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$HOME/.local/bin:$PATH" ;; esac   # so the app finds it
+else
+  echo "Note: herdr isn't installed. Install it (sh $DIR/install_herdr.sh, or herdr.dev) before starting runs."
 fi
 
 mkdir -p "$HOME/.local/bin"

@@ -19,7 +19,7 @@ Everything written for you (step summaries, questions, replies) opens with a sho
 
 - macOS (the main target) or Linux
 - Python 3.9 or newer
-- [herdr](https://herdr.dev) 0.9 or newer
+- [herdr](https://herdr.dev). Sloop is tested with the version in `herdr-tested.json` (0.9.5 now), and the installer can install that version for you; see [herdr versions](#herdr-versions).
 - The agent command-line tools for the roles you use, installed and signed in. By default these are `agy` (Antigravity), `codex` (Codex CLI) and `claude` (Claude Code); you can change roles in the settings.
 - git, for parallel teams, checkpoints and rollback (a non-git folder works with one team and no rollback)
 
@@ -32,7 +32,15 @@ cp herdr_loop_config.example.py herdr_loop_config.py    # then read and edit it
 sh install_app.sh
 ```
 
-`install_app.sh` creates a private Python environment with [pywebview](https://pywebview.flowrl.com) (which gives the app its own window), a `sloop` command in `~/.local/bin`, and on a Mac **Sloop.app** in `~/Applications` (the one in your home folder). Open it from Spotlight, or drag it to your Dock. Run the installer again if you move the folder or your PATH changes: the app keeps the PATH your terminal had at install time, so it can find herdr and the agent tools.
+`install_app.sh` creates a private Python environment with [pywebview](https://pywebview.flowrl.com) (which gives the app its own window), a `sloop` command in `~/.local/bin`, and on a Mac **Sloop.app** in `~/Applications` (the one in your home folder). Open it from Spotlight, or drag it to your Dock. If herdr isn't installed, it offers to install the version Sloop is tested with into `~/.local/bin`, after checking the download against the checksum herdr's GitHub release publishes (`install_herdr.sh` does this on its own too). It never replaces a herdr you already have. Run the installer again if you move the folder or your PATH changes: the app keeps the PATH your terminal had at install time, so it can find herdr and the agent tools.
+
+### herdr versions
+
+herdr is young and changes often, so Sloop keeps track of which version it works with.
+- **`herdr-tested.json`** records the herdr version Sloop was last checked against, its protocol number, and the checksums of that release's files.
+- **The app and each run check it.** If your herdr is a different version, or herdr's background server needs a restart, the sidebar says so (click it for the details), and so do the start screen and the run's log. It's a note, not a block: a newer herdr usually works.
+- **After updating herdr, run `python3 dev/test_herdr.py`.** It checks every herdr command Sloop relies on against your herdr, using Sloop's own code, on a private herdr server, so it never touches the herdr you use or any loop. It starts each kind of agent Sloop uses (Antigravity, Codex, Claude) in `~/.cache/sloop-herdr-check` without prompting them, so it costs nothing, and it reads their state the way the loop does. If something changed, it names the command or reply. `--turn claude` (or codex, agy) also has one agent answer a one-word prompt, once that tool trusts the folder. `--record` writes the new version into `herdr-tested.json` after a pass.
+- **herdr also updates how it recognizes each agent's state** (its agent-detection rules), separately from its own version. The version check can't see those updates, so if an agent's turns start ending at the wrong time, run the test again.
 
 Without the installer, `python3 herdr_loop.py app` works too. It opens in your browser if pywebview isn't installed.
 
@@ -231,7 +239,7 @@ See `CLAUDE.md` for how the pieces fit together. `dev/fake-herdr/herdr` is a sta
 
 ## Known gaps
 
-- How `herdr agent attach` inside the app's terminals behaves with real herdr: colors, resizing, and whether an open herdr window counts as the terminal's one writer (you'd see *Take over* more often).
+- How the app's terminals look with real herdr (colors, resizing), and whether an open herdr window counts as a terminal's one writer (you'd see *Take over* more often). `dev/test_herdr.py` checks that attaching works and that a second terminal is refused until it takes over.
 - On macOS, the Dock may show "Python" instead of the app's name and icon; the window itself is unaffected.
 - How the agents cope with being told to work inside a team's clone, and whether 4 seconds after `/clear` is long enough for each tool.
 

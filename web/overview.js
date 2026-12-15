@@ -248,6 +248,7 @@ function renderStart(u) {
       <p class="hint">The current run is archived inside the project; the planner can still read it.</p>${form}</details></section>`;
   else html += `<section><h2>${r && r.phase === "done" ? "Start a new run (the last one finished)" : "Start a run"}</h2>${form}</section>`;
   if (!u.herdr.found) html = `<div class="banner bad" style="margin:0 0 20px">herdr isn't installed or isn't on PATH, so runs can't start. Install it from herdr.dev, then reopen the app.</div>` + html;
+  else if (u.herdr.warn) html = `<div class="banner wait" style="margin:0 0 20px">${esc(u.herdr.warn)}</div>` + html;
   if (u.output || u.failed) html += `<section><details ${u.failed ? "open" : ""}><summary><strong>Output from the last start</strong></summary><pre class="out" id="lastout">${esc(u.output || "")}</pre></details></section>`;
   el.innerHTML = html;
   const add = $("#goal-add-btn");

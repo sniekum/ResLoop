@@ -177,7 +177,11 @@ CLAIM_STATUS_CAN = {"supported": ("science",), "refuted": ("science",), "propose
 log = logging.getLogger("herdr_loop")
 
 
-# ─────────────────────────────── small helpers ───────────────────────────────
+# ───────────────────── herdr: every command Sloop sends it, in one place ─────────────────────
+# dev/test_herdr.py runs these against the real herdr; herdr-tested.json says which version last passed.
+HERDR_TESTED_FILE = Path(__file__).resolve().with_name("herdr-tested.json")
+
+
 class HerdrError(RuntimeError):
     def __init__(self, args: tuple, payload: dict, elapsed: float):
         self.cmd, self.payload, self.elapsed = args, payload, elapsed
@@ -229,6 +233,106 @@ def agent_status(resp: dict):
     return s if isinstance(s, str) else None
 
 
+def herdr_sockets() -> list:
+    """Where herdr's server listens: HERDR_SOCKET_PATH, else under the config folder (per session, if one is set)."""
+    env = os.environ
+    if env.get("HERDR_SOCKET_PATH"):
+        return [Path(env["HERDR_SOCKET_PATH"]).expanduser()]
+    out = []
+    for base in (Path(env["XDG_CONFIG_HOME"]) if env.get("XDG_CONFIG_HOME") else None, Path.home() / ".config"):
+        if base is None:
+            continue
+        if env.get("HERDR_SESSION"):
+            out.append(base / "herdr" / "sessions" / env["HERDR_SESSION"] / "herdr.sock")
+        out.append(base / "herdr" / "herdr.sock")
+    return out
+
+
+def sock_alive(p: Path, timeout: float = 1.0) -> bool:
+    if not p.exists():
+        return False
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(timeout)
+    try:
+        s.connect(str(p))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def herdr_server_up() -> bool:
+    if any(sock_alive(p) for p in herdr_sockets()):
+        return True
+    hb = shutil.which("herdr")
+    if not hb:
+        return False
+    try:  # a socket somewhere we don't know about?
+        r = subprocess.run([hb, "status", "server"], capture_output=True, text=True, timeout=5,
+                           stdin=subprocess.DEVNULL)
+        text = (r.stdout + r.stderr).lower()
+        return r.returncode == 0 and not re.search(r"not running|no server|stopped|unreachable|refused", text)
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def herdr_server_argv() -> list:
+    """Runs herdr's server in the foreground, with no window (the agents' terminals live in it)."""
+    return [shutil.which("herdr") or "herdr", "server"]
+
+
+def herdr_attach_argv(name: str, takeover: bool = False) -> list:
+    """A live terminal into an agent: the rendered screen, then live frames; one client types at a time."""
+    return [shutil.which("herdr") or "herdr", "agent", "attach", name] + (["--takeover"] if takeover else [])
+
+
+def herdr_tested() -> dict:
+    """The herdr version Sloop was last checked against, from herdr-tested.json ({} if it can't be read)."""
+    try:
+        d = json.loads(HERDR_TESTED_FILE.read_text())
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def herdr_status() -> dict:
+    """`herdr status --json`: the installed herdr's version and protocol, and its running server's. {} if unreadable."""
+    try:
+        p = subprocess.run(["herdr", "status", "--json"], capture_output=True, text=True, timeout=10,
+                           stdin=subprocess.DEVNULL)
+        d = json.loads(p.stdout)
+        return d if isinstance(d, dict) else {}
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {}
+
+
+def herdr_check(status: dict = None, tested: dict = None) -> str:
+    """A plain warning when herdr isn't the version Sloop was tested with, or its server needs a restart; "" when
+    all is well (or herdr isn't installed, which is reported elsewhere)."""
+    if status is None and not shutil.which("herdr"):
+        return ""
+    st = herdr_status() if status is None else status
+    t = herdr_tested() if tested is None else tested
+    tv = t.get("version") or "?"
+    how = "To check this version, run `python3 dev/test_herdr.py` in Sloop's folder."
+    client, server = st.get("client") or {}, st.get("server") or {}
+    if not client.get("version"):
+        return (f"Couldn't read herdr's version (`herdr status --json` gave nothing usable). Sloop was tested with "
+                f"herdr {tv}. {how}")
+    msgs = []
+    if client["version"] != tv or (t.get("protocol") and client.get("protocol") != t["protocol"]):
+        msgs.append(f"Sloop was tested with herdr {tv}; you have {client['version']}. If agents don't start, or "
+                    f"turns seem to end at the wrong time, this may be why. {how}")
+    if server.get("running") and (server.get("restart_needed") or server.get("server_binary_stale")
+                                  or server.get("compatible") is False):
+        msgs.append(f"herdr's background server is running version {server.get('version') or '?'}, not the installed "
+                    f"{client['version']}, and needs a restart. Restarting it ends the agents running in it, so do it "
+                    "between runs.")
+    return " ".join(msgs)
+
+
+# ─────────────────────────────── small helpers ───────────────────────────────
 def git(cwd: Path, *args: str) -> str:
     p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
     if p.returncode:
@@ -3494,6 +3598,9 @@ class Loop:
         hard, code = False, 0
         try:
             self.starting = True
+            warn = herdr_check()
+            if warn:
+                self.ev(f"note: {warn}")
             self.ev("starting the agents in herdr")
             try:
                 self.ensure_all_agents()

@@ -42,7 +42,7 @@ def load(path: Path, name: str):
 def setup_code(tmp: Path) -> Path:
     code = tmp / "code"
     code.mkdir()
-    for f in ("herdr_loop.py", "herdr_app.py"):
+    for f in ("herdr_loop.py", "herdr_app.py", "herdr-tested.json"):
         shutil.copy2(REPO / f, code / f)
     shutil.copytree(REPO / "rules", code / "rules")
     shutil.copytree(REPO / "dev" / "fake-herdr", code / "fake-herdr")
@@ -177,6 +177,25 @@ def unit(code: Path) -> None:
                               "history": []}], H.parse_milestones(MILESTONES))
     check("## M1: A trustworthy baseline" in md and "**acc-90** (supported)" in md and "file `a.txt`" in md
           and "## M8: (not in MILESTONES.md)" in md, "CLAIMS.md groups claims by milestone")
+    # herdr: the version Sloop was tested with, and the note when it differs
+    t = H.herdr_tested()
+    plats = re.findall(r"\) PLAT=([a-z0-9_-]+)", (REPO / "install_herdr.sh").read_text())
+    check(t.get("version") and isinstance(t.get("protocol"), int) and plats and set(plats) == set(t.get("files", {}))
+          and all(v.startswith("sha256:") and len(v) == 71 for v in t["files"].values()),
+          "herdr-tested.json has the tested version, its protocol, and a checksum for every platform the installer knows")
+    same = {"client": {"version": t["version"], "protocol": t["protocol"]},
+            "server": {"running": True, "version": t["version"]}}
+    check(H.herdr_check(same, t) == "", "the tested herdr gets no note")
+    w = H.herdr_check({"client": {"version": "9.9.9", "protocol": 99}}, t)
+    check(w.startswith(f"Sloop was tested with herdr {t['version']}; you have 9.9.9.") and "dev/test_herdr.py" in w,
+          "another herdr version gets a note saying which was tested, and how to check this one")
+    w = H.herdr_check({"client": same["client"], "server": {"running": True, "version": "0.0.1", "restart_needed": True}},
+                      t)
+    check("needs a restart" in w and "between runs" in w and "Sloop was tested" not in w, "a stale herdr server gets its own note")
+    check(H.herdr_check({}, t).startswith("Couldn't read herdr's version"), "an unreadable herdr status says so")
+    check(H.herdr_attach_argv("a-t1-coder", True)[1:] == ["agent", "attach", "a-t1-coder", "--takeover"]
+          and H.herdr_server_argv()[1:] == ["server"], "the app's herdr commands come from the loop's herdr section")
+
     # findings: the planner's ideas over the claims
     ch, pr = H.parse_record_lines("FINDING_SET: m1: base-works: The baseline works: on held-out data\n"
                                   "FINDING_WHY: base-works: It meets criterion 1.\n"

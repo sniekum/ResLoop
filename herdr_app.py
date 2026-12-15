@@ -63,7 +63,7 @@ LOCK = threading.RLock()
 PROCS: dict = {}    # project key -> Popen of a loop this app started
 FAILED: dict = {}   # project key -> exit code of a loop that stopped while starting
 JOBS: dict = {}     # job id -> {"done", "responses"}: slow commands (messages to agents)
-HERDR = {"state": "unknown", "detail": ""}
+HERDR = {"state": "unknown", "detail": "", "warn": ""}  # warn: herdr isn't the version Sloop was tested with
 MODE = {"window": False}
 
 
@@ -96,47 +96,7 @@ def child_env() -> dict:
 
 
 # ─────────────────────────────── herdr's server ───────────────────────────────
-def herdr_sockets() -> list:
-    env = os.environ
-    if env.get("HERDR_SOCKET_PATH"):
-        return [Path(env["HERDR_SOCKET_PATH"]).expanduser()]
-    out = []
-    for base in (Path(env["XDG_CONFIG_HOME"]) if env.get("XDG_CONFIG_HOME") else None, Path.home() / ".config"):
-        if base is None:
-            continue
-        if env.get("HERDR_SESSION"):
-            out.append(base / "herdr" / "sessions" / env["HERDR_SESSION"] / "herdr.sock")
-        out.append(base / "herdr" / "herdr.sock")
-    return out
-
-
-def sock_alive(p: Path, timeout: float = 1.0) -> bool:
-    if not p.exists():
-        return False
-    s = socket.socket(socket.AF_UNIX)
-    s.settimeout(timeout)
-    try:
-        s.connect(str(p))
-        return True
-    except OSError:
-        return False
-    finally:
-        s.close()
-
-
-def herdr_running() -> bool:
-    if any(sock_alive(p) for p in herdr_sockets()):
-        return True
-    hb = shutil.which("herdr")
-    if not hb:
-        return False
-    try:  # a socket somewhere we don't know about?
-        r = subprocess.run([hb, "status", "server"], capture_output=True, text=True, timeout=5,
-                           stdin=subprocess.DEVNULL)
-        text = (r.stdout + r.stderr).lower()
-        return r.returncode == 0 and not re.search(r"not running|no server|stopped|unreachable|refused", text)
-    except (OSError, subprocess.SubprocessError):
-        return False
+sock_alive = H.sock_alive
 
 
 def ensure_herdr() -> str:
@@ -146,20 +106,21 @@ def ensure_herdr() -> str:
         if not hb:
             HERDR.update(state="missing", detail="herdr isn't on your PATH")
             raise ValueError("herdr isn't installed or isn't on your PATH. Install it (herdr.dev), then try again.")
-        if herdr_running():
+        if H.herdr_server_up():
             if HERDR["state"] != "started":
                 HERDR.update(state="running", detail="")
+            HERDR["warn"] = H.herdr_check()
             return HERDR["state"]
         logf = H.state_dir() / "herdr-server.log"
         with open(logf, "ab") as f:
             f.write(f"=== {time.strftime('%Y-%m-%d %H:%M:%S')} starting `herdr server`\n".encode())
             f.flush()
-            subprocess.Popen([hb, "server"], stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
+            subprocess.Popen(H.herdr_server_argv(), stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
                              start_new_session=True, cwd=str(Path.home()), env=child_env())
         for _ in range(60):
             time.sleep(0.25)
-            if herdr_running():
-                HERDR.update(state="started", detail="the app started herdr's background server")
+            if H.herdr_server_up():
+                HERDR.update(state="started", detail="the app started herdr's background server", warn=H.herdr_check())
                 return "started"
         HERDR.update(state="unknown", detail=f"started `herdr server` but couldn't confirm it; see {logf}")
         return "unknown"
@@ -1158,7 +1119,7 @@ def make_handler(conf: dict):
                 with wlock:
                     conn.sendall(ws_frame(op, payload))
 
-            argv = [hb, "agent", "attach", name] + (["--takeover"] if q.get("takeover") == "1" else [])
+            argv = H.herdr_attach_argv(name, q.get("takeover") == "1")
             try:
                 term = Term(argv, int(q.get("cols") or 100), int(q.get("rows") or 30))
             except (OSError, ValueError) as e:

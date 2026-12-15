@@ -68,6 +68,15 @@ if args[:1] == ["server"] and len(args) == 1:  # a fake background server: just 
         f.write(json.dumps({"cmd": "server", "pid": os.getpid()}) + "\n")
     while True:
         c, _ = srv.accept(); c.close()
+if args[:2] == ["status", "--json"]:  # the tested version, unless a test asks for another
+    tf = next((p / "herdr-tested.json" for p in Path(__file__).resolve().parents if (p / "herdr-tested.json").exists()), None)
+    tested = json.loads(tf.read_text()) if tf else {"version": "0.0.0", "protocol": 0}
+    v, sock = os.environ.get("FAKE_HERDR_VERSION") or tested["version"], (
+        Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "herdr" / "herdr.sock")
+    print(json.dumps({"client": {"version": v, "protocol": tested["protocol"]},
+                      "server": {"running": sock.exists(), "version": v, "protocol": tested["protocol"],
+                                 "compatible": True, "restart_needed": False}}))
+    sys.exit(0)
 if cmd == ["agent", "attach"]:
     import select, signal as _sig, termios, tty
     name, takeover = args[2], "--takeover" in args

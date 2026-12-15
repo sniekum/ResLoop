@@ -414,3 +414,4 @@ details.gone{margin:10px 0}details.gone > summary{font-size:13px;color:var(--sof
 .corigin{font-size:13.5px;margin:4px 0 2px;color:var(--soft)}.corigin .lbl{font-size:12px;font-weight:600;margin-right:5px}
 .stands .now-lbl{margin-top:10px}
 ul.now{list-style:none;margin:2px 0 0;padding:0}ul.now li{padding:3px 0}ul.now .askit{margin-left:6px}
+.herdr.warned{cursor:pointer;color:var(--ink)}.herdr.warned:hover span:not(.dot){text-decoration:underline}

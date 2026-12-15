@@ -1,0 +1,14 @@
+{
+  "about": "The herdr version Sloop was last checked against with dev/test_herdr.py (which rewrites this file with --record), and the checksums of that release's files, which install_app.sh verifies.",
+  "version": "0.9.5",
+  "protocol": 22,
+  "tested": "2026-12-14",
+  "repo": "herdrdev/herdr",
+  "release": "https://github.com/herdrdev/herdr/releases/download/v0.9.5/",
+  "files": {
+    "linux-aarch64": "sha256:17d7536f2da50859523680ef279dffcac8e4a235f4e46fe8da6c2ec44141897c",
+    "linux-x86_64": "sha256:14d9e8bc8b4a9e0118d77c32266f76d461f09b40342eb23752960bd89f59929d",
+    "macos-aarch64": "sha256:fb77c2232a05a8035421382c894392f4174e4e38a18e48af3dd0290157c3a7e2",
+    "macos-x86_64": "sha256:5fb0a908ec7f6745e3e245738b06bfad56c46391c391ab3c0955fbead01f1369"
+  }
+}

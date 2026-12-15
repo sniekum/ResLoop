@@ -23,16 +23,18 @@ function renderSidebar() {
       <span class="pn">${esc(p.name)}</span><span class="ps"><span class="dot ${cls}"></span>${txt}</span></button>
       <button class="quiet rm" data-rm="${esc(p.path)}" title="Remove from the list" aria-label="Remove ${esc(p.name)} from the list">×</button></li>`;
   }).join("");
-  const h = OV.herdr, ok = h.state === "running" || h.state === "started";
-  $("#herdr").innerHTML = `<span class="dot ${!h.found ? "bad" : ok ? "good" : ""}"></span><span>${
-    !h.found ? "herdr isn't installed or isn't on PATH" : h.state === "started" ? "herdr: started in the background" :
-    ok ? "herdr: running" : "herdr: not checked yet"}</span>`;
+  const h = OV.herdr, ok = h.state === "running" || h.state === "started", warn = h.found && h.warn;
+  $("#herdr").innerHTML = `<span class="dot ${!h.found ? "bad" : warn ? "waiting" : ok ? "good" : ""}"></span><span>${
+    !h.found ? "herdr isn't installed or isn't on PATH" : warn ? (/^Sloop was tested/.test(h.warn) ? "herdr: not the tested version" : "herdr: needs attention")
+    : h.state === "started" ? "herdr: started in the background" : ok ? "herdr: running" : "herdr: not checked yet"}</span>`;
+  $("#herdr").classList.toggle("warned", !!warn);   // a click shows the whole note
+  $("#herdr").onclick = warn ? () => tell("herdr", `<p>${esc(h.warn)}</p>`) : null;
   const waiting = OV.projects.reduce((n, p) => n + (p.pending || 0), 0);
   document.title = (waiting ? `(${waiting}) ` : "") + "Sloop";
   const badge = $("#side-badge");   // shown only while the list is hidden
   badge.textContent = waiting; badge.hidden = !waiting;
   badge.title = `${waiting} request${waiting === 1 ? "" : "s"} waiting for you`;
-  $("#herdr").title = $("#herdr").textContent;
+  $("#herdr").title = warn ? h.warn : $("#herdr").textContent;
 }
 function setSide(off) {   // the project list folds into a narrow strip (remembered)
   $(".app").classList.toggle("side-off", off); store.set("sideOff", off);
