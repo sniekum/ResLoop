@@ -575,7 +575,8 @@ def render_claims_md(claims: list, milestones: list) -> str:
                     f"{e['kind']} `{e['ref']}`" + (f" ({e['shows']})" if e.get("shows") else "") for e in c["evidence"]))
             last = (c.get("history") or [None])[-1]
             if last and last.get("why"):
-                L.append(f"  - Latest: {last['status']}, by {last.get('by', '?')}: {last['why']}")
+                who = "imported from the project's documents" if last.get("by") == "import" else f"by {last.get('by', '?')}"
+                L.append(f"  - Latest: {last['status']}, {who}: {last['why']}")
         L.append("")
     if not claims:
         L.append("No claims yet.")
@@ -860,11 +861,24 @@ def record_view(repo: Path) -> dict:
                 s["milestone"], s["milestone_inferred"] = later["milestone"], True
 
     def brief(c):  # a held change, for showing as "waiting for the next checkpoint"
-        out = {k: c.get(k) for k in ("do", "line", "by", "t", "claim", "milestone", "status", "why", "text", "ref",
-                                     "kind", "shows", "n", "state", "answer", "proposal", "qid") if c.get(k) is not None}
-        if c.get("kind") == "commit" and subjects.get(c.get("ref")):
-            out["subject"] = subjects[c["ref"]]
+        out = {k: c.get(k) for k in ("do", "line", "by", "t", "team", "step", "claim", "milestone", "status", "why", "text",
+                                     "ref", "kind", "shows", "n", "state", "answer", "proposal", "qid") if c.get(k) is not None}
+        if out.get("do") == "claim_evidence":
+            source(out)
         return out
+
+    def source(e):  # what the Explorer can show of a piece of evidence, besides its sentence
+        if e.get("kind") == "result" and e.get("ref") in results:
+            r = results[e["ref"]]
+            e["result"] = {k: r[k] for k in ("hypothesis", "expected", "metrics", "command", "commit", "step",
+                                             "team", "notes", "artifacts") if r.get(k) not in (None, "", [], {})}
+            if "metrics" in e["result"]:
+                e["result"]["metrics"] = json.dumps(e["result"]["metrics"])[:600]
+        elif e.get("kind") == "file":
+            e["exists"] = (repo / e["ref"]).exists()
+            e["image"] = e["ref"].lower().endswith(IMAGE_SUFFIXES)
+        elif e.get("kind") == "commit":
+            e["subject"] = subjects.get(e["ref"])
     subjects = {}
     commits = sorted({e["ref"] for c in claims.values() for e in c.get("evidence", []) if e.get("kind") == "commit"}
                      | {str(x["ref"]) for x in pend if x.get("kind") == "commit" and x.get("ref")})
@@ -877,17 +891,7 @@ def record_view(repo: Path) -> dict:
     for c in claims.values():
         c["badges"] = claim_badges(c, results)
         for e in c.get("evidence", []):
-            if e.get("kind") == "result" and e["ref"] in results:
-                r = results[e["ref"]]
-                e["result"] = {k: r[k] for k in ("hypothesis", "expected", "metrics", "command", "commit", "step",
-                                                 "team", "notes", "artifacts") if r.get(k) not in (None, "", [], {})}
-                if "metrics" in e["result"]:
-                    e["result"]["metrics"] = json.dumps(e["result"]["metrics"])[:600]
-            elif e.get("kind") == "file":
-                e["exists"] = (repo / e["ref"]).exists()
-                e["image"] = e["ref"].lower().endswith(IMAGE_SUFFIXES)
-            elif e.get("kind") == "commit":
-                e["subject"] = subjects.get(e["ref"])
+            source(e)
         c["pending"] = [brief(x) for x in pend if x.get("claim") == c["id"] and x.get("do") != "claim_new"]
     new_claims = [dict(brief(x), id=x["claim"], statement=x.get("text"), status="proposed", pending_new=True)
                   for x in pend if x.get("do") == "claim_new"]

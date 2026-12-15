@@ -166,7 +166,7 @@ function pendingGroup(g) {
     for (const c of g.items.filter(c => c.do === "claim_status"))
       lines.push(pendRow(`Mark it <strong>${esc((CL_STATUS[c.status] || c.status).toLowerCase())}</strong>${c.why ? ". " + esc(c.why) : ""}`, [c]));
     const ev = g.items.filter(c => c.do === "claim_evidence");
-    if (ev.length) lines.push(pendRow(`${ev.length === 1 ? "New evidence" : ev.length + " new pieces of evidence"}: ${ev.map(evidenceText).join("; ")}`, ev));
+    if (ev.length) lines.push(pendRow(`${ev.length === 1 ? "A new source" : ev.length + " new sources"}: ${pendingEvidence(ev)}`, ev));
     return `<li class="pgroup">${head}<ul class="plain">${lines.join("")}</ul></li>`;
   }
   if (kind === "m:") {
@@ -178,11 +178,11 @@ function pendingGroup(g) {
   }
   return `<li class="pgroup prow"><span class="grow">${esc(pendingText(c0))}</span>${pendWho([c0])}</li>`;
 }
-function evidenceText(c) {
-  if (c.shows) return `${esc(c.shows)} <span class="hint">(${esc(srcKind(c))})</span>`;
-  if (c.kind === "commit") return `commit <code>${esc(String(c.ref).slice(0, 8))}</code>${c.subject ? ` (${esc(c.subject)})` : ""}`;
-  if (c.kind === "result") return `experiment <code>${esc(c.ref)}</code>`;
-  return `<code>${esc(c.ref)}</code>`;
+const pendTag = (c) => `<button class="src" data-psrc="${XP.pending.indexOf(c)}" title="${esc(c.ref)}">${esc(srcKind(c))}</button>`;
+function pendingEvidence(ev) {   // like a claim's evidence: what each source shows, with a tag that opens it
+  const said = ev.filter(c => c.shows), bare = ev.filter(c => !c.shows);
+  return [...said.map(c => `${mdInline(c.shows)} <span class="srcs">${pendTag(c)}</span>`),
+          ...(bare.length ? [`<span class="srcs">${bare.map(pendTag).join("")}</span>`] : [])].join("; ");
 }
 
 function pendingText(c) {
@@ -307,7 +307,9 @@ function historyHtml(c) {
 }
 function claimHtml(c) {
   const key = "claim:" + c.id, why = claimWhy(c);
-  const pend = c.pending.map(p => `<span class="pend">waiting: ${esc(p.do === "claim_status" ? CL_STATUS[p.status] || p.status : "new evidence")}</span>`).join(" ");
+  const evn = c.pending.filter(p => p.do === "claim_evidence").length;
+  const pend = [...c.pending.filter(p => p.do === "claim_status").map(p => `<span class="pend">waiting: ${esc(CL_STATUS[p.status] || p.status)}</span>`),
+                ...(evn ? [`<span class="pend">waiting: ${evn === 1 ? "a new source" : evn + " new sources"}</span>`] : [])].join(" ");
   const canChallenge = running() && !["contested", "refuted", "retracted"].includes(c.status) && !c.pending.some(p => p.status === "contested");
   const n = c.evidence.length;
   return `<div class="claim cs-${esc(c.status)}" data-claim="${esc(c.id)}"><div class="chead">${pill("cs-" + c.status, CL_STATUS[c.status] || c.status)}<span class="cstate">${mdInline(c.statement)}</span>${askBtn("claim", c.id)}</div>
@@ -349,8 +351,9 @@ function unlinkedHtml() {
 
 // ── actions ──
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-xsel],[data-xclaim],[data-src],[data-challenge],[data-approve],[data-reject]"); if (!b) return;
+  const b = e.target.closest("[data-xsel],[data-xclaim],[data-src],[data-psrc],[data-challenge],[data-approve],[data-reject]"); if (!b) return;
   const d = b.dataset;
+  if (d.psrc) { const ev = XP && XP.pending[+d.psrc]; if (ev) tell(`The ${srcKind(ev)} behind it (waiting for the next checkpoint)`, sourceHtml(ev)); return; }
   if (d.src) { const ev = XP && XP.claims[d.src] && XP.claims[d.src].evidence[+d.srci]; if (ev) tell(`The ${srcKind(ev)} behind it`, sourceHtml(ev)); return; }
   if (d.xclaim) { xpFocus = d.xclaim; renderExplorer(); return; }
   if (d.xsel) { xpSel = d.xsel; store.set("xp:" + SEL, xpSel); renderExplorer(); $("#explorer .xdetail").scrollTop = 0; return; }

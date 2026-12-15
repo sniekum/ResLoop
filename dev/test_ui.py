@@ -665,7 +665,8 @@ def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pend_f.write_text(json.dumps({"events": [
         {"do": "claim_status", "claim": "loss-beats-baseline", "status": "supported", "why": "Three seeds agree.",
          "by": "t1-science", "t": 1, "eid": "a"},
-        {"do": "claim_evidence", "claim": "loss-beats-baseline", "ref": sha, "kind": "commit", "by": "t1-coder", "t": 2, "eid": "b"},
+        {"do": "claim_evidence", "claim": "loss-beats-baseline", "ref": sha, "kind": "commit", "by": "t1-coder", "t": 2, "eid": "b",
+         "shows": "The new loss, as run"},
         {"do": "claim_evidence", "claim": "loss-beats-baseline", "ref": "results/acc.csv", "kind": "file", "by": "t1-bugs",
          "t": 3, "eid": "c"},
         {"do": "claim_new", "claim": "seeds-agree", "milestone": "M1", "text": "Three seeds agree within half a point.",
@@ -680,10 +681,15 @@ def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     check(pg.locator(".pendingbar .pgroup").count() == 2 and "The new loss beats the baseline by 3 points." in txt
           and "Three seeds agree within half a point." in txt and "A new claim for M1, proposed" in txt
           and "not yet in the record" not in txt
-          and "Mark it supported. Three seeds agree." in txt and f"2 new pieces of evidence: commit {sha[:8]} (" in txt
-          and "loss-beats-baseline" not in txt,
+          and "Mark it supported. Three seeds agree." in txt and "2 new sources: The new loss, as run commit; data" in txt
+          and "loss-beats-baseline" not in txt and "results/acc.csv" not in txt,
           "waiting changes are grouped by the claim they change (a new one with its evidence), shown by its statement, "
-          "with each commit's subject")
+          "with what each source shows and a tag for it")
+    pg.locator(".pendingbar [data-psrc]").first.click()
+    pg.wait_for_selector("#dlg[open]", timeout=5000)
+    check(sha in pg.locator("#dlg-body").inner_text() and "The new loss, as run" in pg.locator("#dlg-body").inner_text(),
+          "a waiting source's tag opens the source itself, with its commit")
+    pg.click("#dlg-ok")
     pend_f.unlink()
     if claims_before is None:
         claims_f.unlink()
