@@ -15,6 +15,8 @@
   Layout:  <div class="cols">…</div> puts its children side by side in equal columns (add "top" or "middle" to align
   them); cols w2-1, w1-2, w3-2 or w2-3 make two unequal columns.  <div class="stack">…</div> stacks its children with
   a gap, inside a column.  <div class="row">…</div> lines small things up in a row.
+  Pedagogical blocks:  <div class="poe"> (Predict -> Observe -> Explain, 3 columns; add "surprise" on the observed card
+  when reality contradicted the prediction) and <div class="traj"> (horizontal belief/research trajectory timeline).
   Text helpers: small, muted, lead (a little larger), center, mono. Lists are <ul> and <ol>.
 -->
 
@@ -73,6 +75,43 @@
   <div class="callout"><span class="pill plum">Running example</span><b>Level 1</b> says layer 2 matters for "a a b a → 3". <b>Level 3</b> says layer 2 stores a count of a's in two directions, and swapping them in from "a b b b" turns the answer into 1.</div>
 </section>
 
+<!-- PREDICT -> OBSERVE -> EXPLAIN (POE): highlights pre-registered expectations vs. actual reality.
+     Add class="surprise" on the Observed box when reality contradicted the prediction! -->
+<section class="slide">
+  <h2>A Surprise on Longer Strings Changed Our Hypothesis</h2>
+  <p class="sub">Adding more directions did not rescue unseen lengths — fitting range was the bottleneck</p>
+  <div class="poe">
+    <div class="box navy">
+      <span class="pill navy">1. Predicted</span>
+      <h3>Rank bottleneck</h3>
+      <p class="small">Expanding from 2 to 8 directions would lift length-16 transfer above the <strong>90%</strong> bar.</p>
+    </div>
+    <div class="box crimson fill surprise">
+      <span class="pill solid crimson">2. Observed · Surprise</span>
+      <h3>Flat at 38%</h3>
+      <p class="small">Even 8 directions stayed at <strong>38%</strong> on length 16 (0 of 4 seeds passed), while seen lengths held at <strong>96%</strong>.</p>
+    </div>
+    <div class="box teal fill">
+      <span class="pill teal">3. Explained</span>
+      <h3>Range overfitting</h3>
+      <p class="small">The probe fitted only short strings (3–8); it learned position shortcuts rather than a length-invariant counter.</p>
+    </div>
+  </div>
+  <p class="note amber"><b>Pivot:</b> refit the two directions on mixed lengths (3–16) instead of searching for higher-rank subspaces.</p>
+</section>
+
+<!-- RESEARCH TRAJECTORY (traj): traces how the project's beliefs evolved across pivots and milestones. -->
+<section class="slide">
+  <h2>How Our Understanding Evolved</h2>
+  <p class="sub">Three pivots from naive accuracy to a verified causal counter</p>
+  <div class="traj">
+    <div class="box slate"><span class="pill slate">Start</span><h3>Attention-only guess</h3><p class="small">Assumed head 1.2 counted tokens directly.</p></div>
+    <div class="box crimson"><span class="pill crimson">Refuted</span><h3>Head swap failed</h3><p class="small">Swapping head 1.2 moved answers only 12%.</p></div>
+    <div class="box sage fill"><span class="pill sage">Established</span><h3>2D layer-2 subspace</h3><p class="small">Swaps moved 94% on trained lengths (<a href="#claim-count-directions">claim</a>).</p></div>
+    <div class="box amber fill"><span class="pill amber">Now</span><h3>Mixed-length fit</h3><p class="small">Testing generalization to length 16 (<a href="#M2">M2</a>).</p></div>
+  </div>
+</section>
+
 <!-- STEPS STRIP: where a slide sits in a multi-step method ("done" for earlier steps, "now" for this one).
      Then the step's detail, often as two cards. -->
 <section class="slide">
@@ -103,12 +142,11 @@
   <p class="small muted">Dashed line: the 90% bar, fixed before the runs.</p>
 </section>
 
-<!-- A TABLE with claim STATUS CHIPS: chip supported | proposed | contested | refuted | retracted, and for milestones
-     chip done | active | planned | blocked | dropped. Link claims and milestones so they open the Explorer.
-     td class="num" right-aligns numbers; tr class="hl" highlights a row. -->
+<!-- A COMPACT TABLE with claim STATUS CHIPS: highlight the few decisive claims (6–7 rows max) and link to Explorer.
+     chip supported | proposed | contested | refuted | retracted; milestone chip done | active | planned | blocked | dropped. -->
 <section class="slide">
-  <h2>Where Each Claim Stands</h2>
-  <p class="sub">Every claim in the record, with its status and the evidence behind it</p>
+  <h2>Key Claims at a Glance</h2>
+  <p class="sub">The decisive claims behind our findings (open Explorer for the complete record)</p>
   <table>
     <thead><tr><th>Claim</th><th>Status</th><th class="num">Evidence</th></tr></thead>
     <tbody>

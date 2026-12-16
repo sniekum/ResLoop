@@ -8,7 +8,7 @@
 const DECK_CLASSES = new Set(("slide cover band kicker sub lead small muted center mono cols top middle w2-1 w1-2 w3-2 " +
   "w2-3 stack row card box fill pill solid callout note flow down tight steps now done stats stat meter chip supported " +
   "proposed contested refuted retracted active planned blocked dropped navy teal sage amber crimson plum slate c-navy " +
-  "c-teal c-sage c-amber c-crimson c-plum c-slate num hl").split(" "));
+  "c-teal c-sage c-amber c-crimson c-plum c-slate num hl poe surprise traj").split(" "));
 const DECK_STYLE = /^\s*--[vt]\s*:\s*-?\d+(\.\d+)?%\s*$/;
 const DECK_PURIFY = {
   USE_PROFILES: {html: true, svg: true},

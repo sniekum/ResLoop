@@ -7,6 +7,7 @@ The scientific objective and the milestones are how the human keeps track of the
 **The scientific objective** (`OBJECTIVE.md`, titled `# Scientific objective`), in about a page, under these headings:
 - **The question:** one or two sentences, in the words the field uses.
 - **Why it matters:** what's missing today, and what an answer would make possible.
+- **Running examples:** one or two concrete input–output examples that every agent and slide can reuse to ground abstract ideas (for example, *"The keys to the cabinet ___" should favor "are", not "is"*).
 - **How we go about it:** the method in a short paragraph or list: its main steps, how a result is tested, and the bar a result must clear, with the actual thresholds. The milestones and claims refer back to this, so a reader shouldn't have to find the bar anywhere else.
 - **What success looks like:** the concrete result that would answer the question, and the standard of evidence it must meet.
 - **Out of scope, for now:** what the project deliberately isn't trying to do.

@@ -1,10 +1,10 @@
-// The chat: ask a command-line agent about the project (the chat section of herdr_app.py). It reads the project but
-// can't change it. Changes it's asked for come back as drafts, for the reporter (the slides) or the planner (the
-// work), which the human sends with a click.
+// The Research Advisor (read-only chat drawer): ask a model about the project, red-team claims, walk through
+// decisions, toggle Plain vs Technical depth, and optionally draft messages for the Planner or Reporter.
 let CH = null, chRepo = null, chSig = "", chPoll = null, chOpen = store.get("chatOpen", false), chAbout = null;
-const chSending = new Set();   // "i:j" drafts on their way
+let chDepth = store.get("chatDepth", "plain");
+const chSending = new Set();
 
-function chatLooking() {   // what's on screen, so "this slide" or "this claim" means something to the model
+function chatLooking() {
   if (VIEW === "slides" && SL && SL.on) {
     const s = slList(SL), x = s[Math.min(slIdx, s.length - 1)];
     const old = SL.versions && SL.versions.length && SL.v && SL.v !== SL.versions[0].v ? `, in version ${SL.v} (not the latest)` : "";
@@ -12,16 +12,16 @@ function chatLooking() {   // what's on screen, so "this slide" or "this claim" 
   }
   if (VIEW === "explorer" && XP && XP.on) {
     const m = (XP.milestones || []).find(m => m.id === xpSel);
-    return m ? `the Explorer, milestone ${m.id} (“${m.title}”)` : "the Explorer, the project's scientific objective";
+    return m ? `the Explorer, milestone ${m.id} (“${m.title}”)` : `the Explorer (${xpSel || "scientific objective"})`;
   }
   if (VIEW === "agents") return `the Agents tab, ${whoIs(selAgent())}'s terminal`;
-  return "the Overview: requests, teams, instructions and the research feed";
+  return "Command Center: requests, teams, planner steering, standing rules and the research feed";
 }
 
-// ── asking about one thing: an Ask button on an item, or text selected anywhere, opens the chat with it attached ──
+// ── asking about one thing: an Ask button on an item, or text selected anywhere ──
 const ABOUT_MAX = 8000;
 const clip = (t, n) => (t = String(t || "").replace(/\s+/g, " ").trim()).length > n ? t.slice(0, n - 1) + "…" : t;
-function aboutItem(kind, id) {   // {label, detail}: what the model is told the question is about
+function aboutItem(kind, id) {
   const L = [];
   if (kind === "claim" && XP && XP.claims[id]) {
     const c = XP.claims[id], m = XP.milestones.find(x => x.id === c.milestone);
@@ -31,7 +31,7 @@ function aboutItem(kind, id) {   // {label, detail}: what the model is told the 
     if ((c.origin || []).length) L.push("It came from:", ...c.origin.map(o => `- “${o.title}” (team ${o.team}'s work, directive file .herdr-loop/directives/${o.work}.md${o.steps.length ? `, steps ${o.steps.join(", ")}` : ""})`));
     const under = Object.values(XP.findings || {}).filter(f => f.claims.includes(c.id));
     if (under.length) L.push("It supports the findings:", ...under.map(f => `- [${f.status}] ${f.statement}`));
-    return {label: `the claim “${clip(c.statement, 70)}”`, detail: L.join("\n")};
+    return {kind, label: `the claim “${clip(c.statement, 70)}”`, detail: L.join("\n")};
   }
   if (kind === "finding" && XP && (XP.findings || {})[id]) {
     const f = XP.findings[id], m = XP.milestones.find(x => x.id === f.milestone);
@@ -40,7 +40,7 @@ function aboutItem(kind, id) {   // {label, detail}: what the model is told the 
     if (f.why) L.push(`Why it matters: ${f.why}`);
     if (f.dropped) L.push(`Dropped: ${f.drop_why || ""}`);
     L.push("The claims it rests on:", ...f.claims.map(k => XP.claims[k] ? `- \`${k}\` [${XP.claims[k].status}] ${XP.claims[k].statement}` : `- \`${k}\``));
-    return {label: `the finding “${clip(f.statement, 70)}”`, detail: L.join("\n")};
+    return {kind, label: `the finding “${clip(f.statement, 70)}”`, detail: L.join("\n")};
   }
   if (kind === "milestone" && XP) {
     const m = XP.milestones.find(x => x.id === id); if (!m) return null;
@@ -54,9 +54,9 @@ function aboutItem(kind, id) {   // {label, detail}: what the model is told the 
     if (fs.length) L.push("Its findings:", ...fs.map(f => `- [${f.status}] ${f.statement} (claims: ${f.claims.join(", ")})`));
     if (m.claims.length) L.push("Its claims:", ...m.claims.map(k => `- \`${k}\` [${XP.claims[k].status}] ${XP.claims[k].statement}`));
     if ((m.now || []).length) L.push("Being worked on now (the teams' directives, in .herdr-loop/directives/):", ...m.now.map(k => { const s = XP.subgoals[k]; return `- ${k}: ${s.title || s.workstream || ""}${s.summary ? ` — ${s.summary}` : ""}`; }));
-    return {label: `milestone ${m.id}, “${clip(m.title, 60)}”`, detail: L.join("\n")};
+    return {kind, label: `milestone ${m.id}, “${clip(m.title, 60)}”`, detail: L.join("\n")};
   }
-  if (kind === "goals" && XP) return {label: "the project's scientific objective", detail: "The scientific objective, from research/OBJECTIVE.md:\n\n" + XP.goals};
+  if (kind === "goals" && XP) return {kind, label: "the project's scientific objective", detail: "The scientific objective, from research/OBJECTIVE.md:\n\n" + XP.goals};
   if (kind === "subgoal" && XP && XP.subgoals[id]) {
     const s = XP.subgoals[id];
     L.push(`A piece of the teams' work: team ${s.team}'s directive ${s.directive} (workstream \`${s.workstream || "?"}\`) toward milestone ${s.milestone || "none"}. Status: ${s.status}; ${s.steps} steps so far.`,
@@ -64,20 +64,24 @@ function aboutItem(kind, id) {   // {label, detail}: what the model is told the 
     if (s.summary) L.push(`In plain words: ${s.summary}`);
     if (s.objective) L.push(`Objective: ${s.objective}`);
     if (s.done_when) L.push(`Done when:\n${s.done_when}`);
-    return {label: `the work “${clip(s.title || s.workstream || s.directive, 60)}”`, detail: L.join("\n")};
+    return {kind, label: `the work “${clip(s.title || s.workstream || s.directive, 60)}”`, detail: L.join("\n")};
   }
   if (kind === "slide" && SL) {
     const sl = slList(SL), x = sl[+id]; if (!x) return null;
     const text = x.sec ? x.sec.textContent : x.text;
-    return {label: `slide ${+id + 1}, “${clip(x.title, 60)}”`, detail: `Slide ${+id + 1} of ${sl.length} in the deck (.herdr-loop/slides/), “${x.title}”. Its text:\n\n${clip(text, 4000)}`};
+    return {kind, label: `slide ${+id + 1}, “${clip(x.title, 60)}”`, detail: `Slide ${+id + 1} of ${sl.length} in the deck (.herdr-loop/slides/), “${x.title}”. Its text:\n\n${clip(text, 4000)}`};
   }
   if (kind === "step" && FD) {
     const e = FD.entries.find(x => String(x.n) === String(id)); if (!e) return null;
     L.push(`Step ${e.step} of team ${e.team} (workstream \`${e.workstream || "?"}\`${e.milestone ? `, toward ${e.milestone}` : ""}), ${when(e.t)}. Status: ${e.status || "?"}.`,
       `Its reports are in .herdr-loop/steps/ (or archived). Summary:\n\n${e.summary || ""}`);
     if ((e.commits || []).length) L.push("Commits:", ...e.commits.map(c => "- " + c));
-    if ((e.results || []).length) L.push("Experiments:", ...e.results.map(r => `- ${r.id}`));
-    return {label: `step ${e.step} of team ${e.team}`, detail: L.join("\n")};
+    if ((e.results || []).length) L.push("Experiments:", ...e.results.map(r => `- ${typeof r === "string" ? r : r.id}`));
+    return {kind, label: `step ${e.step} of team ${e.team}`, detail: L.join("\n")};
+  }
+  if (kind === "briefing" && BR && BR.brief && BR.brief.text) {
+    return {kind: "other", label: "the Project Brief",
+            detail: `The current Project Brief (written by ${BR.brief.model || "the briefing model"}):\n\n${clip(BR.brief.text, 6000)}`};
   }
   if (kind === "request" && ST && ST.running) {
     const q = (ST.state.requests || []).find(x => x.id === id); if (!q) return null;
@@ -86,30 +90,78 @@ function aboutItem(kind, id) {   // {label, detail}: what the model is told the 
     if (q.objective) L.push(`Its directive: ${q.objective}`);
     L.push(`The question:\n\n${q.question}`);
     if (q.report && q.report.trim() !== q.question.trim()) L.push(`Its report so far:\n\n${clip(q.report, 3000)}`);
-    return {label: `${whoIs(q.agent)}'s question ${q.id}`, detail: L.join("\n")};
+    return {kind, label: `${whoIs(q.agent)}'s question ${q.id}`, detail: L.join("\n")};
   }
   return null;
 }
+
+// Context-aware pedagogical quick-action chips
+const QUICK_CHIPS = {
+  request: [
+    ["Walk me through this", "Walk me through this decision clearly: what is the true crux, which option has the highest upside, and under what conditions should I override the team's recommendation?"],
+    ["Pre-mortem", "Run a pre-mortem on the team's recommended option: assume we pick it and two checkpoints later we regret it. What went wrong?"],
+    ["Hidden assumptions", "What hidden assumptions or reviewer disagreements sit behind this question? Check the recent step and checkpoint reviews."],
+  ],
+  claim: [
+    ["Explain w/ example", "Explain this claim intuitively using the project's concrete running example from OBJECTIVE.md."],
+    ["Red-team it", "Red-team this claim: what confounds, missing controls, leakage risks, or alternative explanations could weaken it?"],
+    ["What settles it?", "What is the single smallest, decisive experiment that would settle any remaining doubt about this claim?"],
+  ],
+  finding: [
+    ["Explain w/ example", "Explain this finding in plain words using the project's concrete running example."],
+    ["Red-team it", "Red-team this finding: does it outrun its underlying claims, or are any weak links hidden?"],
+    ["What's next?", "If this finding holds, what does it unlock next — and if it breaks, what breaks with it?"],
+  ],
+  term: [
+    ["Concrete example", "Explain this term using a concrete running example from this project, and show why it matters for the milestones."],
+    ["Where is it used?", "Where does this concept appear in our current findings, experiments, or open debates?"],
+  ],
+  default: [
+    ["Catch me up", "Catch me up in 3–5 concise bullets: what changed recently, what beliefs shifted, and what's the main bottleneck right now?"],
+    ["Red-team project", "Where might the team currently be fooling itself? Check recent reviews and overruled concerns for weak assumptions or rabbit holes."],
+    ["Looming decisions", "What strategic forks or human judgment calls are likely to come up in the next 1–2 checkpoints?"],
+  ],
+  other: [
+    ["Explain simply", "Explain this in plain words using a concrete example from the project."],
+    ["Connect to big picture", "How does this connect to the project's main scientific objective and active milestone criteria?"],
+    ["What could go wrong?", "What is the biggest scientific or engineering risk here?"],
+  ],
+};
+
+function renderChips() {
+  const box = $("#chat-chips"); if (!box) return;
+  const kind = chAbout ? (QUICK_CHIPS[chAbout.kind] ? chAbout.kind : "other") : "default";
+  const chips = QUICK_CHIPS[kind];
+  box.innerHTML = chips.map(([lbl, prompt]) => `<button type="button" class="qchip" data-qchip="${esc(prompt)}">${esc(lbl)}</button>`).join("");
+}
+
+function renderDepth() {
+  $("#depth-plain")?.setAttribute("aria-pressed", chDepth === "plain");
+  $("#depth-tech")?.setAttribute("aria-pressed", chDepth === "technical");
+}
+
 function askAbout(a) {
   if (!a) return;
-  chAbout = {label: a.label, detail: String(a.detail || "").slice(0, ABOUT_MAX)};
+  chAbout = {kind: a.kind || "other", label: a.label, detail: String(a.detail || "").slice(0, ABOUT_MAX)};
   renderAbout(); setChatOpen(true);
 }
 function renderAbout() {
   const box = $("#chat-about"), ta = $("#chat-text");
   box.hidden = !chAbout;
   box.innerHTML = chAbout ? `<span class="grow">About ${esc(chAbout.label)}</span><button type="button" class="quiet" id="chat-about-x" aria-label="Don't attach it" title="Don't attach it">✕</button>` : "";
-  ta.placeholder = chAbout ? "Your question about it" : "Ask anything about the project, or for a change to the slides";
+  ta.placeholder = chAbout ? "Your question about it (or click a prompt chip above)" : "Ask anything about the project, red-team a claim, or draft a change";
   if (chAbout) $("#chat-about-x").onclick = () => { chAbout = null; renderAbout(); ta.focus(); };
+  renderChips();
 }
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-ask]"); if (!b) return;
   e.preventDefault(); e.stopPropagation();
   askAbout(aboutItem(b.dataset.ask, b.dataset.askid));
 }, true);
+
 // selected text: a small button next to it
 const selAsk = document.createElement("button");
-selAsk.className = "selask"; selAsk.type = "button"; selAsk.textContent = "Ask about this"; selAsk.hidden = true;
+selAsk.className = "selask"; selAsk.type = "button"; selAsk.textContent = "Ask Advisor"; selAsk.hidden = true;
 document.body.append(selAsk);
 function selectionToAsk() {
   const s = window.getSelection(), text = s && !s.isCollapsed ? s.toString().trim() : "";
@@ -124,21 +176,22 @@ document.addEventListener("mouseup", (e) => {
     const x = selectionToAsk();
     if (!x) { selAsk.hidden = true; return; }
     selAsk.style.left = Math.max(8, Math.min(window.innerWidth - 130, x.rect.right - 60)) + "px";
-    selAsk.style.top = Math.min(window.innerHeight - 40, x.rect.bottom + 8) + "px";
+    selAsk.style.top = Math.max(8, Math.min(window.innerHeight - 40, x.rect.bottom + 8)) + "px";
     selAsk.dataset.text = x.text.slice(0, 3000); selAsk.hidden = false;
   }, 0);
 });
 document.addEventListener("mousedown", (e) => { if (e.target !== selAsk) selAsk.hidden = true; });
 document.addEventListener("scroll", () => { selAsk.hidden = true; }, true);
-selAsk.onmousedown = (e) => e.preventDefault();   // keeps the selection
+selAsk.onmousedown = (e) => e.preventDefault();
 selAsk.onclick = () => {
   const t = selAsk.dataset.text; selAsk.hidden = true;
-  askAbout({label: `“${clip(t, 60)}”`, detail: `Text they selected in the app, on ${chatLooking()}:\n\n${t.split("\n").map(x => "> " + x).join("\n")}`});
+  askAbout({kind: "other", label: `“${clip(t, 60)}”`, detail: `Text they selected in the app, on ${chatLooking()}:\n\n${t.split("\n").map(x => "> " + x).join("\n")}`});
 };
 
 function setChatOpen(on) {
   chOpen = on; store.set("chatOpen", on);
   $("#chat").hidden = !on; $("#chat-toggle").setAttribute("aria-pressed", on);
+  renderDepth(); renderChips();
   if (on) { loadChat(); $("#chat-text").focus(); } else clearTimeout(chPoll);
 }
 function resetChat() { CH = null; chRepo = null; chSig = ""; chAbout = null; renderAbout(); chSending.clear(); clearTimeout(chPoll); $("#chat-msgs").innerHTML = ""; if (chOpen) loadChat(); }
@@ -156,17 +209,17 @@ function draftHtml(d, i, j) {
   const slides = d.kind === "slides", key = `${i}:${j}`;
   const running = !!(ST && ST.running), recordOn = !!(ST && ST.running && ST.state.record && ST.state.record.on);
   const why = !running ? "Start or resume the loop to send it." : slides && !recordOn ? "Slides need a project record." : "";
-  const foot = d.sent ? `<div class="hint">Sent at ${esc(clock(d.sent))}${slides ? "" : ". The planner's reply is under Instructions, on the Overview."}</div>`
-    : chSending.has(key) ? `<div class="hint">${slides ? "Sending…" : "Sent. Waiting for the planner's reply (it shows under Instructions, on the Overview)…"}</div>`
+  const foot = d.sent ? `<div class="hint">Sent at ${esc(clock(d.sent))}${slides ? "" : ". The planner's reply is under Direct the Planner, on Command Center."}</div>`
+    : chSending.has(key) ? `<div class="hint">${slides ? "Sending…" : "Sent. Waiting for the planner's reply…"}</div>`
     : `<div class="row"><button class="primary" data-chsend="${key}" ${why ? "disabled" : ""}>Send to the ${slides ? "reporter" : "planner"}</button>
        <button class="quiet" data-chedit="${key}" ${why ? "disabled" : ""}>Edit and send…</button>${why ? `<span class="hint">${esc(why)}</span>` : ""}</div>`;
-  return `<div class="draft"><div class="dhead">${slides ? "A change to the slides, for the reporter" : "A message for the planner"}</div>
+  return `<div class="draft"><div class="dhead">${slides ? "Draft change to the slides (for the reporter)" : "Draft instruction for the live Planner"}</div>
     <div class="dtext">${esc(d.text)}</div>${foot}</div>`;
 }
 
 function renderChat() {
   if (!CH) return;
-  // the model drop-down (static, so a choice is never lost to a refresh)
+  renderDepth(); renderChips();
   const sel = $("#chat-model"), names = CH.models.map(m => m.name + (m.ok ? "" : "!")).join("|");
   if (sel.dataset.sig !== names) {
     sel.dataset.sig = names;
@@ -179,11 +232,10 @@ function renderChat() {
     `<option value="${esc(t.id)}">${esc(new Date(t.t * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"}))}: ${esc(t.title)}</option>`).join("");
   if (ts.dataset.sig !== opts) { ts.dataset.sig = opts; ts.innerHTML = opts; }
   ts.value = CH.current || "";
-  const intro = `<div class="cm empty"><p>Ask anything about this project: what a claim rests on, what a term means, why the plan changed, what a slide shows.</p>
-    <p class="hint">The model reads the project but can't change it${CH.guard ? "" : " (on this system, that relies on each tool's own read-only setting)"}.
-    If you ask for a change to the slides or to the work, it drafts a request for you to send.</p></div>`;
+  const intro = `<div class="cm empty"><p><strong>Read-only Research Advisor.</strong> Ask what a claim rests on, red-team an assumption, walk through a decision, or test an idea.</p>
+    <p class="hint">It reads the project without modifying files${CH.guard ? "" : " (relying on each tool's read-only setting)"} and never steers the loop directly — if you want a change, it drafts a one-click message for the live Planner or Reporter.</p></div>`;
   const html = intro + msgs.map((m, i) => m.who === "you"
-      ? `<div class="cm me"><div class="who"><strong>You</strong> at ${esc(clock(m.t))}</div>${m.about ? `<div class="about-tag">About ${esc(m.about.label)}</div>` : ""}<div class="prose">${md(m.text)}</div></div>`
+      ? `<div class="cm me"><div class="who"><strong>You</strong> at ${esc(clock(m.t))}${m.depth ? ` · <span class="hint">${esc(m.depth)}</span>` : ""}</div>${m.about ? `<div class="about-tag">About ${esc(m.about.label)}</div>` : ""}<div class="prose">${md(m.text)}</div></div>`
       : `<div class="cm"><div class="who"><strong>${esc(m.who)}</strong>${m.busy ? "" : ` at ${esc(clock(m.t))}`}</div>
          ${m.busy ? `<div class="hint thinking">Reading the project and thinking. This can take a minute. <button class="quiet" data-chstop>Stop</button></div>`
            : m.text ? `<div class="prose">${md(m.text, {repo: SEL, base: ""})}</div>` : `<div class="err">${esc(m.error || "No reply.")}</div>`}
@@ -191,7 +243,7 @@ function renderChat() {
   const box = $("#chat-msgs");
   if (chSig !== html) {
     const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
-    chSig = html; setHtml(box, html);
+    chSig = html; setHtml(box, html); markTerms(box);
     if (atBottom || !box.dataset.seen) box.scrollTop = box.scrollHeight;
     box.dataset.seen = "1";
   }
@@ -203,7 +255,7 @@ async function sendDraft(i, j, text) {
   chSending.add(key); chSig = ""; renderChat();
   let r;
   if (d.kind === "slides") r = await runCmd("slides", [text]);
-  else {   // the planner's reply can take minutes: count it as sent once the loop has the message
+  else {
     const q = runCmd("msg", ["planner", text]);
     await post("/api/chat", {repo, op: "sent", thread: tid, i, j, text});
     r = await q;
@@ -220,12 +272,19 @@ $("#chat-close").onclick = () => setChatOpen(false);
 $("#chat-model").onchange = () => store.set("chatModel", $("#chat-model").value);
 $("#chat-thread").onchange = async () => { await post("/api/chat", {repo: SEL, op: "open", thread: $("#chat-thread").value}); chSig = ""; loadChat(); $("#chat-text").focus(); };
 $("#chat-new").onclick = async () => { await post("/api/chat", {repo: SEL, op: "open", thread: ""}); chSig = ""; loadChat(); $("#chat-text").focus(); };
+$("#depth-plain")?.addEventListener("click", () => { chDepth = "plain"; store.set("chatDepth", chDepth); renderDepth(); });
+$("#depth-tech")?.addEventListener("click", () => { chDepth = "technical"; store.set("chatDepth", chDepth); renderDepth(); });
+$("#chat-chips")?.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-qchip]"); if (!b || $("#chat-send").disabled) return;
+  $("#chat-text").value = b.dataset.qchip;
+  $("#chat-form").requestSubmit();
+});
 $("#chat-form").onsubmit = async (e) => {
   e.preventDefault();
   const text = $("#chat-text").value.trim(), model = $("#chat-model").value; if (!text || !SEL) return;
-  if (!model) { $("#chat-busy").textContent = "None of the chat's tools is installed."; return; }
+  if (!model) { $("#chat-busy").textContent = "None of the advisor's tools is installed."; return; }
   $("#chat-send").disabled = true;
-  const r = await post("/api/chat", {repo: SEL, op: "ask", thread: (CH && chRepo === SEL && CH.current) || "", model, text, looking: chatLooking(), about: chAbout});
+  const r = await post("/api/chat", {repo: SEL, op: "ask", thread: (CH && chRepo === SEL && CH.current) || "", model, text, depth: chDepth, looking: chatLooking(), about: chAbout});
   if (r.ok) { $("#chat-text").value = ""; chAbout = null; renderAbout(); delete $("#chat-msgs").dataset.seen; loadChat(); }
   else { $("#chat-send").disabled = false; $("#chat-busy").textContent = r.msg; }
 };
@@ -243,3 +302,4 @@ $("#chat-msgs").addEventListener("click", async (e) => {
   }
   sendDraft(i, j, text);
 });
+renderDepth(); renderChips();

@@ -1,12 +1,12 @@
 // The Slides tab: the reporter's deck about where the project stands (from /api/slides, so it works with no loop
-// running), one slide at a time, with its versions and what changed. Also the print view (?print=slides).
-// Decks are HTML (deck.js draws them); older decks and versions are Markdown, drawn as before.
+// running), one slide at a time, with version comparison, standalone HTML export, and print view (?print=slides).
 
-let SL = null, slSig = "", slRepo = null, slIdx = 0, slVer = 0, slLoading = false;
+let SL = null, slSig = "", slRepo = null, slIdx = 0, slVer = 0, slLoading = false, slCompare = false;
 const slWhen = (t) => t ? new Date(t * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"}) : "";
 
 const slHtml = (r) => r && r.format === "html";
 const slList = (r) => slHtml(r) ? deckSlides(r.deck) : splitSlides(r.deck);
+const slPrevList = (r) => !r || !r.prev_deck ? [] : (r.prev_format === "html" ? deckSlides(r.prev_deck) : splitSlides(r.prev_deck));
 
 function splitSlides(text) {   // the same rule as split_slides() in herdr_loop.py (for a Markdown deck)
   const parts = [[]]; let fence = false;
@@ -25,7 +25,7 @@ async function loadSlides(force = false) {
   slLoading = true;
   try {
     const want = SEL;
-    if (slRepo !== SEL) { slRepo = SEL; slVer = 0; slIdx = store.get("slide:" + SEL, 0); force = true; }
+    if (slRepo !== SEL) { slRepo = SEL; slVer = 0; slCompare = false; slIdx = store.get("slide:" + SEL, 0); force = true; }
     const r = await get(`/api/slides?repo=${encodeURIComponent(SEL)}&v=${slVer}`);
     if (want !== SEL || !r || r.ok === false) return;
     const live = ST && ST.running ? ST.state.slides : null;
@@ -34,7 +34,19 @@ async function loadSlides(force = false) {
     slSig = sig; SL = r; renderSlides();
   } catch (e) { } finally { slLoading = false; }
 }
-function resetSlides() { SL = null; slSig = ""; slRepo = null; $("#slides").innerHTML = ""; }
+function resetSlides() { SL = null; slSig = ""; slRepo = null; slCompare = false; $("#slides").innerHTML = ""; }
+
+function slidePlainLines(s) {
+  const txt = s && s.sec ? s.sec.textContent : (s && s.text) || "";
+  return txt.split(/\n+/).map(x => x.replace(/\s+/g, " ").trim()).filter(Boolean);
+}
+function simpleLineDiff(oldLines, newLines) {
+  const oldSet = new Set(oldLines), newSet = new Set(newLines);
+  const removed = oldLines.filter(l => !newSet.has(l));
+  const added = newLines.filter(l => !oldSet.has(l));
+  if (!removed.length && !added.length) return `<p class="hint">Visual layout or formatting changed (text is identical).</p>`;
+  return `<div class="sldiff-lines">${removed.map(l => `<div class="dd">− ${esc(l)}</div>`).join("")}${added.map(l => `<div class="da">+ ${esc(l)}</div>`).join("")}</div>`;
+}
 
 function renderSlides() {
   const box = $("#slides");
@@ -48,13 +60,20 @@ function renderSlides() {
   const slides = slList(SL), n = slides.length;
   slIdx = Math.max(0, Math.min(slIdx, n - 1));
   const cur = SL.versions.find(x => x.v === SL.v), changed = new Set(cur ? cur.changed : []), added = new Set(cur ? cur.added : []);
+  const s = slides[slIdx];
+  const prevSlides = slPrevList(SL);
+  const prevMatch = s && prevSlides.find(x => x.title === s.title);
+  const canCompare = !!(prevMatch && SL.v > 1 && changed.has(s.title));
+  if (!canCompare) slCompare = false;
+
   const status = live && live.busy ? "The reporter is updating the slides…" : live && live.queued ? "An update is waiting to start."
     : cur ? `Version ${cur.v}, ${slWhen(cur.t)}${cur.reasons && cur.reasons.length ? ", after " + cur.reasons.join(", ") : ""}` : "";
   const tools = `<div class="sltool">
       <select id="sl-ver" aria-label="Version"><option value="0">Latest</option>${SL.versions.map(x => `<option value="${x.v}"${x.v === slVer ? " selected" : ""}>Version ${x.v}, ${esc(slWhen(x.t))}</option>`).join("")}</select>
       <span class="hint grow">${esc(status)}</span>
+      ${canCompare ? `<button data-slcmp class="${slCompare ? "primary" : ""}">${slCompare ? "Hide diff" : `Compare with v${SL.v - 1}`}</button>` : ""}
       ${running ? `<button data-slupdate>Update now</button><button data-slask>Ask for a change…</button>` : ""}
-      ${n ? `<button data-ask="slide" data-askid="${slIdx}">Ask about this slide</button><button data-slprint>Print or save as PDF</button>` : ""}</div>`;
+      ${n ? `<button data-ask="slide" data-askid="${slIdx}">Ask Advisor</button><button data-slexport>Export HTML</button><button data-slprint>Print / PDF</button>` : ""}</div>`;
   if (!n) {
     box.innerHTML = `<div class="slmain solo">${tools}<section><h2>No slides yet</h2><p class="prose">The reporter makes them from the project record after the next checkpoint${running ? ", or now if you press <em>Update now</em>" : ", once the run is going"}.</p></section></div>`;
     return;
@@ -67,12 +86,22 @@ function renderSlides() {
       ${cur.added.length ? `<p><span class="hint">New:</span> ${cur.added.map(t => titleLink(slides, t)).join(", ")}</p>` : ""}
       ${cur.removed.length ? `<p><span class="hint">Removed:</span> ${cur.removed.map(esc).join(", ")}</p>` : ""}
       ${cur.note ? `<div class="prose">${md(cur.note)}</div>` : ""}</details>` : "";
-  const s = slides[slIdx];
-  const oldList = box.querySelector(".sllist"), oldMain = box.querySelector(".slmain");   // kept across the redraw
+  const oldList = box.querySelector(".sllist"), oldMain = box.querySelector(".slmain");
   const keep = {list: oldList ? oldList.scrollTop : 0, main: oldMain && +box.dataset.idx === slIdx ? oldMain.scrollTop : 0};
   box.dataset.idx = slIdx;
-  const view = slHtml(SL) ? `<div class="dslot"></div>`
-    : `<div class="stage"><div class="slide prose">${md(s.text, {repo: SEL, base: ""})}</div></div>`;
+
+  let view;
+  if (slCompare && prevMatch) {
+    view = `<div class="slcmp">
+      <div class="slcmp-col"><div class="slcmp-lbl">Previous (v${SL.v - 1})</div>${SL.prev_format === "html" ? `<div class="dslot-prev"></div>` : `<div class="stage"><div class="slide prose">${md(prevMatch.text, {repo: SEL, base: ""})}</div></div>`}</div>
+      <div class="slcmp-col"><div class="slcmp-lbl">Current (v${SL.v})</div>${slHtml(SL) ? `<div class="dslot"></div>` : `<div class="stage"><div class="slide prose">${md(s.text, {repo: SEL, base: ""})}</div></div>`}</div>
+    </div>
+    <div class="sldiff-box"><strong>Text changes in “${esc(s.title)}”</strong>${simpleLineDiff(slidePlainLines(prevMatch), slidePlainLines(s))}</div>`;
+  } else {
+    view = slHtml(SL) ? `<div class="dslot"></div>`
+      : `<div class="stage"><div class="slide prose">${md(s.text, {repo: SEL, base: ""})}</div></div>`;
+  }
+
   box.innerHTML = `<div class="sl"><nav class="sllist">${slides.map((x, i) => `<button class="sli${i === slIdx ? " sel" : ""}" data-sl="${i}">
         <span class="sln">${i + 1}</span><span class="slt">${esc(x.title)}</span>${added.has(x.title) ? `<span class="slbadge">new</span>` : changed.has(x.title) ? `<span class="slbadge">changed</span>` : ""}</button>`).join("")}</nav>
       <div class="slmain">${tools}${chg}
@@ -83,20 +112,33 @@ function renderSlides() {
     const st = deckStage(s, {repo: SEL, n: slIdx + 1, total: n, foot: deckFooter(slides, SL.project || "", cur && cur.t)});
     box.querySelector(".dslot").replaceWith(st);
     deckShow(st);
+  } else {
+    markTerms(box.querySelector(".slide"));
+  }
+  if (slCompare && prevMatch && SL.prev_format === "html") {
+    const pst = deckStage(prevMatch, {repo: SEL, n: slIdx + 1, total: prevSlides.length, foot: `Version ${SL.v - 1}`});
+    box.querySelector(".dslot-prev").replaceWith(pst);
+    deckShow(pst);
   }
   const list = box.querySelector(".sllist"); list.scrollTop = keep.list; box.querySelector(".slmain").scrollTop = keep.main;
   const sel = list.querySelector(".sli.sel"); if (sel) sel.scrollIntoView({block: "nearest"});
   const d = box.querySelector(".slchg"); if (d) d.ontoggle = () => store.set("slchg", d.open);
-  $("#sl-ver").onchange = (e) => { slVer = +e.target.value; loadSlides(true); };
+  $("#sl-ver").onchange = (e) => { slVer = +e.target.value; slCompare = false; loadSlides(true); };
 }
 function titleLink(slides, t) { const i = slides.findIndex(x => x.title === t); return i < 0 ? esc(t) : `<button class="link" data-sl="${i}">${esc(t)}</button>`; }
-function goSlide(i) { if (!SL) return; slIdx = i; store.set("slide:" + SEL, i); renderSlides(); }
+function goSlide(i) { if (!SL) return; slIdx = i; slCompare = false; store.set("slide:" + SEL, i); renderSlides(); }
 
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-sl],[data-slgo],[data-slupdate],[data-slask],[data-slprint]"); if (!b) return;
+  const b = e.target.closest("[data-sl],[data-slgo],[data-slcmp],[data-slupdate],[data-slask],[data-slprint],[data-slexport]"); if (!b) return;
   const d = b.dataset;
   if (d.sl !== undefined) return goSlide(+d.sl);
   if (d.slgo) return goSlide(slIdx + +d.slgo);
+  if (d.slcmp !== undefined) { slCompare = !slCompare; renderSlides(); return; }
+  if (d.slexport !== undefined) {
+    const url = withT(`/api/slides/export?repo=${encodeURIComponent(SEL)}&v=${slVer}`);
+    const a = document.createElement("a"); a.href = url; a.download = ""; document.body.appendChild(a); a.click(); a.remove();
+    toast("Exporting standalone HTML"); return;
+  }
   if (d.slupdate !== undefined) { const r = await runCmd("slides", []); toast(r.ok ? "Updating the slides" : "Couldn't ask for an update"); if (!r.ok) tell("Couldn't update them", `<p>${esc(r.msg)}</p>`); return; }
   if (d.slask !== undefined) {
     const text = await ask({title: "Ask for a change to the slides", body: "<p>The reporter makes it in an update that starts now. For example: “add a slide comparing the two ablations”, or “explain the evidence standard more simply”.</p>", input: "", ok: "Send"});
@@ -109,13 +151,13 @@ document.addEventListener("click", async (e) => {
   }
 });
 document.addEventListener("keydown", (e) => {
-  if (VIEW !== "slides" || !SL || e.metaKey || e.ctrlKey || e.altKey || $("#dlg").open || e.target.closest("input,textarea,select,.xterm")) return;
+  if (VIEW !== "slides" || !SL || e.metaKey || e.ctrlKey || e.altKey || $("#dlg").open || $("#search-dlg")?.open || e.target.closest("input,textarea,select,.xterm")) return;
   const n = slList(SL).length; if (!n) return;
   const to = {ArrowRight: slIdx + 1, ArrowDown: slIdx + 1, PageDown: slIdx + 1, " ": slIdx + 1, ArrowLeft: slIdx - 1, ArrowUp: slIdx - 1, PageUp: slIdx - 1, Home: 0, End: n - 1}[e.key];
   if (to === undefined) return;
   e.preventDefault(); if (to >= 0 && to < n && to !== slIdx) goSlide(to);
 });
-setInterval(() => { if (VIEW === "slides") loadSlides(); }, 4000);
+setInterval(() => { if (VIEW === "slides" && !window.SSE_OK) loadSlides(); }, 4000);
 
 // ── the print view: every slide, one per page ──
 async function printDeck(repo) {
@@ -133,7 +175,7 @@ async function printDeck(repo) {
     stages.forEach(deckShow);
   }
   $("#print-go").onclick = () => window.print();
-  for (const im of box.querySelectorAll("img")) im.loading = "eager";   // every page is printed, not only what's on screen
+  for (const im of box.querySelectorAll("img")) im.loading = "eager";
   for (let i = 0; i < 50 && document.querySelector(".mmd[data-pending]"); i++) await new Promise(res => setTimeout(res, 200));
   await Promise.all([...box.querySelectorAll("img")].map(im => im.complete ? 0 : new Promise(res => { im.onload = im.onerror = res; })));
   window.print();

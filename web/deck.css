@@ -183,3 +183,16 @@
 .dbody .img-off{color:var(--slate);font-size:.8em}
 .dbody > .k-steps:first-child{margin-top:0}.dbody > .k-steps:first-child + *{margin-top:auto}   /* a steps strip stays under the title */
 .dbody .k-card > h3:first-child a,.dbody .k-card > h3:first-child a.xlink{color:#fff}   /* links in a colored header bar */
+
+/* Predict -> Observe -> Explain (POE) and Research Trajectory (traj) pedagogical blocks */
+.dbody .k-poe{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:26px;align-items:stretch}
+.dbody .k-poe > *{position:relative;display:flex;flex-direction:column}
+.dbody .k-poe > * + *::before{content:"";position:absolute;left:-21px;top:50%;width:12px;border-top:2px solid var(--slate)}
+.dbody .k-poe > * + *::after{content:"";position:absolute;left:-11px;top:calc(50% - 5px);border-left:8px solid var(--slate);
+ border-top:5px solid transparent;border-bottom:5px solid transparent}
+.dbody .k-surprise{border-width:2.5px;box-shadow:0 4px 14px rgba(179,58,58,.16)}
+.dbody .k-traj{display:flex;align-items:stretch;gap:24px;position:relative;padding-top:14px}
+.dbody .k-traj::before{content:"";position:absolute;left:24px;right:24px;top:6px;height:3px;background:var(--rule);border-radius:2px}
+.dbody .k-traj > *{flex:1 1 0;min-width:0;position:relative;font-size:.86em}
+.dbody .k-traj > *::before{content:"";position:absolute;left:18px;top:-14px;width:12px;height:12px;border-radius:50%;
+ background:var(--c,var(--teal));border:2.5px solid #fff;box-shadow:0 0 0 1.5px var(--c,var(--teal))}

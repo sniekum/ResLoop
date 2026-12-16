@@ -1,31 +1,155 @@
-// The Overview tab: the running dashboard, and the panel that starts or resumes a run.
+// Command Center tab: running dashboard, Welcome-Back Delta briefing, run health, triggers, Standing Rules, and start/resume panel.
 // ── overview: running dashboard ──
 const whoIs = (label) => { if (!label || label === "planner") return "The planner";
   const [t, r] = label.split("-"); return `${nice[r] || r} (${t})`; };
 const ago = (t) => { const m = Math.round((Date.now() / 1000 - t) / 60); return m < 1 ? "just now" : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
 const clock = (t) => new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
 const sigOf = (v) => JSON.stringify(v);
-function setHtml(el, html) { if (el.dataset.sig !== html) { el.dataset.sig = html; el.innerHTML = html; } }
+function setHtml(el, html) { if (el.dataset.sig !== html) { el.dataset.sig = html; el.innerHTML = html; return true; } return false; }
+
+// ── Independent Project Brief (synthesized progress, sticking points, overruled concerns, coming next) ──
+let BR = null, brSig = "", brRepo = null, brLoading = false, brPoll = null;
+async function loadBriefing(force = false) {
+  if (!SEL || brLoading) return;
+  brLoading = true;
+  clearTimeout(brPoll);
+  try {
+    const want = SEL;
+    if (brRepo !== SEL) { brRepo = SEL; brSig = ""; force = true; }
+    const r = await get(`/api/briefing?repo=${encodeURIComponent(SEL)}`);
+    if (want !== SEL || !r) return;
+    const sig = JSON.stringify(r);
+    if (force || sig !== brSig) { brSig = sig; BR = r; renderBriefing(); }
+    if (r.busy && VIEW === "overview") brPoll = setTimeout(() => loadBriefing(false), 1500);
+  } catch (e) {} finally { brLoading = false; }
+}
+function resetBriefing() {
+  clearTimeout(brPoll); BR = null; brSig = ""; brRepo = null;
+  const el = $("#briefing-slot"); if (el) el.innerHTML = "";
+}
+function renderBriefing() {
+  const slot = $("#briefing-slot"); if (!slot) return;
+  const b = BR && BR.brief;
+  const hasText = !!(b && b.text);
+  if (!BR || (!BR.has_activity && !hasText && !BR.busy)) { slot.innerHTML = ""; return; }
+  const open = store.get("briefOpen:" + SEL, true);
+  const modelLbl = BR.busy ? (BR.busy_model || BR.model_effective || "model")
+    : (hasText ? (b.model || BR.model_effective || "") : (BR.model_effective || ""));
+  const metaBits = [];
+  if (BR.busy) {
+    metaBits.push(`<span class="dot working"></span><span>Updating with <strong>${esc(modelLbl)}</strong>…</span>`);
+  } else if (hasText) {
+    metaBits.push(`<span>${esc(modelLbl)}</span>`);
+    if (b.t) metaBits.push(`<span>${esc(ago(b.t))}</span>`);
+    if (b.checkpoint) metaBits.push(`<span>as of ${esc(b.checkpoint)}</span>`);
+    if (BR.steps_since > 0) metaBits.push(`<span>${BR.steps_since} new step${BR.steps_since === 1 ? "" : "s"}</span>`);
+  } else {
+    metaBits.push(`<span>${esc(modelLbl || "No model available")}</span>`);
+    if (BR.latest_cp) metaBits.push(`<span>latest ${esc(BR.latest_cp)}</span>`);
+  }
+  const actions = BR.busy
+    ? `<button type="button" class="quiet" data-brief-stop="1">Stop</button>`
+    : `<button type="button" class="quiet" data-brief-refresh="1"${BR.model_ok ? "" : " disabled"}>${hasText ? "Refresh" : "Generate brief"}</button>`
+      + (hasText ? `<button type="button" class="quiet" data-ask="briefing" data-askid="briefing">Ask Advisor</button>` : "");
+  const errNote = (b && (b.last_error || b.error)) ? `<div class="hint br-err">Last update issue: ${esc(b.last_error || b.error)}</div>` : "";
+  let bodyHtml;
+  if (hasText) {
+    bodyHtml = `<div class="prose br-md">${md(b.text)}</div>${errNote}`;
+  } else if (BR.busy) {
+    bodyHtml = `<p class="hint">Synthesizing recent progress, sticking points, overruled reviewer concerns, and next steps with <strong>${esc(modelLbl)}</strong>…</p>`;
+  } else {
+    bodyHtml = `${BR.latest_digest ? `<p class="br-dig">${esc(BR.latest_digest)}</p>` : ""}
+      <p class="hint">No synthesized brief yet. Click <strong>Generate brief</strong> for a candid summary of recent progress, sticking points, overruled reviewer concerns, and what's coming next${BR.auto_refresh ? " (auto-refreshes after each checkpoint)" : ""}.</p>${errNote}`;
+  }
+  const preview = (hasText && b.headline) ? `<div class="br-preview">${esc(b.headline)}</div>` : "";
+  slot.innerHTML = `<section class="briefing"><details id="br-det"${open ? " open" : ""}>
+    <summary><span class="br-title">Project Brief</span><span class="br-meta">${metaBits.join('<span class="br-sep">·</span>')}</span>
+     <span class="br-acts">${actions}</span></summary>
+    <div class="br-body">${bodyHtml}</div></details>${preview}</section>`;
+  const det = $("#br-det");
+  if (det) det.ontoggle = () => store.set("briefOpen:" + SEL, det.open);
+  markTerms(slot);
+}
+
+// ── Run Health warnings (hidden unless there is a problem) ──
+function renderHealth(s) {
+  const bar = $("#health-bar"); if (!bar) return;
+  const h = s.health;
+  if (!h) { bar.hidden = true; return; }
+  const items = [];
+  if (h.single_reviewed > 0) {
+    items.push(`<span class="hpill bad" title="Steps that proceeded without both bug and science reviewers signing off">${h.single_reviewed} single-reviewed step${h.single_reviewed === 1 ? "" : "s"} (${h.dual_reviewed}/${h.steps_total} dual-reviewed)</span>`);
+  }
+  for (const w of h.checkpoint_waiters || []) {
+    items.push(`<span class="hpill warn">Checkpoint waiting on <strong>${esc(w.team)}</strong> (${esc(w.phase)}${w.step ? ` step ${w.step}` : ""}, ${w.min}m)</span>`);
+  }
+  for (const lt of h.long_turns || []) {
+    items.push(`<span class="hpill warn">Long turn: <strong>${esc(lt.agent)}</strong> (${esc(lt.activity)}, ${lt.min}m)</span>`);
+  }
+  bar.hidden = !items.length;
+  setHtml(bar, items.join(""));
+}
+
+// ── Active Scheduled Triggers & Watchpoints pill bar ──
+const TRIG_ICON = {pause: "⏸", stop: "🛑", checkpoint: "↻", notify: "🔔"};
+const TRIG_VERB = {pause: "Pause", stop: "Stop", checkpoint: "Re-plan", notify: "Notify"};
+function triggerLabel(o) {
+  const verb = TRIG_VERB[o.then] || o.then || "Act";
+  if (o.when) return `${verb} if: ${o.when}`;
+  if (o.event === "next_checkpoint") return `${verb} after next checkpoint`;
+  if (o.event === "step_done") return `${verb} after next step`;
+  if (o.event === "directive_done") return `${verb} when a team finishes its assignment`;
+  if (o.event === "milestone_done") return `${verb} when ${o.milestone || "milestone"} is done`;
+  return (o.text || "").replace(" → ", ", then ");
+}
+function renderTriggers(s) {
+  const bar = $("#triggers-bar"); if (!bar) return;
+  const active = (s.orders_view && s.orders_view.active) || [];
+  bar.hidden = !active.length;
+  if (!active.length) { setHtml(bar, ""); return; }
+  const html = `<span class="trig-lbl">Scheduled</span>` + active.map(o => `<span class="trig-pill trig-${esc(o.then || "notify")}" data-oid="${esc(o.id)}">
+    <span class="trig-ic" aria-hidden="true">${TRIG_ICON[o.then] || "•"}</span>
+    <span class="trig-txt">${esc(triggerLabel(o))}</span>
+    <button type="button" class="trig-x" data-cancel="${esc(o.id)}" title="Cancel trigger" aria-label="Cancel trigger">×</button>
+  </span>`).join("");
+  setHtml(bar, html);
+}
+
+function queuedHtml(items, forPlanner = false) {
+  if (!items.length) return "";
+  return `<div class="team-queued">${items.map(x => {
+    const role = forPlanner ? "planner" : (x.agent.split("-").slice(1).join("-") || x.agent);
+    return `<span class="qchip-tell"><span class="qt-lbl">Next ${esc(nice[role] || role)}:</span> ${esc(x.text)}<button type="button" class="trig-x" data-untell="${esc(x.agent)}" data-n="${x.n}" title="Withdraw queued message" aria-label="Withdraw queued message">×</button></span>`;
+  }).join("")}</div>`;
+}
 
 function renderDash(s) {
   renderRequests(s);
+  renderHealth(s);
+  renderTriggers(s);
+  const queued = s.queued || [];
   const [pa, pm] = s.planner;
-  $("#planner").innerHTML = `<span class="dot ${pa === "idle" ? "" : /held|waiting|blocked/.test(pa) ? "waiting" : "working"}"></span><strong>Planner</strong>
-    <span class="act">${pa === "idle" ? "idle" : esc(pa) + ", " + pm + " min"}</span>
-    <span class="acts"><button class="quiet" data-term="planner">Terminal</button><button class="quiet" data-msg="planner">Message</button></span>`;
+  $("#planner").innerHTML = `<button type="button" class="ag-row" data-term="planner" title="Open Planner in Agents"><span class="dot ${pa === "idle" ? "" : /held|waiting|blocked|failed/.test(pa) ? "waiting" : "working"}"></span><strong>Planner</strong>
+    <span class="act">${pa === "idle" ? "idle" : esc(pa) + ", " + pm + " min"}</span></button>`;
+  setHtml($("#planner-queued"), queuedHtml(queued.filter(x => x.agent === "planner"), true));
   $("#teams").innerHTML = s.teams.map(t => {
     const agents = Object.entries(t.agents).map(([r, [act, min]]) => {
-      const cls = act === "idle" ? "" : /held|waiting|blocked/.test(act) ? "waiting" : "working";
+      const cls = act === "idle" ? "" : /failed/.test(act) ? "bad" : /held|waiting|blocked/.test(act) ? "waiting" : "working";
       const label = `${t.id}-${r}`;
-      return `<li><span class="dot ${cls}"></span><span class="role">${nice[r] || r}</span>
-        <span class="act">${act === "idle" ? "idle" : esc(act) + ", " + min + " min"}</span>
-        <span class="acts"><button class="quiet" data-term="${label}">Terminal</button><button class="quiet" data-msg="${label}">Message</button><button class="quiet" data-restart="${label}">Reset context</button></span></li>`;
+      return `<li><button type="button" class="ag-row" data-term="${label}" title="Open in Agents"><span class="dot ${cls}"></span><span class="role">${nice[r] || r}</span>
+        <span class="act">${act === "idle" ? "idle" : esc(act) + ", " + min + " min"}</span></button></li>`;
     }).join("");
-    const notes = (t.error ? `<div class="note bad">Stopped by an error: ${esc(t.error)}. Check its agents' terminals, then press Resume.</div>` : "")
-      + (t.wait ? `<div class="note">Waiting on a background job to finish. <button class="quiet" data-wake="${t.id}">Stop waiting</button></div>` : "");
-    return `<div class="team"><div class="thead"><strong>${t.id}</strong><span class="ws" title="${esc(t.workstream || "")}">${esc(t.plain || t.workstream || "no workstream yet")}</span>
+    let waitNote = "";
+    if (t.wait) {
+      const wl = t.wait_log;
+      const tailBox = wl && wl.tail ? `<details class="wlog"><summary>Job log: <code>${esc(wl.path)}</code> <span class="hint">(updated ${wl.age_sec < 60 ? wl.age_sec + "s" : Math.round(wl.age_sec / 60) + "m"} ago)</span></summary><pre class="wlog-pre">${esc(wl.tail)}</pre></details>` : "";
+      waitNote = `<div class="note">Waiting on background job (<code>${esc(t.wait.target || "")}</code>). <button class="quiet" data-wake="${t.id}">Stop waiting</button>${tailBox}</div>`;
+    }
+    const tQueued = queuedHtml(queued.filter(x => x.agent.startsWith(t.id + "-")));
+    const notes = (t.error ? `<div class="note bad">Stopped by an error: ${esc(t.error)}. Check its agents' terminals, then press Resume.</div>` : "") + waitNote;
+    return `<div class="team" data-team="${esc(t.id)}"><div class="thead"><strong>${t.id}</strong><span class="ws" title="${esc(t.workstream || "")}">${esc(t.plain || t.workstream || "no workstream yet")}</span>
       <span class="tstep">${t.step ? "step " + t.step + ", " : ""}${t.parked ? "holding" : phaseText[t.phase] || t.phase}</span></div>
-      <ul class="agents">${agents}</ul>${notes}</div>`;
+      <ul class="agents">${agents}</ul>${tQueued}${notes}</div>`;
   }).join("") || `<div class="team">No teams yet; the planner sets them up at the first checkpoint.</div>`;
   $("#cps").innerHTML = s.checkpoint_list.length ? `<ul class="plain">${[...s.checkpoint_list].reverse().map(c => {
       const id = "c" + String(c.id).padStart(2, "0");
@@ -35,10 +159,25 @@ function renderDash(s) {
   renderInstructions(s);
   firstLoad = false;
 }
+$("#cps-box")?.addEventListener("toggle", () => { $("#cps-box").dataset.userSet = "1"; });
 
-// ── requests: everything that needs the human, from any agent ──
+// ── requests: everything that needs the human, from any agent (including fail-closed review outages) ──
 function renderRequests(s) {
   const box = $("#reqs"), want = [];
+  // Fail-closed review outages appear at the very top so they are never missed
+  for (const re of s.review_errors || []) {
+    const whereTxt = re.scope === "checkpoint" ? `checkpoint c${String(re.checkpoint ?? 0).padStart(2, "0")}` : `step ${re.step ?? "?"}`;
+    const crashTag = re.fast_crash ? `<span class="spill bad">exited in ${esc(re.elapsed)}s — possible CLI/auth/quota outage</span>` : `<span class="hint">${esc(re.elapsed)}s</span>`;
+    want.push(["re:" + re.id, `<div class="rhead"><mark class="bad">${esc(whoIs(re.agent))} review failed (${esc(whereTxt)})</mark><span class="qid">${esc(re.id)}</span>${crashTag}</div>
+      <p>The loop paused this review instead of auto-approving it. No valid <code>${esc(re.key)}</code> marker was written to <code>${esc(re.file)}</code>.</p>
+      ${re.tail ? `<details class="more" open><summary>Terminal / CLI output tail</summary><pre class="rev-tail">${esc(re.tail)}</pre></details>` : ""}
+      <div class="row end rev-acts">
+        ${!re.headless ? `<button class="quiet" data-term="${esc(re.agent)}">Open terminal</button>` : ""}
+        <button class="primary" data-rev-retry="${esc(re.id)}">Retry review</button>
+        ${!re.headless ? `<button data-rev-respawn="${esc(re.id)}">Restart agent &amp; retry</button>` : ""}
+        <button class="danger" data-rev-skip="${esc(re.id)}">Proceed single-reviewed once</button>
+      </div>`]);
+  }
   for (const q of s.requests || []) want.push(["q:" + q.id, null, q]);
   for (const p of (s.record && s.record.proposals) || [])
     want.push(["p:" + p.id, `<div class="rhead"><mark>The planner proposes changing the milestones</mark><span class="qid">${esc(p.id)}</span></div>
@@ -67,24 +206,24 @@ function renderRequests(s) {
     let el = box.querySelector(`[data-key="${CSS.escape(key)}"]`);
     if (!el) { el = document.createElement("div"); el.className = "req q" + (firstLoad || seenQ.has(key) ? "" : " new"); el.dataset.key = key;
       if (q) buildQuestion(el, q); seenQ.add(key); }
-    if (q) updateQuestion(el, q); else setHtml(el, html);
+    if (q) updateQuestion(el, q); else if (setHtml(el, html)) markTerms(el);
     if (el.previousElementSibling !== prev || el.parentNode !== box) box.insertBefore(el, prev ? prev.nextSibling : box.firstChild);
     prev = el;
   }
+  $("#requests").hidden = !want.length;
   $("#req-count").textContent = want.length ? `${want.length} waiting` : "";
-  let empty = box.querySelector(".empty");
-  if (!want.length && !empty) box.insertAdjacentHTML("beforeend", `<div class="hint empty">Nothing needs you right now. Questions from any agent, milestone proposals and fired orders appear here.</div>`);
-  if (want.length && empty) empty.remove();
 }
+
 function buildQuestion(el, q) {
   el.classList.add("rq");
   el.innerHTML = `<div class="rhead"><mark>${esc(whoIs(q.agent))} needs you</mark><span class="qid">${esc(q.id)}</span><span class="hint since"></span>${askBtn("request", q.id)}</div>
     <div class="ctx"></div>
+    <div class="opt-cards" hidden></div>
     <div class="prose qtext"></div>
     <details class="more rep-box"><summary>Its report so far</summary><div class="prose rep"></div></details>
     <details class="more last-box"><summary></summary><div class="prose last"></div></details>
     <div class="thread"></div>
-    <textarea rows="2" placeholder="Your answer, or a question about it"></textarea>
+    <textarea rows="2" placeholder="Your answer, or a question about it (or click an option above)"></textarea>
     <div class="row end"><span class="hint">A follow-up gets a reply without ending the wait. Or talk it through in its <button class="quiet" data-term="${esc(q.agent)}" style="padding:0">terminal</button>.</span>
       <button data-fu>Ask a follow-up</button><button class="primary" data-ans>Send answer</button></div>`;
   const ta = el.querySelector("textarea"), ans = el.querySelector("[data-ans]"), fu = el.querySelector("[data-fu]");
@@ -95,14 +234,38 @@ function buildQuestion(el, q) {
     if (!r.ok) { ta.value = text; tell("Couldn't ask it", `<p>${esc(r.msg)}</p>`); } };
   ans.onclick = send; fu.onclick = follow;
   ta.onkeydown = e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) send(); };
+  // Clickable structured option cards pre-fill the answer so user can confirm or add a note
+  el.querySelector(".opt-cards").addEventListener("click", (e) => {
+    const card = e.target.closest(".opt-card"); if (!card) return;
+    for (const c of el.querySelectorAll(".opt-card")) c.classList.toggle("sel", c === card);
+    const val = card.dataset.optval || "";
+    if (e.target.closest("[data-optsend]")) { ta.value = val; send(); return; }
+    ta.value = val; ta.focus();
+  });
 }
+
 function updateQuestion(el, q) {
   el.querySelector(".since").textContent = "waiting " + ago(q.since);
   const ms = q.milestone ? ` toward <button class="link" data-xms="${esc(q.milestone)}">${esc(q.milestone)}${q.milestone_title ? " " + esc(q.milestone_title) : ""}</button>` : "";
   setHtml(el.querySelector(".ctx"), q.team ? `<strong>Context:</strong> team ${esc(q.team)} is working on <strong>${esc(q.workstream || "its directive")}</strong>${ms}${q.step ? `, step ${esc(q.step)}` : ""}.
       ${q.objective ? `<div class="hint">Its directive: ${mdInline(q.objective)}</div>` : ""}${q.reason && q.reason !== q.question ? `<div class="hint">Why it's asking: ${esc(q.reason)}</div>` : ""}`
     : `<strong>Context:</strong> the planner is asking, at a checkpoint.${q.reason ? ` <span class="hint">${esc(q.reason)}</span>` : ""}`);
-  setHtml(el.querySelector(".qtext"), md(q.question));
+  // Structured clickable option cards when parsed from the question
+  const optBox = el.querySelector(".opt-cards"), opts = (q.parsed && q.parsed.options) || [];
+  optBox.hidden = !opts.length;
+  if (opts.length) {
+    const crux = q.parsed.crux ? `<div class="opt-crux"><strong>The crux:</strong> ${esc(q.parsed.crux)}</div>` : "";
+    const cards = opts.map(o => {
+      const val = `${o.label}: ${o.title}`;
+      return `<div class="opt-card${o.recommended ? " rec" : ""}" data-optval="${esc(val)}" role="button" tabindex="0">
+        <div class="oc-h"><strong>${esc(o.label)}</strong> · ${esc(o.title)}${o.recommended ? `<span class="spill good">Recommended</span>` : ""}</div>
+        ${o.detail ? `<div class="oc-d">${md(o.detail)}</div>` : ""}
+        <div class="oc-a"><span class="hint">Click to select</span><button type="button" class="quiet" data-optsend="1">Choose &amp; send</button></div>
+      </div>`;
+    }).join("");
+    setHtml(optBox, crux + `<div class="opt-grid">${cards}</div>`);
+  }
+  if (setHtml(el.querySelector(".qtext"), md(q.question))) markTerms(el.querySelector(".qtext"));
   const repBox = el.querySelector(".rep-box"); repBox.hidden = !q.report || q.report.trim() === q.question.trim();
   setHtml(el.querySelector(".rep"), md(q.report || "", {repo: SEL, base: (q.file || "").replace(/[^/]*$/, "")}));
   const last = el.querySelector(".last-box"); last.hidden = !q.last_summary;
@@ -113,77 +276,202 @@ function updateQuestion(el, q) {
     + (waiting ? `<div class="hint">Waiting for ${esc(whoIs(q.agent))} to reply…</div>` : ""));
 }
 
-// ── instructions: messages with what they changed, standing orders, notes, queued messages ──
-function renderInstructions(s) {
-  const msgs = s.convo.filter(m => m.kind ? m.kind === "msg" : m.who !== "loop" && !/^(Question q\d+|Answer to q\d+)/.test(m.text));
-  const box = $("#convo"), atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
-  const html = msgs.length ? msgs.map(m => {
-      const text = m.reply !== undefined ? m.reply : m.text;
-      const receipt = m.who === "planner" && m.done ? (m.done.length ? `<ul class="receipt">${m.done.map(d => `<li>${esc(d)}</li>`).join("")}</ul>`
-        : `<div class="receipt none">Nothing changed.</div>`) : "";
-      return `<div class="m ${m.who === "you" ? "me" : ""}"><div class="who"><strong>${esc(m.who === "you" ? "You" : whoIs(m.who))}</strong>${m.who === "you" && m.to && m.to !== "planner" ? ` to ${esc(whoIs(m.to))}` : ""} at ${esc(m.t)}</div>
-        <div class="prose">${md(text)}</div>${receipt}</div>`; }).join("")
-    : `<div class="m empty">Nothing yet. Ask the planner how things are going, or tell it what you want; what it changes shows up under its reply.</div>`;
-  if (box.dataset.sig !== html) { setHtml(box, html); if (atBottom || firstLoad) box.scrollTop = box.scrollHeight; }
-  const sel = $("#to"), want = ["planner", ...s.agents_list.filter(a => a !== "planner")];
-  if ([...sel.options].map(o => o.value).join() !== want.join()) {
-    const cur = sel.value || "planner";
-    sel.innerHTML = want.map(a => `<option value="${esc(a)}">${a === "planner" ? "Planner" : esc(whoIs(a))}</option>`).join("");
-    sel.value = want.includes(cur) ? cur : "planner";
+// ── Direct the Planner & Standing Rules ──
+const noteOpen = new Set(), convoOpen = new Set();
+const ruleByWho = (b) => b === "planner" ? "through the planner" : b === "you" ? "by you" : "";
+
+function pairExchanges(msgs) {
+  const out = [];
+  for (const m of msgs) {
+    if (m.who === "you") {
+      out.push({you: m, reply: null});
+    } else if (out.length && !out[out.length - 1].reply) {
+      out[out.length - 1].reply = m;
+    } else {
+      out.push({you: null, reply: m});
+    }
   }
-  const ov = s.orders_view || {active: [], history: []}, byWho = (b) => b === "planner" ? "through the planner" : b === "you" ? "by you" : "";
-  setHtml($("#orders"), ov.active.length ? `<ul class="plain">${ov.active.map(o => `<li><strong>${esc(o.id)}</strong>
-      <span class="grow">${esc(o.text.replace(" → ", ", then "))} <span class="hint">${esc(byWho(o.by))}</span></span>
-      <button class="quiet" data-oedit="${esc(o.id)}">Edit</button><button class="quiet" data-cancel="${esc(o.id)}">Cancel</button></li>`).join("")}</ul>`
-    : `<div class="hint none">None. Add one, or ask the planner in plain words, e.g. “pause after the next checkpoint”.</div>`);
-  $("#orders-old-box").hidden = !ov.history.length;
-  setHtml($("#orders-old"), `<ul class="plain">${[...ov.history].reverse().map(o => {
-      const what = o.fired ? `fired at ${clock(o.fired.t)}${o.fired.why ? ": " + o.fired.why : ""}` : o.replaced_by ? `replaced by ${o.replaced_by}`
-        : o.cancelled ? `cancelled ${byWho(o.cancelled.by)}` : "ended";
-      return `<li><strong>${esc(o.id)}</strong><span class="grow">${esc(o.text.replace(" → ", ", then "))} <span class="hint">${esc(what)}</span></span></li>`; }).join("")}</ul>`);
-  setHtml($("#notes"), (s.notes || []).length ? `<ul class="plain">${s.notes.map(n => `<li><span class="grow">${esc(n.text)} <span class="hint">${esc([n.date, byWho(n.by)].filter(Boolean).join(", "))}</span></span>
-      <button class="quiet" data-note-rm="${n.n}">Remove</button></li>`).join("")}</ul>` : `<div class="hint none">None yet.</div>`);
-  $("#queued-box").hidden = !(s.queued || []).length;
-  setHtml($("#queued"), `<ul class="plain">${(s.queued || []).map(x => `<li><span class="grow"><strong>${esc(whoIs(x.agent))}:</strong> ${esc(x.text)}</span>
-      <button class="quiet" data-untell="${esc(x.agent)}" data-n="${x.n}">Withdraw</button></li>`).join("")}</ul>`);
+  return out.reverse();   // newest first
 }
 
-// the order form (static markup, so typing in it is never interrupted by a refresh)
-function openOrderForm(o = null) {
-  const f = $("#order-form"); f.hidden = false; f.dataset.replaces = o ? o.id : "";
-  const ms = (ST && ST.state && ST.state.record && ST.state.record.milestones) || [];
-  $("#of-ms").innerHTML = ms.map(m => `<option value="${esc(m.id)}">${esc(m.id)} ${esc(m.title)}</option>`).join("");
-  $("#of-kind").querySelector('[value="milestone_done"]').disabled = !ms.length;
-  $("#of-kind").value = o ? (o.when ? "when" : o.event) : "when"; $("#of-when").value = o && o.when ? o.when : "";
-  if (o && o.milestone) $("#of-ms").value = o.milestone;
-  $("#of-then").value = o ? o.then : "pause"; $("#of-save").textContent = o ? `Replace ${o.id}` : "Add order"; $("#of-busy").textContent = "";
-  orderKind(); (o && !o.when ? $("#of-then") : $("#of-when")).focus();
+function exchangeHtml(ex, idx) {
+  const y = ex.you, r = ex.reply;
+  const key = "ex:" + (y ? y.t + ":" + y.text.slice(0, 32) : r ? r.t + ":" + r.text.slice(0, 32) : idx);
+  const whenStr = (r && r.t) || (y && y.t) || "";
+  const youText = y ? (y.reply !== undefined ? y.reply : y.text) : "";
+  const repText = r ? (r.reply !== undefined ? r.reply : r.text) : "";
+  const receipt = r && r.who === "planner" && r.done
+    ? (r.done.length ? `<ul class="receipt">${r.done.map(d => `<li>${esc(d)}</li>`).join("")}</ul>`
+      : `<div class="receipt none">Nothing changed.</div>`) : "";
+  const long = repText.length > 260 || repText.split("\n").length > 4;
+  const expanded = convoOpen.has(key);
+  const replyBlock = r ? `<div class="exch-rep">
+      <div class="exch-who">${esc(whoIs(r.who))}</div>
+      <div class="prose exch-prose${long && !expanded ? " exch-clamp" : ""}">${md(repText)}</div>
+      ${long ? `<button type="button" class="quiet exch-more" data-cmore="${esc(key)}">${expanded ? "Show less" : "Show full reply"}</button>` : ""}
+    </div>` : `<div class="hint">Waiting for reply…</div>`;
+  return `<div class="exch m">
+    ${y ? `<div class="exch-h"><span class="exch-q">${esc(youText)}</span><span class="hint exch-t">${esc(whenStr)}</span></div>`
+      : `<div class="exch-h"><span class="hint">${esc(whenStr)}</span></div>`}
+    ${receipt}${replyBlock}
+  </div>`;
 }
-function orderKind() { const k = $("#of-kind").value; $("#of-when").hidden = k !== "when"; $("#of-ms-row").hidden = k !== "milestone_done"; }
-$("#of-kind").onchange = orderKind;
-$("#order-add").onclick = () => openOrderForm();
-$("#of-cancel").onclick = () => { $("#order-form").hidden = true; };
-$("#order-form").onsubmit = async (e) => {
+function ruleCardHtml(n, paused = false) {
+  const key = (paused ? "p:" : "a:") + n.text.slice(0, 60);
+  const meta = [n.date, ruleByWho(n.by)].filter(Boolean).join(", ");
+  const content = n.collapsible
+    ? `<details class="rule-det" data-nopen="${esc(key)}"${noteOpen.has(key) ? " open" : ""}>
+        <summary class="rule-sum">${n.title ? `<strong>${mdInline(n.title)}</strong>` : mdInline(n.text.slice(0, 100) + "…")}</summary>
+        <div class="prose rule-body">${md(n.body || n.text)}</div></details>`
+    : `<div class="rule-inline prose">${n.title ? `<strong>${mdInline(n.title)}:</strong> ` : ""}${mdInline(n.body || n.text)}</div>`;
+  const acts = paused
+    ? `<button type="button" class="quiet" data-note-resume="${n.n}">Resume</button><button type="button" class="quiet" data-note-rm-paused="${n.n}" title="Remove rule" aria-label="Remove rule">×</button>`
+    : `<button type="button" class="quiet" data-note-edit="${n.n}">Edit</button><button type="button" class="quiet" data-note-pause="${n.n}">Pause</button><button type="button" class="quiet" data-note-rm="${n.n}" title="Remove rule" aria-label="Remove rule">×</button>`;
+  return `<div class="rule-card${paused ? " paused" : ""}" data-rn="${n.n}">
+    <div class="rule-main">${content}</div>
+    <div class="rule-foot">${meta ? `<span class="hint">${esc(meta)}</span>` : `<span></span>`}<span class="rule-acts">${acts}</span></div>
+  </div>`;
+}
+
+function renderInstructions(s) {
+  const msgs = s.convo.filter(m => m.kind ? m.kind === "msg" : m.who !== "loop" && !/^(Question q\d+|Answer to q\d+)/.test(m.text));
+  const box = $("#convo");
+  const exchanges = pairExchanges(msgs);
+  const recent = exchanges.slice(0, 2), older = exchanges.slice(2);
+  let html;
+  if (!exchanges.length) {
+    html = `<div class="hint empty">No planner directives yet. Your latest exchanges and action receipts appear here.</div>`;
+  } else {
+    html = recent.map((ex, i) => exchangeHtml(ex, i)).join("")
+      + (older.length ? `<details class="exch-old" data-copen="old"${convoOpen.has("old") ? " open" : ""}>
+          <summary>Earlier exchanges (${older.length})</summary>
+          <div class="exch-old-list">${older.map((ex, i) => exchangeHtml(ex, i + 2)).join("")}</div>
+        </details>` : "");
+  }
+  if (setHtml(box, html)) {
+    markTerms(box);
+    const oldDet = box.querySelector("details[data-copen='old']");
+    if (oldDet) oldDet.ontoggle = () => oldDet.open ? convoOpen.add("old") : convoOpen.delete("old");
+  }
+
+  const activeNotes = s.notes || [], pausedNotes = s.paused_notes || [];
+  const nEl = $("#notes");
+  if (setHtml(nEl, activeNotes.length ? activeNotes.map(n => ruleCardHtml(n, false)).join("") : `<div class="hint none">No standing rules yet.</div>`)) {
+    markTerms(nEl);
+    for (const d of nEl.querySelectorAll("details[data-nopen]")) d.ontoggle = () => d.open ? noteOpen.add(d.dataset.nopen) : noteOpen.delete(d.dataset.nopen);
+  }
+  const pBox = $("#notes-paused-box"), pEl = $("#notes-paused");
+  pBox.hidden = !pausedNotes.length;
+  if (pausedNotes.length) {
+    $("#notes-paused-sum").textContent = `Paused rules (${pausedNotes.length}, hidden from agents)`;
+    if (setHtml(pEl, pausedNotes.map(n => ruleCardHtml(n, true)).join(""))) {
+      for (const d of pEl.querySelectorAll("details[data-nopen]")) d.ontoggle = () => d.open ? noteOpen.add(d.dataset.nopen) : noteOpen.delete(d.dataset.nopen);
+    }
+  } else {
+    setHtml(pEl, "");
+  }
+}
+
+// ── Watchpoint modal & Standing Rules handlers ──
+$("#watch-add")?.addEventListener("click", () => {
+  $("#schedmenu").open = false;
+  $("#wf-when").value = ""; $("#wf-then").value = "pause"; $("#wf-busy").textContent = "";
+  $("#watch-dlg").showModal(); $("#wf-when").focus();
+});
+$("#wf-cancel")?.addEventListener("click", () => $("#watch-dlg").close());
+$("#watch-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();
-  const k = $("#of-kind").value, o = {then: $("#of-then").value};
-  if (k === "when") { o.when = $("#of-when").value.trim(); if (!o.when) { $("#of-busy").textContent = "Say what the condition is."; return; } }
-  else o.event = k;
-  if (k === "milestone_done") o.milestone = $("#of-ms").value;
-  if ($("#order-form").dataset.replaces) o.replaces = $("#order-form").dataset.replaces;
-  const r = await runCmd("order", [JSON.stringify(o)]);
-  if (r.ok) { $("#order-form").hidden = true; toast(r.msg.replace(/\.$/, "")); } else { $("#of-busy").className = "busy err"; $("#of-busy").textContent = r.msg; }
-};
+  const when = $("#wf-when").value.trim(), then = $("#wf-then").value;
+  if (!when) { $("#wf-busy").className = "busy err"; $("#wf-busy").textContent = "Describe the condition."; return; }
+  const r = await runCmd("order", [JSON.stringify({when, then})]);
+  if (r.ok) { $("#watch-dlg").close(); toast("Watchpoint added"); }
+  else { $("#wf-busy").className = "busy err"; $("#wf-busy").textContent = r.msg; }
+});
 $("#note-form").onsubmit = async (e) => {
   e.preventDefault(); const t = $("#note-text").value.trim(); if (!t) return;
-  const r = await runCmd("note", [t]); if (r.ok) { $("#note-text").value = ""; toast("Note added"); } else tell("Couldn't add it", `<p>${esc(r.msg)}</p>`);
+  const r = await runCmd("note", [t]);
+  if (r.ok) { $("#note-text").value = ""; toast(r.msg.split(";")[0]); }
+  else tell("Couldn't add it", `<p>${esc(r.msg)}</p>`);
 };
+$("#note-text")?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $("#note-form").requestSubmit(); }
+});
+$("#notes-md-btn")?.addEventListener("click", async () => {
+  const raw = (ST && ST.state && ST.state.notes_raw) || "";
+  const updated = await ask({
+    title: "Edit Standing Rules (NOTES.md)",
+    body: "<p>Each top-level <code>- </code> bullet becomes its own editable rule card. Indented lines stay attached to that rule.</p>",
+    input: raw, ok: "Save rules", wide: true, rows: 12,
+  });
+  if (updated === null) return;
+  const r = await runCmd("notes_replace", [updated]);
+  if (r.ok) toast("Standing rules saved");
+  else tell("Couldn't save rules", `<p>${esc(r.msg)}</p>`);
+});
+
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-oedit],[data-ack],[data-note-rm],[data-untell],[data-xms],[data-xclaim],[data-xopen],[data-resume]"); if (!b) return;
+  const b = e.target.closest("[data-cmore],[data-sched],[data-ack],[data-note-edit],[data-note-pause],[data-note-resume],[data-note-rm],[data-note-rm-paused],[data-untell],[data-xms],[data-xclaim],[data-xopen],[data-resume],[data-brief-refresh],[data-brief-stop]"); if (!b) return;
   const d = b.dataset;
-  if (d.oedit) { const o = ((ST.state.orders_view || {}).active || []).find(x => x.id === d.oedit); if (o) openOrderForm(o); return; }
+  if (d.cmore) {
+    convoOpen.has(d.cmore) ? convoOpen.delete(d.cmore) : convoOpen.add(d.cmore);
+    if (ST && ST.running) { $("#convo").dataset.sig = ""; renderInstructions(ST.state); }
+    return;
+  }
+  if (d.briefRefresh) {
+    e.preventDefault(); e.stopPropagation();
+    const r = await post("/api/briefing", {repo: SEL, op: "refresh"});
+    if (!r.ok) tell("Couldn't refresh Project Brief", `<p>${esc(r.msg || "Failed.")}</p>`);
+    else { toast(`Updating brief with ${r.model || "model"}…`); loadBriefing(true); }
+    return;
+  }
+  if (d.briefStop) {
+    e.preventDefault(); e.stopPropagation();
+    await post("/api/briefing", {repo: SEL, op: "stop"});
+    toast("Stopping brief update"); loadBriefing(true);
+    return;
+  }
+  if (d.sched) {
+    $("#schedmenu").open = false;
+    const [ev, then] = d.sched.split(":");
+    const r = await runCmd("order", [JSON.stringify({event: ev, then})]);
+    toast(r.ok ? "Scheduled" : "Couldn't schedule");
+    if (!r.ok) tell("Couldn't schedule it", `<p>${esc(r.msg)}</p>`);
+    return;
+  }
   if (d.ack) { await runCmd("ack", [d.ack]); return; }
-  if (d.noteRm) { if (await ask({title: "Remove this note?", body: "<p>Every agent re-reads the notes with its next task, so it stops applying from then on.</p>", ok: "Remove"})) {
-      const r = await runCmd("note_remove", [d.noteRm]); if (!r.ok) tell("Couldn't remove it", `<p>${esc(r.msg)}</p>`); } return; }
+  if (d.noteEdit) {
+    const item = ((ST && ST.state && ST.state.notes) || []).find(x => String(x.n) === String(d.noteEdit));
+    if (!item) return;
+    const val = await ask({
+      title: "Edit standing rule",
+      body: "<p>Use <code>**Title:** details</code> for a scannable headline. Multi-line bullets are preserved.</p>",
+      input: item.text, ok: "Save rule", wide: true, rows: 6,
+    });
+    if (val === null || !val.trim()) return;
+    const r = await runCmd("note_edit", [d.noteEdit, val.trim()]);
+    if (r.ok) toast("Rule updated"); else tell("Couldn't update it", `<p>${esc(r.msg)}</p>`);
+    return;
+  }
+  if (d.notePause) {
+    const r = await runCmd("note_toggle", ["active", d.notePause]);
+    if (r.ok) toast("Rule paused"); else tell("Couldn't pause it", `<p>${esc(r.msg)}</p>`);
+    return;
+  }
+  if (d.noteResume) {
+    const r = await runCmd("note_toggle", ["paused", d.noteResume]);
+    if (r.ok) toast("Rule resumed"); else tell("Couldn't resume it", `<p>${esc(r.msg)}</p>`);
+    return;
+  }
+  if (d.noteRm) {
+    if (await ask({title: "Remove this rule?", body: "<p>Every agent re-reads NOTES.md with its next task, so it stops applying from then on.</p>", ok: "Remove"})) {
+      const r = await runCmd("note_remove", [d.noteRm]); if (!r.ok) tell("Couldn't remove it", `<p>${esc(r.msg)}</p>`); }
+    return;
+  }
+  if (d.noteRmPaused) {
+    const r = await runCmd("note_remove", ["paused", d.noteRmPaused]);
+    if (r.ok) toast("Paused rule removed"); else tell("Couldn't remove it", `<p>${esc(r.msg)}</p>`);
+    return;
+  }
   if (d.untell) { const r = await runCmd("untell", [d.untell, d.n]); toast(r.ok ? "Withdrawn" : "Couldn't withdraw it"); return; }
   if (d.xms) { openMilestone(d.xms); return; }
   if (d.xclaim) { openClaim(d.xclaim); return; }

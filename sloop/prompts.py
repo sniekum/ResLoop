@@ -1,0 +1,188 @@
+"""Rulebook loading, marker formatting, and PROTOCOL.md generation."""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from . import config as cfg
+from .util import mtime, read_text
+
+
+def rules_dir() -> Path:
+    return Path(cfg.RULES_DIR).expanduser() if cfg.RULES_DIR else cfg.BASE_DIR / "rules"
+
+
+def rules_signature() -> tuple:
+    d = rules_dir()
+    return tuple(mtime(d / name) for name in cfg.RULE_FILES.values())
+
+
+def load_rules() -> dict:
+    """The editable parts of the agents' rulebook (rules/*.md). Notes in <!-- --> are for the human only."""
+    out, missing = {}, []
+    for key, name in cfg.RULE_FILES.items():
+        text = read_text(rules_dir() / name)
+        if not text:
+            missing.append(name)
+        out[key] = re.sub(r"<!--.*?-->", "", text, flags=re.S).strip()
+    m = re.match(r"((?:>[^\n]*(?:\n|$))+)", out["writing"])  # writing.md's leading quote: the per-task reminder
+    if m:
+        out["reminder"] = " ".join(x.lstrip(">").strip() for x in m.group(1).splitlines()).strip() or cfg.DEFAULT_REMINDER
+        out["writing"] = out["writing"][m.end():].strip()
+    else:
+        out["reminder"] = cfg.DEFAULT_REMINDER
+    out["missing"] = missing
+    return out
+
+
+def marker_lines(key: str) -> list:
+    out = []
+    for v in cfg.MARKERS[key]:
+        line = f"    {key}: {v}" + (": <one-line reason>" if v == "NEEDS_HUMAN" else "")
+        if v in cfg.MARKER_HINTS:
+            line += f"      ({cfg.MARKER_HINTS[v]})"
+        out.append(line)
+    return out
+
+
+def marker_options(key: str) -> str:
+    return " | ".join(f"{key}: {v}" + (": <reason>" if v == "NEEDS_HUMAN" else "") for v in cfg.MARKERS[key])
+
+
+def protocol_text(L) -> str:
+    goals = ", ".join(f"`{g}`" for g in L.st["goal_files"]) or "(none listed)"
+    res = cfg.RESULTS_FILE
+    wait_cmd = " (or `WAIT_FOR: cmd <shell command that exits 0 when done>`)" if cfg.ALLOW_WAIT_COMMANDS else ""
+    k, r = cfg.TEAM_ROLES, L.rules
+    rec = L.record_on()
+    can = "; ".join(f"{key} {', '.join(cfg.ROLE_TITLE[x].lower() for x in who)}" for key, who in cfg.RECORD_CAN.items())
+    can_st = "; ".join(f"{st}: {', '.join(cfg.ROLE_TITLE[x].lower() for x in who)}" for st, who in cfg.CLAIM_STATUS_CAN.items())
+    record = f"""
+## The project record (`{cfg.RECORD_DIR}/`, relative to the repository root)
+The project's scientific objective, milestones and claims live in `{cfg.RECORD_DIR}/`, in the repository. Read them; **never edit or commit anything in `{cfg.RECORD_DIR}/`**. The loop updates it at every checkpoint from the record lines in your reports.
+- `{cfg.OBJECTIVE_FILE}`: the scientific objective: the question, why it matters, what success looks like, how the work is done, and the terms it uses.
+- `MILESTONES.md`: milestones `M1`, `M2`, …, each with a status, an objective and "done when" criteria.
+- `CLAIMS.md`: for each milestone, its findings (what the project has learned, each over the claims that support it), then its claims, with their status and evidence (`findings.jsonl` and `claims.jsonl` have the same data).
+- `decisions.jsonl`: the human's answers to questions, and changes to the milestones, with reasons.
+
+{r['claims']}
+
+### Record lines
+To change the record, put record lines in a `## Record` section of your report, one change per line, using only the kinds your role may write (or a fenced ```` ```record ```` / ```` ```json ```` JSON array of objects with `"do"` and the same fields):
+    CLAIM_NEW: <milestone, e.g. M2>: <claim-id>: <the claim, in one sentence>
+    CLAIM_EVIDENCE: <claim-id>: <a result id from the experiment registry, a file path, or a commit>: <what it shows, in one plain sentence>
+    CLAIM_STATUS: <claim-id>: <status>: <one-line reason>
+    MILESTONE_STATUS: <milestone>: <status>: <one-line reason>
+    MILESTONE_NOTE: <milestone>: <where it stands, in one to three plain sentences>
+    MILESTONE_CHECK: <milestone>: <a "Done when" criterion's number, from 1>: <{' | '.join(cfg.CHECK_STATES)}>: <one plain sentence>
+    FINDING_SET: <milestone>: <finding-id>: <the finding, in one or two plain sentences> (a new finding, or new wording for one)
+    FINDING_WHY: <finding-id>: <why it matters, in one plain sentence, naming the "Done when" criterion it bears on if any>
+    FINDING_CLAIMS: <finding-id>: <claim-id>, <claim-id>, … (the claims it rests on; this replaces its list)
+    FINDING_DROP: <finding-id>: <why: wrong, or folded into another finding>
+- A claim id is short, lowercase, with dashes (for example `heldout-acc-beats-baseline`). A new claim needs a new id; put its CLAIM_NEW line before any other line about it.
+- The last part of a CLAIM_EVIDENCE line is for the human, who reads it under the claim with the source a click away: say what this source shows for the claim, in plain words and with the numbers that matter (for example: `Random directions of the same size changed the answer on only 4% of held-out inputs.`). Linking a source again replaces that sentence.
+- Claim statuses: {', '.join(cfg.CLAIM_STATUSES)}. A new claim starts as proposed. Who may set each status: {can_st}. An agent cannot mark `supported` a claim it proposed itself; another agent must review and support it.
+- Who may write each kind: {can}; CLAIM_STATUS as above.
+- Milestone statuses: {', '.join(cfg.MILESTONE_STATUSES)}. MILESTONE_NOTE replaces the milestone's "Where it stands" line; MILESTONE_CHECK marks how one of its "Done when" criteria is going (met, partly met, not yet, or no longer needed), with the reason. The human reads both at the top of the milestone's page.
+- A finding's status follows from its claims: established when they're all supported, emerging while some are only proposed, in question when one is contested or refuted. Findings are the planner's; the others read them in `CLAIMS.md`.
+- Changes take effect at the next checkpoint. Until then, refer to the claims you created by their ids; the loop checks every line and asks you to fix any that are wrong.
+""" if rec else ""
+    milestone_fmt = "### Milestone (the id of the milestone it advances, e.g. M2)\n" if rec else ""
+    plain_fmt = ("### In plain words (for the human: a title of a few words on the first line, then one or two sentences "
+                 "on what this work is for and what will come out of it; no codes, file names or thresholds)\n"
+                 if rec else "")
+    res_extra = ', "milestone": "M2", "claims": ["<claim-id>", "..."]' if rec else ""
+    res_note = ("\n  `milestone` and `claims` tag the result with what it bears on; to link it to a claim as evidence, "
+                "also write a CLAIM_EVIDENCE line in your report.") if rec else ""
+    owns = ("owns the plan (`PLAN.md`) and `NOTEBOOK.md`, keeps the milestones' status up to date in the project "
+            "record, and proposes changes to the milestones" if rec else
+            "owns the objective, the milestones, `NOTEBOOK.md` and the plan (`PLAN.md`)")
+    notebook = ("progress with evidence, decisions, open questions (the objective, milestones, findings and claims are "
+                f"in `{cfg.RECORD_DIR}/`)" if rec else
+                "the objective, milestones and their status, findings with evidence, decisions, open questions")
+    planner_rec = (f"\n{r['milestones']}\n- **Milestones:** tie each workstream to the milestone it advances (`### Milestone` "
+                   "in PLAN.md). Set milestone statuses with MILESTONE_STATUS lines, and keep the findings with "
+                   "FINDING lines. To change the milestones "
+                   "themselves, write a proposal (your checkpoint task card says where); the human approves or "
+                   "rejects it.\n\n### How to write the objective and milestones\n" + r["goals_milestones"]) if rec else ""
+    lead_note = ("Team t1 works in its own git worktree on its own branch." if cfg.ISOLATE_LEAD_TEAM else
+                 "Team t1 works in the main checkout.")
+    return f"""\
+# Research loop protocol
+_Generated by herdr_loop.py from its rules folder; don't edit. The human's standing instructions are in `{cfg.LOOP}/NOTES.md`._
+_Paths below are relative to your working directory._
+
+## Who's who
+- **PLANNER** ({cfg.PLANNER['kind']}): {owns}. Decides when work runs in parallel, and is the human's point of contact.
+- Work happens in **teams**, one per workstream (up to {cfg.MAX_TEAMS} at once). Each team has:
+  - a **CODER** ({k['coder']['kind']}): does the work one step per turn inside its team's directive, choosing its own steps;
+  - a **BUG REVIEWER** ({k['bugs']['kind']}): checks that the code is correct and the results are reproducible;
+  - a **SCIENCE REVIEWER** ({k['science']['kind']}): checks that the science is sound and that the work advances the scientific objective.
+- {lead_note} Parallel teams work in their own git worktrees on their own branches; the script merges their work into the main branch at every checkpoint.
+
+A script runs the loop and hands out work as **task cards** (`*.task.md`): each says what to read and which file to write.
+You never message the other agents; everything goes through files in `{cfg.LOOP}/`. Don't commit anything in `{cfg.LOOP}/`.
+
+## Shared files (in `{cfg.LOOP}/`)
+- Planning documents: {goals}; plus `KICKOFF.md`, the human's kickoff prompt, if present.
+- `NOTEBOOK.md`: the planner's living summary: {notebook}. Only the planner edits it.
+- `PLAN.md`: the planner's current plan, one section per workstream. `DIRECTIVE.md`: your team's part of it.
+- `NOTES.md`: standing instructions from the human. **They override this protocol where the two conflict.**
+- `{res}` (relative to the repository root): the experiment registry, one JSON object per line.
+- `steps/NNNN/`, `checkpoints/cNN/`, `inbox/` (messages with the human), `archive/` (older material, compressed).
+
+## Rules for everyone
+{r['everyone']}
+- The **last line** of the file you write must be exactly one of the marker lines your task card lists.
+- When you use **NEEDS_HUMAN**, write a `## Question for the human` section (see below).
+- **Standing orders.** Task cards may list standing orders from the human (e.g. "stop when ..."). If your evidence shows an order's condition is now met, add a line `ORDER_MET: O<n>: <one-line evidence>` just above your marker line. Only when you're confident.
+- The human may also message you directly. Handle it, and still finish your current task card.
+
+## Writing for the human
+{r['writing']}
+
+## CODER
+- **One step per turn**: a coherent, reviewable piece of progress toward your directive. Then stop; the reviewers look at every step.
+{r['coder']}
+- Commit your work with clear messages.
+- **Experiments.** After one finishes, append one line to `{res}`:
+  `{{"id": "...", "team": "...", "step": N, "commit": "...", "command": "...", "config": {{...}}, "hypothesis": "...", "expected": "...", "metrics": {{...}}, "artifacts": ["..."], "notes": "..."{res_extra}}}`{res_note}
+- **Long jobs** (more than a few minutes): start them in the background with output logged to a file, make them create a done-marker file when they finish (for example `... > runs/exp7/train.log 2>&1 && touch runs/exp7/DONE`), and end the step with `STATUS: WAITING` plus a `WAIT_FOR: file <path>` line{wait_cmd} (and optionally `WAIT_LOG: <log-path>` so the dashboard can show live progress). Don't sit in a turn waiting; the loop wakes you when the job finishes.
+- Report: `## For the human` (see Writing for the human: Headline, then incremental bullets) · `## For the team` (Did · Commits · Ran · Pre-registration / Results · Decisions · Next) · and only if needed `## Question for the human`.
+- Marker: `STATUS: STEP_DONE | DIRECTIVE_DONE | WAITING | NEEDS_HUMAN: <reason>`.
+
+## BUG REVIEWER, every step
+{r['bugs']}
+
+## SCIENCE REVIEWER, every step
+{r['science']}
+- The experiment registry is `{res}`.
+
+## Both reviewers
+- Review independently: don't read the other reviewer's review of the same step. Don't edit code or commit.
+- Sections: **MUST FIX** (blocking) · **SHOULD FIX** · **Notes** · optionally **Suggested next**. MUST FIX is for correctness and validity problems, not for scope, ambition or taste.
+- Add a `## For the human` section only if something in your review changes the big picture for the human.
+- Marker: `VERDICT: OK | CHANGES | OFF_TRACK | NEEDS_HUMAN: <reason>`. OK = no MUST FIX; CHANGES = at least one MUST FIX; OFF_TRACK = the work is drifting from the directive or the objective, or going in circles (this calls an early checkpoint).
+
+## Checkpoints (every {L.N} steps per team, or earlier)
+- Each active team's reviewers assess their workstream: the bug reviewer its engineering health, the science reviewer its scientific progress and direction. Marker: `ASSESSMENT: ON_TRACK | DRIFTING | STUCK | NEEDS_HUMAN: <reason>`. The planner owns direction: give it your evidence and your honest read.
+- The **PLANNER** then updates `NOTEBOOK.md`, writes the new `PLAN.md`, and writes its checkpoint report. Marker: `PLAN: CONTINUE | COMPLETE | NEEDS_HUMAN: <reason>`. COMPLETE means the scientific objective is met and ends the loop.
+
+## PLANNER
+{r['planner']}
+- **Workstreams:** the first workstream always goes to team t1. Keep a workstream's name to let its team continue; drop it to end it (its work is merged).
+- **Messages from the human:** answer them plainly (see Writing for the human) and turn requests into the actions your task card lists.{planner_rec}
+{record}
+## PLAN.md format
+```
+# Plan P###
+## Workstream: <short-name>
+{milestone_fmt}{plain_fmt}### Objective
+### Why (the milestone or scientific goal it serves)
+### Done when (concrete evidence: metrics, tests, figures)
+### Out of scope
+### Guidance (approach, pitfalls, reviewer concerns worth addressing)
+## Workstream: <another-short-name>
+...
+```
+"""

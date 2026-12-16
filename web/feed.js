@@ -1,10 +1,18 @@
 // The Research Feed on the Overview: every step, checkpoint, question and decision, newest first, from
 // .herdr-loop/feed.jsonl (through /api/feed, so it works when no loop is running). Entries since you last looked are
-// marked new.
+// marked new; pre-registered experiments show compact Predict -> Observe cards.
 
 let FD = null, fdSig = "", fdRepo = null, fdLimit = 60, fdSeen = 0, fdOpen = new Set(), fdLoading = false, fdAgain = false;
-const STEP_STATUS = {STEP_DONE: "Step done", DIRECTIVE_DONE: "Directive done", WAITING: "Waiting on a job", NEEDS_HUMAN: "Asked you"};
-const VERDICT = {OK: ["fine", "ok"], CHANGES: ["asked for changes", "warn"], OFF_TRACK: ["says it's off track", "bad"], NEEDS_HUMAN: ["asked you", "warn"]};
+const STEP_STATUS = {DIRECTIVE_DONE: "Assignment done", WAITING: "Waiting on a job", NEEDS_HUMAN: "Asked you"};
+const VERDICT = {
+  OK: ["fine", "ok"],
+  CHANGES: ["asked for changes", "warn"],
+  OFF_TRACK: ["says it's off track", "bad"],
+  NEEDS_HUMAN: ["asked you", "warn"],
+  SKIPPED: ["skipped (single-reviewed)", "bad"],
+  MISSING: ["missing", "bad"],
+  UNAVAILABLE: ["unavailable", "bad"],
+};
 const fdWhen = (t) => t ? new Date(t * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"}) : "";
 const cpName = (k) => "c" + String(k).padStart(2, "0");
 
@@ -48,6 +56,7 @@ function renderFeed() {
   const scroller = $("#v-overview"), top = scroller.scrollTop;
   box.innerHTML = FD.entries.length ? FD.entries.map(entryHtml).join("")
     : `<div class="hint">${FD.total ? "Nothing matches these filters." : "Nothing yet. Each step, checkpoint, question and decision appears here as it happens."}</div>`;
+  markTerms(box);
   scroller.scrollTop = top;
   $("#feed-more").hidden = !FD.more;
   for (const d of box.querySelectorAll("details[data-open]")) d.ontoggle = () => { d.open ? fdOpen.add(d.dataset.open) : fdOpen.delete(d.dataset.open); };
@@ -71,31 +80,43 @@ function recordLineText(line) {
   if (m[1] === "CLAIM_STATUS") return `Mark ${p[0]} ${p[1] || ""}${p.length > 2 ? ": " + p.slice(2).join(": ") : ""}`;
   return `Set ${p[0]} to ${p[1] || ""}${p.length > 2 ? ": " + p.slice(2).join(": ") : ""}`;
 }
+function poeMiniHtml(poe) {
+  if (!poe || !poe.length) return "";
+  return `<div class="poe-strip">${poe.map(p => `<div class="poe-card">
+    <div class="poe-id"><button class="link" data-xexp="${esc(p.id)}"><code>${esc(p.id)}</code></button></div>
+    <div class="poe-cols">
+      ${p.hypothesis || p.expected ? `<div><span class="poe-lbl">Predicted</span><div>${esc(p.expected || p.hypothesis)}</div></div>` : ""}
+      ${p.metrics || p.notes ? `<div><span class="poe-lbl">Observed</span><div>${p.metrics ? `<code>${esc(p.metrics)}</code>` : ""}${p.notes ? ` ${esc(p.notes)}` : ""}</div></div>` : ""}
+    </div></div>`).join("")}</div>`;
+}
 
 function entryHtml(e) {
   const isNew = e.t > fdSeen ? " new" : "", key = "e" + e.n;
   const time = `<span class="ftime">${esc(fdWhen(e.t))}</span>`;
   switch (e.kind) {
     case "step": {
-      const st = STEP_STATUS[e.status] || "", v = Object.entries(e.verdicts || {}).map(([r, x]) => {
+      const st = STEP_STATUS[e.status] || "";
+      const v = Object.entries(e.verdicts || {}).filter(([, x]) => x && x !== "OK").map(([r, x]) => {
         const [w, c] = VERDICT[x] || [String(x).toLowerCase(), ""]; return `<span class="vpill ${c}">${esc(nice[r] || r)}: ${esc(w)}</span>`; }).join("");
+      const single = e.single_reviewed || Object.values(e.verdicts || {}).some(x => ["SKIPPED", "MISSING", "UNAVAILABLE"].includes(x));
       const res = e.results || [], com = e.commits || [], rec = e.record || [];
       const bits = [com.length && plural(com.length, "commit"), res.length && plural(res.length, "experiment"), rec.length && plural(rec.length, "change") + " to the record"].filter(Boolean);
-      return `<article class="fe step${isNew}"><div class="fhead"><span class="fteam">${esc(e.team)}</span><strong>Step ${esc(e.step)}</strong>
-          <span class="ws" title="${esc(e.workstream || "")}">${esc(e.plain || e.workstream || "")}</span>${msChip(e.milestone)}${st ? `<span class="spill ${e.status === "DIRECTIVE_DONE" ? "good" : ""}">${esc(st)}</span>` : ""}${v}${time}${askBtn("step", e.n)}</div>
+      return `<article class="fe step${isNew}" data-step-key="${esc(e.team)}:${esc(e.step)}"><div class="fhead"><span class="fteam">${esc(e.team)}</span><strong>Step ${esc(e.step)}</strong>
+          <span class="ws" title="${esc(e.workstream || "")}">${esc(e.plain || e.workstream || "")}</span>${msChip(e.milestone)}${st ? `<span class="spill ${e.status === "DIRECTIVE_DONE" ? "good" : ""}">${esc(st)}</span>` : ""}${single ? `<span class="spill bad">Single-reviewed</span>` : ""}${v}${time}${askBtn("step", e.n)}</div>
         ${longProse(key, e.summary)}
+        ${poeMiniHtml(e.poe)}
         ${bits.length ? det(key + "d", bits.join(" · "), `
-          ${com.length ? `<ul class="flist">${com.map(c => `<li><code>${esc(c.slice(0, 7))}</code> ${esc(c.slice(8))}</li>`).join("")}</ul>` : ""}
-          ${res.length ? `<ul class="flist">${res.map(r => `<li>Experiment <code>${esc(r.id)}</code>${r.hypothesis ? ` <span class="hint">hypothesis:</span> ${esc(r.hypothesis)}` : ""}${r.metrics ? ` <span class="hint">measured:</span> <code>${esc(typeof r.metrics === "string" ? r.metrics : JSON.stringify(r.metrics))}</code>` : ""}</li>`).join("")}</ul>` : ""}
+          ${com.length ? `<ul class="flist">${com.map(c => { const sha = c.slice(0, 7); return `<li><button class="link" data-preview-commit="${esc(sha)}"><code>${esc(sha)}</code></button> ${esc(c.slice(8))}</li>`; }).join("")}</ul>` : ""}
+          ${res.length ? `<ul class="flist">${res.map(r => { const id = typeof r === "string" ? r : r.id; return `<li>Experiment <button class="link" data-xexp="${esc(id)}"><code>${esc(id)}</code></button>${r && r.hypothesis ? ` <span class="hint">hypothesis:</span> ${esc(r.hypothesis)}` : ""}${r && r.metrics ? ` <span class="hint">measured:</span> <code>${esc(typeof r.metrics === "string" ? r.metrics : JSON.stringify(r.metrics))}</code>` : ""}</li>`; }).join("")}</ul>` : ""}
           ${rec.length ? `<ul class="flist">${rec.map(l => `<li>${esc(recordLineText(l))} <span class="hint">(waits for the next checkpoint)</span></li>`).join("")}</ul>` : ""}`) : ""}
       </article>`;
     }
     case "checkpoint": {
       const teams = Object.entries(e.teams || {});
-      return `<article class="fe cp${isNew}"><div class="fhead"><span class="cpmark">Checkpoint ${esc(cpName(e.id))}</span>
+      return `<article class="fe cp${isNew}" data-cp-key="${esc(e.id)}"><div class="fhead"><span class="cpmark">Checkpoint ${esc(cpName(e.id))}</span>
           <span class="hint">${esc(e.reason || "")}</span>${e.plan === "COMPLETE" ? `<span class="spill good">Objective met</span>` : ""}${time}</div>
         ${longProse(key, e.digest)}
-        ${teams.length ? `<ul class="flist">${teams.map(([t, w]) => `<li><span class="fteam">${esc(t)}</span> <span title="${esc(w.workstream || "")}">${esc(w.plain || w.workstream || "")}</span> ${msChip(w.milestone)}${w.new_directive ? ` <span class="hint">new directive ${esc(w.directive || "")}</span>` : ""}</li>`).join("")}</ul>` : ""}
+        ${teams.length ? `<ul class="flist">${teams.map(([t, w]) => `<li><span class="fteam">${esc(t)}</span> <span title="${esc(w.workstream || "")}">${esc(w.plain || w.workstream || "")}</span> ${msChip(w.milestone)}</li>`).join("")}</ul>` : ""}
         ${(e.merge_notes || []).length ? `<ul class="flist hint">${e.merge_notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
         ${(e.record || []).length ? det(key + "r", `The project record: ${plural(e.record.length, "change")} applied`, `<ul class="flist">${e.record.map(l => `<li>${esc(recordLineText(l))}</li>`).join("")}</ul>`) : ""}
       </article>`;
@@ -142,4 +163,4 @@ document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-fmore]"); if (!b) return;
   const k = b.dataset.fmore; fdOpen.has(k) ? fdOpen.delete(k) : fdOpen.add(k); renderFeed();
 });
-setInterval(() => { if (VIEW === "overview") loadFeed(); }, 4000);
+setInterval(() => { if (VIEW === "overview" && !window.SSE_OK) loadFeed(); }, 4000);

@@ -7,20 +7,20 @@ These files are the judgment part of the agents' rulebook: how they write for yo
 - Text inside `<!-- ... -->` is a note for you; the agents never see it.
 - In `writing.md`, the quoted line at the top is the short reminder added to every task that asks an agent to write something for you.
 - For one project only, use that project's `.herdr-loop/NOTES.md` instead (or tell the planner "from now on, ..."). Notes override these rules where the two conflict.
-- The mechanics the loop depends on (marker lines, file formats, report sections) stay in `herdr_loop.py`.
+- The mechanics the loop depends on (marker lines, file formats, report sections) stay in `sloop/`.
 - To keep your rules somewhere else, set `RULES_DIR` in `herdr_loop_config.py`.
 
 | File | Section of the rulebook |
 |---|---|
 | `everyone.md` | Rules for every agent: evidence, and when to ask you |
-| `writing.md` | Writing for the human |
-| `planner.md` | The planner's stance |
-| `coder.md` | How the coder works |
-| `bug-reviewer.md` | What the bug reviewer looks for |
-| `science-reviewer.md` | What the science reviewer looks for |
-| `claims.md` | What counts as a claim, when to propose one, and when one is supported (only in projects with a project record) |
-| `milestones.md` | How the planner treats the milestones (only in projects with a project record) |
-| `objective-and-milestones.md` | How to write the scientific objective and milestones so someone new to the project can follow them: for the planner's proposals and the app's objective-and-milestones editor (only in projects with a project record) |
-| `reporter.md` | How the reporter builds and updates the slides: the story they tell, and how they look (in the reporter's task card, not the rulebook) |
-| `slides-kit.html` | The slides' building blocks, with examples: the reporter reads it before writing. The app shows only these classes (`web/deck.css` styles them) |
+| `writing.md` | Writing for the human: 3-tier inverted pyramid, running examples, and Structured Decision Briefs |
+| `planner.md` | The planner's stance: direction, surfacing reviewer overrules/tensions, looming decisions, and parallelism |
+| `coder.md` | How the coder works: two-failure zoom-out and Predict–Observe–Explain pre-registration |
+| `bug-reviewer.md` | What the bug reviewer looks for: MUST FIX vs. SHOULD FIX and two-failure zoom-out |
+| `science-reviewer.md` | What the science reviewer looks for: pre-registered prediction checks and independent certification |
+| `claims.md` | What counts as a claim, curbing evidence clutter, and separating proposer from certifier (project record only) |
+| `milestones.md` | How the planner treats milestones and ties findings to `"Done when"` criteria (project record only) |
+| `objective-and-milestones.md` | How to write the scientific objective (including running examples) and milestones (project record only) |
+| `reporter.md` | How the reporter builds a concise 12–18 slide Core Story + optional Appendix (in the reporter's task card) |
+| `slides-kit.html` | The slides' building blocks (including `.poe`/`.surprise` and `.traj`), styled by `web/deck.css` |
 | `setup.md` | How the model in the app's objective-and-milestones editor helps you set them up or change them |

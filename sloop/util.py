@@ -1,0 +1,445 @@
+"""Small shared helpers, state storage, Paths, and Agent."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+from . import config as cfg
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]")
+
+
+def strip_ansi(text: str) -> str:
+    return ANSI_RE.sub("", text or "")
+
+
+def notify_os(msg: str) -> None:
+    print("\a", end="", flush=True)
+    if cfg.NOTIFY_MACOS and shutil.which("osascript"):
+        subprocess.run(["osascript", "-e", "on run argv", "-e",
+                        "display notification (item 1 of argv) with title (item 2 of argv)",
+                        "-e", "end run", msg[:250], cfg.APP_TITLE], capture_output=True)
+
+
+def mtime(p: Path) -> float:
+    try:
+        return p.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def read_text(p: Path) -> str:
+    try:
+        return p.read_text(errors="replace")
+    except OSError:
+        return ""
+
+
+def read_marker(path: Path, key: str, since=None):
+    """(VALUE, detail) from the last `KEY: VALUE[: detail]` line, or None if missing, stale or invalid."""
+    if since is not None and mtime(path) < since - 1:
+        return None
+    lines = read_text(path).strip().splitlines()
+    pat = re.compile(rf"{key}\s*:\s*([A-Z_]+)\s*(?::\s*(.*))?")
+    for line in reversed(lines[-8:]):
+        m = pat.search(line.replace("*", "").replace("`", ""))
+        if m and m.group(1) in cfg.MARKERS[key]:
+            return m.group(1), (m.group(2) or "").strip()
+    return None
+
+
+def strip_markers(text: str) -> str:
+    return "\n".join(l for l in text.splitlines() if not re.match(
+        r"^\W*(STATUS|VERDICT|ASSESSMENT|PLAN|ORDER_MET|WAIT_FOR|WAIT_LOG|CLAIM_NEW|CLAIM_EVIDENCE|CLAIM_STATUS|"
+        r"MILESTONE_STATUS|MILESTONE_NOTE|MILESTONE_CHECK|FINDING_SET|FINDING_WHY|FINDING_CLAIMS|FINDING_DROP)\s*:",
+        l)).strip()
+
+
+def section(text: str, title: str) -> str:
+    """The body of a `## <title>` section (case-insensitive prefix match), or ''."""
+    out, on = [], False
+    for line in text.splitlines():
+        m = re.match(r"^#{1,3}\s+(.*)$", line)
+        if m:
+            if on and line.startswith("## "):
+                break
+            if line.startswith("## ") and m.group(1).strip().lower().startswith(title.lower()):
+                on = True
+                continue
+        if on:
+            out.append(line)
+    return "\n".join(out).strip()
+
+
+def parse_wait_for(text: str):
+    found = re.findall(r"^\W*WAIT_FOR\s*:\s*(file|cmd)\s+(.+?)\s*$", text.replace("`", ""), re.M | re.I)
+    if not found:
+        return None
+    kind, target = found[-1]
+    res = {"kind": kind.lower(), "target": target.strip()}
+    log_path = parse_wait_log(text)
+    if log_path:
+        res["log"] = log_path
+    return res
+
+
+def parse_wait_log(text: str):
+    """Optional `WAIT_LOG: <path>` line naming a background job's log file."""
+    found = re.findall(r"^\W*WAIT_LOG\s*:\s*(.+?)\s*$", text.replace("`", ""), re.M | re.I)
+    return found[-1].strip() if found else None
+
+
+def slugify(name: str) -> str:
+    return (re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:28]) or "work"
+
+
+def parse_plan(text: str) -> list:
+    """[(slug, name, body)] for each `## Workstream: <name>` section."""
+    ws, cur = [], None
+    for line in text.splitlines():
+        m = re.match(r"^##\s+Workstream\s*:\s*(.+?)\s*$", line, re.I)
+        if m:
+            cur = {"name": m.group(1).strip().strip("`*"), "lines": []}
+            ws.append(cur)
+            continue
+        if re.match(r"^#{1,2}\s", line):
+            cur = None
+            continue
+        if cur is not None:
+            cur["lines"].append(line)
+    out, seen = [], set()
+    for w in ws:
+        s = slugify(w["name"])
+        while s in seen:
+            s += "-2"
+        seen.add(s)
+        out.append((s, w["name"], "\n".join(w["lines"]).strip()))
+    return out
+
+
+def first_line_of(body: str, heading: str) -> str:
+    on = False
+    for line in body.splitlines():
+        if re.match(rf"^#+\s*{heading}", line, re.I):
+            on = True
+            continue
+        if on:
+            if line.startswith("#"):
+                break
+            if line.strip():
+                return line.strip().lstrip("-* ")
+    return ""
+
+
+def heading_body(body: str, heading: str) -> str:
+    """The text under a `### <heading>` line (any level), up to the next heading."""
+    out, on = [], False
+    for line in body.splitlines():
+        if re.match(r"^#+\s", line):
+            if on:
+                break
+            on = bool(re.match(rf"^#+\s*{re.escape(heading)}\b", line, re.I))
+            continue
+        if on:
+            out.append(line)
+    return "\n".join(out).strip()
+
+
+def directive_plain(loop_dir: Path, directive, team) -> dict:
+    """The planner's words for the human about a team's directive (its `### In plain words` section): a title and
+    a summary, or {} if it has none."""
+    if not directive or not team:
+        return {}
+    body = read_text(loop_dir / "directives" / f"{directive}-{team}.md")
+    plain = [x.strip().lstrip("-* ").strip() for x in heading_body(body, "In plain words").splitlines() if x.strip()]
+    return {"title": plain[0].rstrip(".:"), "summary": " ".join(plain[1:])} if plain else {}
+
+
+def clip_words(text: str, n: int) -> str:
+    """Text cut to about n characters at a word, with an ellipsis if it was cut."""
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= n else text[:n].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+
+
+def step_gist(summary) -> str:
+    """One line on what a step was for, from its summary: its Headline / "What this step is for" line, or else the
+    first line after its Context section."""
+    lines = [x.strip() for x in str(summary or "").splitlines()]
+
+    def clean(x):
+        return re.sub(r"\*\*|__|`", "", x.lstrip("-*> ")).strip()
+    for x in lines:
+        m = re.match(r"^(?:[-*]\s*)?\*\*(?:Headline|What this step (?:is|was) for):?\*\*:?\s*(.*)$", x, re.I)
+        if m and clean(m.group(1)):
+            return clean(m.group(1))
+    ctx = False
+    for x in lines:
+        if x.startswith("#"):
+            ctx = bool(re.match(r"^#+\s*Context\b", x, re.I))
+        elif x and not ctx:
+            return clean(x)
+    return next((clean(x) for x in lines if x and not x.startswith("#")), "")
+
+
+def jsonl_dicts(p: Path, last: int = 0) -> list:
+    lines = read_text(p).splitlines()
+    out = []
+    for line in lines[-last:] if last else lines:
+        try:
+            v = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(v, dict):
+            out.append(v)
+    return out
+
+
+def team_of(who) -> str:
+    """'t2' for 't2-science', 'planner', 'human'."""
+    return str(who or "").split("-")[0]
+
+
+def newest(*paths: Path):
+    """The most recently written of these files, or None."""
+    have = [p for p in paths if p.exists()]
+    return max(have, key=mtime) if have else None
+
+
+def state_dir() -> Path:
+    d = Path(os.environ.get("XDG_STATE_HOME") or "~/.local/state").expanduser() / "herdr-loop"
+    d.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return d
+
+
+def loop_key(repo: Path) -> str:
+    return hashlib.sha1(str(repo).encode()).hexdigest()[:12]
+
+
+def sock_path(repo: Path) -> Path:
+    return state_dir() / f"{loop_key(repo)}.sock"
+
+
+def load_json(path: Path, default: dict) -> dict:
+    try:
+        d = json.loads(path.read_text())
+        return d if isinstance(d, dict) else default
+    except (OSError, ValueError):
+        return default
+
+
+def save_json(path: Path, data: dict) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2))
+    tmp.replace(path)
+
+
+def rel(path: Path, base: Path) -> str:
+    try:
+        return str(Path(path).relative_to(base))
+    except ValueError:
+        return os.path.relpath(str(path), str(base))
+
+
+def tail_file(path: Path, lines: int = 20, max_bytes: int = 16_000) -> str:
+    """Read the last `lines` lines of a text file safely (ANSI-stripped)."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - max_bytes))
+            text = f.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+    return "\n".join(strip_ansi(text).splitlines()[-lines:]).strip()
+
+
+def new_health() -> dict:
+    return {
+        "no_commit_streak": 0,
+        "both_changes_streak": 0,
+        "changes_streak": {},
+        "malformed_streak": {},
+        "malformed_since_cp": {},
+    }
+
+
+def objective_file(record: Path) -> Path:
+    """research/OBJECTIVE.md; GOALS.md in a project from before the rename that no loop has started in since."""
+    new, old = record / cfg.OBJECTIVE_FILE, record / cfg.OLD_OBJECTIVE_FILE
+    return old if old.exists() and not new.exists() else new
+
+
+def _note_summary_fields(content: str) -> tuple:
+    """Derive (title, body, collapsible) for clean Standing Rule card rendering."""
+    content = content.strip()
+    lines = content.splitlines()
+    first = lines[0].strip() if lines else ""
+    rest = "\n".join(lines[1:]).strip()
+    # Pattern 1: bold title lead-in, e.g. "**Unity cluster (2026-12-13):** Details..." or "**Title**: Details"
+    m = re.match(r"^\*\*(.+?)\*\*\s*(?:[:—–-]\s*)?(.*)$", first)
+    if m and (m.group(1).endswith(":") or re.match(r"^\*\*(.+?)\*\*\s*[:—–-]", first)):
+        title = m.group(1).rstrip(":—–- ").strip()
+        tail = m.group(2).strip()
+        body = "\n".join(x for x in (tail, rest) if x).strip()
+        return title, body, bool(body and (len(body) > 120 or "\n" in body))
+    # Pattern 2: multi-line item with short first line
+    if rest and len(first) <= 130:
+        return first, rest, True
+    # Pattern 3: long single-line note (e.g. legacy flattened paragraph)
+    if len(content) > 150:
+        sent = re.match(r"^(.{30,120}?[.!?])(?:\s+|$)", first)
+        title = sent.group(1).strip() if sent else clip_words(first, 110)
+        return title, content, True
+    return "", content, False
+
+
+def parse_notes_blocks(text: str) -> list:
+    """Parse NOTES.md into item dicts with line spans (start, end) so edit/remove preserve multi-line rules."""
+    lines = (text or "").splitlines()
+    out, i, n = [], 0, len(lines)
+    while i < n:
+        line = lines[i]
+        stripped = line.strip()
+        if not stripped or re.match(r"^#{1,6}\s+", line):
+            i += 1
+            continue
+        is_bullet = bool(re.match(r"^[-*]\s+", line))
+        start = i
+        item_lines = [line]
+        i += 1
+        if is_bullet:
+            while i < n:
+                nxt = lines[i]
+                if nxt.startswith(("  ", "\t")):
+                    item_lines.append(nxt)
+                    i += 1
+                elif not nxt.strip() and i + 1 < n and lines[i + 1].startswith(("  ", "\t")):
+                    item_lines.append("")
+                    i += 1
+                else:
+                    break
+        else:
+            while i < n and lines[i].strip() and not re.match(r"^(?:[-*]\s+|#{1,6}\s+)", lines[i]):
+                item_lines.append(lines[i])
+                i += 1
+        first_raw = re.sub(r"^[-*]\s+", "", item_lines[0], count=1)
+        cont = [ln[2:] if ln.startswith("  ") else (ln[1:] if ln.startswith("\t") else ln) for ln in item_lines[1:]]
+        raw = "\n".join([first_raw] + cont).rstrip()
+        date, by, content = "", "", raw
+        dm = re.match(r"^\((\d{4}-\d{2}-\d{2})(, through the planner)?\)\s*(.*)$", raw, re.S)
+        if dm:
+            date = dm.group(1)
+            by = "planner" if dm.group(2) else "you"
+            content = dm.group(3).strip()
+        title, body, collapsible = _note_summary_fields(content)
+        out.append({
+            "n": len(out) + 1, "start": start, "end": i,
+            "date": date, "by": by, "text": content,
+            "title": title, "body": body, "collapsible": collapsible, "active": True,
+        })
+    return out
+
+
+def parse_notes_items(text: str) -> list:
+    """Public structured view of NOTES.md items (without line spans)."""
+    return [{k: v for k, v in b.items() if k not in ("start", "end")} for b in parse_notes_blocks(text)]
+
+
+def split_note_input(text: str) -> list:
+    """Split user/planner note input into separate rules when multiple top-level `- ` / `* ` bullets are provided."""
+    lines = (text or "").strip().splitlines()
+    if not lines:
+        return []
+    top_bullets = [idx for idx, ln in enumerate(lines) if re.match(r"^[-*]\s+\S", ln)]
+    if len(top_bullets) >= 2 and top_bullets[0] == 0:
+        groups = []
+        for pos, start in enumerate(top_bullets):
+            end = top_bullets[pos + 1] if pos + 1 < len(top_bullets) else len(lines)
+            first = re.sub(r"^[-*]\s+", "", lines[start], count=1).strip()
+            rest = [ln[2:] if ln.startswith("  ") else (ln[1:] if ln.startswith("\t") else ln.rstrip())
+                    for ln in lines[start + 1:end]]
+            block = "\n".join([first] + rest).strip()
+            if block:
+                groups.append(block)
+        return groups
+    cleaned = re.sub(r"^[-*]\s+", "", "\n".join(ln.rstrip() for ln in lines), count=1).strip()
+    return [cleaned] if cleaned else []
+
+
+def format_note_block(text: str, date: str = "", by: str = "you") -> str:
+    """Format one Standing Rule as a clean multi-line Markdown bullet for NOTES.md."""
+    lines = [ln.rstrip() for ln in (text or "").strip().splitlines()]
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if not lines:
+        raise ValueError("empty note")
+    first = re.sub(r"^[-*]\s+", "", lines[0], count=1).strip()
+    if date:
+        via = ", through the planner" if by == "planner" else ""
+        head = f"- ({date}{via}) {first}"
+    else:
+        head = f"- {first}"
+    rest = [("  " + ln if ln.strip() else "") for ln in lines[1:]]
+    return "\n".join([head] + rest)
+
+
+class Paths:
+    def __init__(self, repo: Path):
+        self.repo = repo
+        self.root = repo / cfg.LOOP
+        self.state = self.root / "state.json"
+        self.protocol = self.root / "PROTOCOL.md"
+        self.notes = self.root / "NOTES.md"
+        self.notebook = self.root / "NOTEBOOK.md"
+        self.plan = self.root / "PLAN.md"
+        self.kickoff = self.root / "KICKOFF.md"
+        self.status_md = self.root / "STATUS.md"
+        self.results = repo / cfg.RESULTS_FILE
+        self.cps = self.root / "checkpoints"
+        self.directives = self.root / "directives"
+        self.archive = self.root / "archive"
+        self.logs = self.root / "logs"
+        self.record = repo / cfg.RECORD_DIR             # in the repository; only the loop writes it, at checkpoints
+        self.milestones = self.record / "MILESTONES.md"
+        self.claims = self.record / "claims.jsonl"
+        self.claims_md = self.record / "CLAIMS.md"
+        self.findings = self.record / "findings.jsonl"  # the planner's findings, each over the claims that support it
+        self.decisions = self.record / "decisions.jsonl"
+        self.progress = self.record / "progress.json"  # the planner's marks: where each milestone stands, its criteria
+        self.pending = self.root / "record-pending.json"  # record changes held for the next checkpoint
+        self.feed = self.root / "feed.jsonl"              # one line per step, checkpoint, question and answer
+        self.slides = self.root / "slides"                # the reporter's deck, its versions and its task cards
+        self.deck = self.slides / "deck.html"
+        self.deck_md = self.slides / "deck.md"            # the Markdown deck from before decks were HTML
+        self.deck_versions = self.slides / "versions.jsonl"
+        self.record_deck = self.record / "slides" / "deck.html"  # the copy committed with the record
+
+    @property
+    def objective(self) -> Path:  # the scientific objective (GOALS.md, the old name, until the loop next starts)
+        return objective_file(self.record)
+
+    def cp(self, k: int) -> Path:
+        return self.cps / f"c{k:02d}"
+
+
+class Agent:
+    def __init__(self, aid: str, kind: str, role: str, team, name: str, cwd: Path):
+        self.id, self.kind, self.role, self.team, self.name, self.cwd = aid, kind, role, team, name, cwd
+        self.lock = threading.Lock()
+        self.activity = "idle"
+        self.since = time.time()
+
+    def set(self, activity: str) -> None:
+        self.activity, self.since = activity, time.time()
+
+    @property
+    def label(self) -> str:
+        return self.role if self.team is None else f"{self.team}-{self.role}"

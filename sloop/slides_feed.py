@@ -1,0 +1,407 @@
+"""Slides, Research Feed, structured decision-option parsing, and Welcome-Back Delta briefings."""
+from __future__ import annotations
+
+import base64
+import html
+import json
+import mimetypes
+import re
+from pathlib import Path
+
+from . import config as cfg
+from .record import parse_milestones
+from .util import (
+    Paths,
+    clip_words,
+    directive_plain,
+    heading_body,
+    jsonl_dicts,
+    mtime,
+    newest,
+    read_text,
+    section,
+    strip_markers,
+    team_of,
+)
+
+_feed_cache: dict = {}
+
+
+def is_html_deck(text: str) -> bool:
+    return bool(re.search(r"<section\b", text or "", re.I))
+
+
+def split_slides(text: str) -> list:
+    """A deck's slides as [(title, text)]. An HTML deck is a series of <section> elements, each titled by its first
+    <h1> or <h2>. In an older Markdown deck, slides are separated by a line of just `---` outside code blocks, and a
+    slide's title is its first heading."""
+    if is_html_deck(text):
+        out = []
+        for m in re.finditer(r"<section\b[^>]*>(.*?)</section\s*>", text, re.S | re.I):
+            body = m.group(0).strip()
+            h = re.search(r"<h([12])\b[^>]*>(.*?)</h\1\s*>", m.group(1), re.S | re.I)
+            title = " ".join(html.unescape(re.sub(r"<[^>]*>", "", h.group(2))).split()) if h else ""
+            out.append((title or f"Slide {len(out) + 1}", body))
+        return out
+    parts, cur, fence = [], [], False
+    for line in text.splitlines():
+        if line.lstrip().startswith(("```", "~~~")):
+            fence = not fence
+        if not fence and line.strip() == "---":
+            parts.append(cur)
+            cur = []
+        else:
+            cur.append(line)
+    parts.append(cur)
+    out = []
+    for lines in parts:
+        body = "\n".join(lines).strip()
+        if body:
+            m = re.search(r"^#{1,3}\s+(.+?)\s*#*$", body, re.M)
+            out.append((m.group(1).strip() if m else body.splitlines()[0][:80], body))
+    return out
+
+
+def slides_diff(old: str, new: str) -> dict:
+    """Which slides (by title) a new version of the deck changed, added and removed."""
+    a, b = dict(split_slides(old)), split_slides(new)
+    titles = {t for t, _ in b}
+    return {"changed": [t for t, x in b if t in a and a[t] != x], "added": [t for t, _ in b if t not in a],
+            "removed": [t for t in a if t not in titles]}
+
+
+def slides_view(repo: Path, v: int = 0) -> dict:
+    """The Slides tab: the deck (or one earlier version of it) and its versions, from files alone. The deck is HTML;
+    decks and versions from before that are Markdown ("format" says which)."""
+    root = Path(repo)
+    sd, rd = root / cfg.LOOP / "slides", root / cfg.RECORD_DIR / "slides"
+    vs = jsonl_dicts(sd / "versions.jsonl")
+    if v:
+        f = newest(sd / "versions" / f"v{int(v):03d}.html", sd / "versions" / f"v{int(v):03d}.md")
+    else:
+        f = newest(sd / "deck.html", sd / "deck.md") or newest(rd / "deck.html", rd / "deck.md")
+        v = vs[-1]["v"] if vs else 0
+    deck = read_text(f) if f else ""
+    prev_deck = ""
+    if v and int(v) > 1:
+        pf = newest(sd / "versions" / f"v{int(v) - 1:03d}.html", sd / "versions" / f"v{int(v) - 1:03d}.md")
+        if pf:
+            prev_deck = read_text(pf)
+    return {"on": (root / cfg.RECORD_DIR / "MILESTONES.md").exists(), "deck": deck, "prev_deck": prev_deck,
+            "prev_format": "html" if is_html_deck(prev_deck) else "md",
+            "v": v, "versions": vs[::-1][:60],
+            "format": "html" if is_html_deck(deck) else "md", "project": root.name}
+
+
+def export_slides_html(repo: Path, v: int = 0) -> tuple:
+    """Build a self-contained single-file HTML presentation for sharing outside Sloop.
+    Inlines deck.css and base64-encodes repo images safely (never escaping `repo`).
+    Returns (filename, html_string)."""
+    root = Path(repo).resolve()
+    sv = slides_view(root, v)
+    deck = sv.get("deck") or ""
+    if not deck.strip():
+        raise FileNotFoundError("no slide deck to export")
+    slides = split_slides(deck)
+    deck_css = read_text(cfg.BASE_DIR / "web" / "deck.css")
+    katex_css = read_text(cfg.BASE_DIR / "vendor" / "katex.min.css")
+
+    def inline_img(m):
+        attr, src = m.group(1), m.group(2).strip()
+        if src.startswith(("data:", "http://", "https://")):
+            return m.group(0)
+        relp = src.lstrip("/")
+        f = (root / relp).resolve()
+        if not str(f).startswith(str(root) + "/") or ".git" in f.relative_to(root).parts or not f.is_file():
+            return m.group(0)
+        if f.suffix.lower() not in cfg.IMAGE_SUFFIXES or f.stat().st_size > 10_000_000:
+            return m.group(0)
+        mime = mimetypes.guess_type(f.name)[0] or "image/png"
+        b64 = base64.b64encode(f.read_bytes()).decode("ascii")
+        return f'{attr}"data:{mime};base64,{b64}"'
+
+    rendered_sections = []
+    if sv["format"] == "html":
+        for idx, (_, body) in enumerate(slides):
+            # Strip any <script> or on* event handlers defensively before exporting
+            safe = re.sub(r"<script\b[^>]*>.*?</script>", "", body, flags=re.S | re.I)
+            safe = re.sub(r"\son[a-z]+\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+)", "", safe, flags=re.I)
+            safe = re.sub(r'(\bsrc\s*=\s*)["\']([^"\']+)["\']', inline_img, safe, flags=re.I)
+            rendered_sections.append(f'<div class="sl-frame" data-i="{idx}">{safe}'
+                                     f'<div class="sl-foot"><span>{html.escape(root.name)}</span>'
+                                     f'<span>{idx + 1} / {len(slides)}</span></div></div>')
+    else:
+        for idx, (title, body) in enumerate(slides):
+            rendered_sections.append(
+                f'<div class="sl-frame" data-i="{idx}"><section class="slide"><h2>{html.escape(title)}</h2>'
+                f'<pre style="white-space:pre-wrap;font:inherit">{html.escape(body)}</pre></section>'
+                f'<div class="sl-foot"><span>{html.escape(root.name)}</span><span>{idx + 1} / {len(slides)}</span></div></div>'
+            )
+
+    ver_tag = f"v{sv['v']}" if sv.get("v") else "deck"
+    title = html.escape(f"{root.name} — Slides ({ver_tag})")
+    out = f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{title}</title>
+<style>
+{katex_css}
+{deck_css}
+:root{{--bg:#eef2f7;--ink:#1b2a48;--soft:#5a6780}}
+html,body{{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 "Avenir Next",system-ui,sans-serif}}
+.bar{{position:sticky;top:0;z-index:10;display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:10px 20px;background:#fff;border-bottom:1px solid #d2dbe7}}
+.bar button{{border:1px solid #d2dbe7;background:#fff;border-radius:6px;padding:5px 12px;cursor:pointer;font:inherit}}
+.stage{{display:flex;flex-direction:column;align-items:center;gap:24px;padding:24px}}
+.sl-frame{{position:relative;width:1280px;max-width:calc(100vw - 32px);aspect-ratio:16/9;background:#fff;
+  border-radius:10px;box-shadow:0 6px 24px rgba(15,28,58,.12);overflow:hidden}}
+.sl-frame > section.slide{{width:100%;height:100%;box-sizing:border-box}}
+.sl-foot{{position:absolute;left:28px;right:28px;bottom:14px;display:flex;justify-content:space-between;
+  font-size:13px;color:var(--soft);pointer-events:none}}
+body.present .stage{{padding:0;height:calc(100vh - 48px);justify-content:center}}
+body.present .sl-frame{{display:none}}
+body.present .sl-frame.cur{{display:block}}
+@media print{{.bar{{display:none}}.stage{{padding:0;gap:0}}.sl-frame{{break-after:page;box-shadow:none;border-radius:0;width:100%;max-width:none}}}}
+</style></head><body>
+<div class="bar">
+  <strong>{title}</strong>
+  <div style="display:flex;gap:8px;align-items:center">
+    <button id="prev">← Prev</button><span id="num">1 / {len(slides)}</span><button id="next">Next →</button>
+    <button id="mode">Present</button><button onclick="window.print()">Print / PDF</button>
+  </div>
+</div>
+<div class="stage">{"".join(rendered_sections)}</div>
+<script>
+const frames=[...document.querySelectorAll('.sl-frame')];let i=0;
+function show(n){{i=Math.max(0,Math.min(frames.length-1,n));frames.forEach((f,k)=>f.classList.toggle('cur',k===i));
+  document.getElementById('num').textContent=(i+1)+' / '+frames.length;
+  if(!document.body.classList.contains('present'))frames[i].scrollIntoView({{behavior:'smooth',block:'center'}});}}
+document.getElementById('prev').onclick=()=>show(i-1);
+document.getElementById('next').onclick=()=>show(i+1);
+document.getElementById('mode').onclick=()=>{{document.body.classList.toggle('present');
+  document.getElementById('mode').textContent=document.body.classList.contains('present')?'Scroll all':'Present';show(i);}};
+document.addEventListener('keydown',e=>{{if(e.key==='ArrowRight'||e.key===' ')show(i+1);if(e.key==='ArrowLeft')show(i-1);}});
+show(0);
+</script></body></html>"""
+    return f"{root.name}-slides-{ver_tag}.html", out
+
+
+def feed_view(repo: Path, team: str = "", kind: str = "", milestone: str = "", limit: int = 60) -> dict:
+    """The Research Feed, newest first, from .herdr-loop/feed.jsonl alone (it works with no loop running).
+    Each question carries its answer; steps carry pre-registered experiment POE snippets when present.
+    Filters: a team, a kind of entry (FEED_KINDS), a milestone; checkpoints stay in every filtered view, as dividers."""
+    p = Path(repo) / cfg.LOOP / "feed.jsonl"
+    res_p = Path(repo) / cfg.RESULTS_FILE
+    key = (mtime(p), p.stat().st_size if p.exists() else 0, mtime(res_p))
+    hit = _feed_cache.get(str(p))
+    if not hit or hit[0] != key:
+        rows = jsonl_dicts(p)
+        results = {str(r["id"]): r for r in jsonl_dicts(res_p) if r.get("id") is not None}
+        plain = {}  # the planner's title for each directive, in place of the workstream's short name
+
+        def title(d, tid):
+            if (d, tid) not in plain:
+                plain[(d, tid)] = directive_plain(p.parent, d, tid).get("title")
+            return plain[(d, tid)]
+        for i, e in enumerate(rows):
+            e["n"] = i
+            if e.get("kind") == "step":
+                if title(e.get("directive"), e.get("team")):
+                    e["plain"] = title(e.get("directive"), e.get("team"))
+                # Attach Predict-Observe-Explain (POE) snippets for linked results
+                poe = []
+                for rid in (e.get("results") or [])[:4]:
+                    r = results.get(str(rid))
+                    if r and (r.get("hypothesis") or r.get("expected") or r.get("metrics")):
+                        m = r.get("metrics")
+                        m_str = json.dumps(m)[:240] if isinstance(m, (dict, list)) else str(m or "")[:240]
+                        poe.append({
+                            "id": str(rid),
+                            "hypothesis": str(r.get("hypothesis") or "")[:300],
+                            "expected": str(r.get("expected") or "")[:300],
+                            "metrics": m_str,
+                            "notes": str(r.get("notes") or "")[:300],
+                        })
+                if poe:
+                    e["poe"] = poe
+            elif e.get("kind") == "checkpoint":
+                for tid, w in (e.get("teams") or {}).items():
+                    if isinstance(w, dict) and title(w.get("directive"), tid):
+                        w["plain"] = title(w.get("directive"), tid)
+        asked = {}
+        for e in rows:
+            if e.get("kind") == "question":
+                asked[(e.get("run"), e.get("id"))] = e
+            elif e.get("kind") == "answer":
+                q = asked.pop((e.get("run"), e.get("id")), None)
+                if q is not None:
+                    q["answer"], q["answered_t"], q["thread"] = e.get("answer"), e.get("t"), e.get("thread") or []
+                    e["paired"] = True
+        hit = _feed_cache[str(p)] = (key, rows)
+    rows = [e for e in hit[1] if not e.get("paired")]
+    teams = sorted({e["team"] for e in rows if e.get("team")})
+    want = cfg.FEED_KINDS.get(kind, ())
+
+    def keep(e):
+        k = e.get("kind")
+        if k in ("checkpoint", "rollback"):
+            return not want or k in want or kind in ("steps", "questions")
+        if want and k not in want:
+            return False
+        if team and e.get("team") != team and team_of(e.get("agent")) != team:
+            return False
+        if milestone and e.get("milestone") != milestone:
+            return False
+        return True
+
+    rows = [e for e in rows if keep(e)]
+    limit = max(1, min(int(limit or 60), 500))
+    ms = parse_milestones(read_text(Path(repo) / cfg.RECORD_DIR / "MILESTONES.md"))
+    return {"entries": rows[::-1][:limit], "more": len(rows) > limit, "teams": teams,
+            "milestones": {m["id"]: m["title"] for m in ms}, "total": len(hit[1])}
+
+
+def parse_question_options(text: str) -> dict:
+    """Parse structured decision options from a `NEEDS_HUMAN` question so the UI can render clickable option cards.
+    Returns {"crux": str, "recommendation": str, "options": [{"label", "title", "detail", "recommended"}]}."""
+    src = str(text or "")
+    crux = heading_body(src, "The crux") or heading_body(src, "Crux") or ""
+    rec = heading_body(src, "Recommendation") or ""
+    opt_block = heading_body(src, "Options") or src
+    options = []
+    # Match numbered or lettered option headings: "1. **Title** — ...", "- **Option A (Title)**: ...", "Option 1: ..."
+    pat = re.compile(
+        r"^(?:\s*[-*]\s*|\s*)?(?:\*\*)?(?:Option\s+([A-F1-9])|([1-6])[.)]|([A-F])[.)])(?:\*\*)?\s*[:\-–—.]?\s*(.+)$",
+        re.I,
+    )
+    cur = None
+    for line in opt_block.splitlines():
+        if re.match(r"^#{1,3}\s+", line) and options:
+            break
+        m = pat.match(line)
+        if m:
+            label = (m.group(1) or m.group(2) or m.group(3) or "").upper()
+            rest = m.group(4).strip()
+            # Split bold title from description if present
+            bm = re.match(r"^\*\*(.+?)\*\*\s*[:\-–—]?\s*(.*)$", rest)
+            title = bm.group(1).strip() if bm else rest.split(" — ")[0].split(": ", 1)[0].strip("*` ")
+            detail = bm.group(2).strip() if bm else (rest[len(title):].lstrip(" :—–-"))
+            cur = {"label": f"Option {label}" if label.isalpha() else f"Option {label}",
+                   "key": label, "title": title[:140], "detail": detail, "recommended": False}
+            options.append(cur)
+        elif cur and line.strip():
+            # Continuation bullet/detail line for this option
+            if re.match(r"^\s*#{1,4}\s+", line):
+                cur = None
+            else:
+                cur["detail"] = (cur["detail"] + "\n" + line.strip()).strip()
+    if len(options) < 2:
+        options = []
+    # Mark recommended option if recommendation mentions its key or title
+    rec_low = (rec or src).lower()
+    for opt in options:
+        if (f"option {opt['key'].lower()}" in rec_low
+                or f"recommend {opt['key'].lower()}" in rec_low
+                or "(recommended)" in opt["title"].lower()
+                or "(recommended)" in opt["detail"].lower()
+                or (len(opt["title"]) >= 8 and opt["title"].lower()[:24] in rec.lower())):
+            opt["recommended"] = True
+    return {
+        "crux": clip_words(crux, 300) if crux else "",
+        "recommendation": clip_words(rec, 320) if rec else "",
+        "options": options[:6],
+    }
+
+
+def briefing_since(repo: Path, since: float = 0.0) -> dict:
+    """'Since you last looked' delta briefing: steps, checkpoints, belief shifts (claim status changes),
+    planner-reviewer tensions, looming decisions (horizon), and single-reviewed step warnings."""
+    p = Paths(repo)
+    feed = jsonl_dicts(p.feed)
+    if not feed:
+        return {"has_delta": False, "since": since, "steps": 0, "checkpoints": 0,
+                "belief_shifts": [], "tensions": [], "horizon": [], "single_reviewed": 0}
+    # If caller has no saved timestamp, anchor to the previous checkpoint (or 6 hours ago)
+    if not since:
+        cps = [e for e in feed if e.get("kind") == "checkpoint"]
+        since = cps[-2]["t"] if len(cps) >= 2 else (cps[-1]["t"] - 1 if cps else 0.0)
+    recent = [e for e in feed if (e.get("t") or 0) > since]
+    steps = [e for e in recent if e.get("kind") == "step"]
+    cps = [e for e in recent if e.get("kind") == "checkpoint"]
+    single_rev = sum(1 for e in steps if any(v in ("MISSING", "SKIPPED", "UNAVAILABLE")
+                                             for v in (e.get("verdicts") or {}).values()))
+
+    # Belief shifts: claims whose history has a transition after `since`
+    shifts = []
+    if p.claims.exists():
+        for c in jsonl_dicts(p.claims):
+            hist = c.get("history") or []
+            for idx, h in enumerate(hist):
+                if (h.get("t") or 0) > since:
+                    prev_st = hist[idx - 1].get("status") if idx > 0 else "new"
+                    cur_st = h.get("status")
+                    if prev_st != cur_st:
+                        shifts.append({
+                            "claim": c.get("id"),
+                            "milestone": c.get("milestone"),
+                            "from": prev_st,
+                            "to": cur_st,
+                            "by": h.get("by"),
+                            "why": clip_words(h.get("why") or c.get("statement") or "", 180),
+                            "t": h.get("t"),
+                        })
+    shifts.sort(key=lambda x: -(x.get("t") or 0))
+
+    # Extract tensions/overrules and looming decisions from latest checkpoints & NOTEBOOK.md
+    tensions, horizon = [], []
+    for cp in reversed(cps[-3:]):
+        dig = str(cp.get("digest") or "")
+        for line in dig.splitlines():
+            low = line.lower()
+            if any(k in low for k in ("overrul", "tension", "disagree", "concern", "dissent")):
+                clean = re.sub(r"^[\s\-*]+", "", line).strip()
+                if clean and len(tensions) < 4:
+                    tensions.append({"cp": f"c{int(cp.get('id') or 0):02d}", "text": clip_words(clean, 220)})
+            if any(k in low for k in ("looming", "horizon", "upcoming decision", "next decision", "soon need")):
+                clean = re.sub(r"^[\s\-*]+", "", line).strip()
+                if clean and len(horizon) < 4:
+                    horizon.append({"src": f"c{int(cp.get('id') or 0):02d}", "text": clip_words(clean, 220)})
+    # Also check dedicated `### Looming decisions` or `## Open questions` in latest checkpoint / NOTEBOOK.md
+    all_cps = [e for e in feed if e.get("kind") == "checkpoint"]
+    if all_cps:
+        last_cp = all_cps[-1]
+        for hname in ("Looming decisions", "Horizon", "Upcoming decisions"):
+            hb = heading_body(str(last_cp.get("digest") or ""), hname)
+            if hb:
+                for ln in hb.splitlines():
+                    ln = re.sub(r"^[\s\-*]+", "", ln).strip()
+                    if ln and len(horizon) < 4 and not any(x["text"] == ln for x in horizon):
+                        horizon.append({"src": f"c{int(last_cp.get('id') or 0):02d}", "text": clip_words(ln, 220)})
+    if not horizon and p.notebook.exists():
+        oq = section(read_text(p.notebook), "Open questions")
+        for ln in oq.splitlines():
+            ln = re.sub(r"^[\s\-*]+", "", ln).strip()
+            if ln and len(horizon) < 3:
+                horizon.append({"src": "NOTEBOOK", "text": clip_words(ln, 220)})
+
+    # Milestones that changed or steps grouped by milestone
+    by_ms: dict = {}
+    for s in steps:
+        mid = s.get("milestone") or "general"
+        by_ms[mid] = by_ms.get(mid, 0) + 1
+    latest_digest = ""
+    if cps:
+        latest_digest = clip_words(strip_markers(cps[-1].get("digest") or ""), 320)
+
+    return {
+        "has_delta": bool(steps or cps or shifts),
+        "since": since,
+        "steps": len(steps),
+        "checkpoints": len(cps),
+        "by_milestone": by_ms,
+        "belief_shifts": shifts[:8],
+        "tensions": tensions[:4],
+        "horizon": horizon[:4],
+        "single_reviewed": single_rev,
+        "latest_cp": f"c{int(cps[-1]['id']):02d}" if cps else None,
+        "latest_digest": latest_digest,
+    }

@@ -14,8 +14,8 @@ function renderAgents() {
   const rank = (a) => a.role === "planner" ? 0 : a.team ? 1 : 2;   // the planner, the teams, then the reporter
   const list = [...agentsNow()].sort((a, b) => rank(a) - rank(b));
   if (!list.length) {
-    $("#alist").innerHTML = ""; $("#tname").textContent = "No agents yet"; $("#tact").textContent = "";
-    $("#holdbar").innerHTML = `<span>They start with the run. Start or resume it from the Overview tab.</span>`; $("#holdbar").className = "holdbar";
+    $("#alist").innerHTML = ""; $("#tname").textContent = "No agents yet"; $("#tact").textContent = ""; $("#tag-acts").innerHTML = "";
+    $("#holdbar").innerHTML = `<span>They start with the run. Start or resume it from Command Center.</span>`; $("#holdbar").className = "holdbar";
     showTerm(null); return;
   }
   let label = selAgent();
@@ -32,6 +32,8 @@ function renderAgents() {
   const a = list.find(x => x.label === label);
   $("#tname").textContent = agentTitle(a);
   $("#tact").textContent = (kindName[a.kind] || a.kind || "") + (ST.running && a.activity ? ` · ${a.activity}${a.activity !== "idle" ? ", " + a.min + " min" : ""}` : "");
+  $("#tag-acts").innerHTML = ST.running && !a.headless
+    ? `<button class="quiet" data-restart="${esc(a.label)}">Reset context</button><button class="quiet" data-respawn="${esc(a.label)}">Restart process</button>` : "";
   renderHold(a);
   if (VIEW === "agents") showTerm(a);
   updateHint();

@@ -1,16 +1,18 @@
-// The Explorer tab: where the project stands by its scientific objective and milestones (not by the timeline of steps). For each
-// milestone: its sub-goals (the teams' directives), its claims with their evidence and history, and the human's decisions.
+// The Explorer tab: where the project stands by its scientific objective, milestones, findings, claims, and experiments.
 // Data comes from /api/record (files only, so it works when no loop is running); decisions go through the loop.
 
-let XP = null, xpSig = "", xpRepo = null, xpSel = null, xpOpen = new Set(), xpLoading = false;
+let XP = null, xpSig = "", xpRepo = null, xpSel = null, xpOpen = new Set(), xpLoading = false, xpExpFilter = "all";
 const MS_STATUS = {planned: "Planned", active: "Active", done: "Done", blocked: "Blocked", dropped: "Dropped"};
 const CL_STATUS = {proposed: "Proposed", supported: "Supported", contested: "Contested", refuted: "Refuted", retracted: "Retracted"};
 const SUB_STATUS = {scheduled: "Scheduled", active: "In progress", done: "Done", replaced: "Replaced by newer work", ended: "Ended"};
 const FS = {established: "Established", emerging: "Emerging", in_question: "In question", unsupported: "No support yet", dropped: "Dropped", new: "New"};
 const FS_HELP = {established: "Every claim it rests on is supported.", emerging: "Some of the claims it rests on are still only proposed.",
                  in_question: "A claim it rests on is contested or refuted.", unsupported: "No live claim under it yet."};
-const BADGE_HELP = {"pre-registered": "An experiment behind it stated its hypothesis and expected result before it ran.",
-  "independently reviewed": "Someone outside the team that proposed it marked it supported."};
+const BADGE_HELP = {
+  "pre-registered": "An experiment behind it stated its hypothesis and expected result before running.",
+  "independently reviewed": "A different agent than the one who proposed it marked it supported.",
+  "replicated": "Backed by at least two distinct experiments in the experiment registry.",
+};
 const when = (t) => t ? new Date(t * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"}) : "";
 function whoName(by) {
   if (!by || by === "human") return "You";
@@ -34,8 +36,10 @@ async function loadExplorer(force = false) {
     const sig = JSON.stringify(r) + running();
     if (!force && sig === xpSig) return;
     xpSig = sig; XP = r;
-    if (XP.on) {   // (a server from before findings sends none)
+    if (XP.on) {
+      setGlossary(SEL, XP.goals || "");
       XP.findings = XP.findings || {};
+      XP.experiments = XP.experiments || [];
       for (const m of XP.milestones) for (const k of ["findings", "new_findings", "now"]) m[k] = m[k] || [];
       for (const m of XP.milestones) m.unplaced = m.unplaced || m.claims.filter(id => XP.claims[id].status !== "retracted");
       for (const c of Object.values(XP.claims)) c.origin = c.origin || [];
@@ -44,8 +48,9 @@ async function loadExplorer(force = false) {
   } catch (e) { } finally { xpLoading = false; }
 }
 function openMilestone(id) { xpSel = id; store.set("xp:" + SEL, id); setView("explorer"); }
-let xpFocus = null;   // a claim to open and show once the record has loaded
+let xpFocus = null, xpExpFocus = null;
 function openClaim(id) { xpFocus = id; setView("explorer"); }
+function openExperiment(id) { xpSel = "experiments"; xpExpFocus = id; store.set("xp:" + SEL, xpSel); setView("explorer"); }
 function resetExplorer() { XP = null; xpSig = ""; xpRepo = null; $("#explorer").innerHTML = ""; }
 
 function renderExplorer() {
@@ -56,7 +61,7 @@ function renderExplorer() {
     box.innerHTML = `<div class="start"><section><h2>The objective and milestones are on their way</h2><p class="prose">You've saved them, and they go into the project at the loop's next checkpoint. This tab shows them from then on.</p></section></div>`;
     return;
   }
-  if (!XP.on) {   // set one up: a conversation, an import, or the form
+  if (!XP.on) {
     const cands = XP.candidates || [];
     box.innerHTML = `<div class="start"><section><h2>Set up the scientific objective and milestones</h2><div class="prose">
       <p>A project record says what the project is trying to find out: its <strong>scientific objective</strong>, its <strong>milestones</strong>, and the <strong>claims</strong> the agents establish along the way, each with the evidence behind it. The agents work toward the milestones, and this tab shows where things stand by milestone rather than by step.</p></div>
@@ -77,58 +82,27 @@ function renderExplorer() {
   const focus = xpFocus && XP.claims[xpFocus];
   if (focus) {
     xpSel = focus.milestone; store.set("xp:" + SEL, xpSel); xpOpen.add("claim:" + xpFocus);
-    for (const f of Object.values(XP.findings)) if (f.claims.includes(xpFocus)) xpOpen.add("finding:" + f.id);   // the finding it's under
+    for (const f of Object.values(XP.findings)) if (f.claims.includes(xpFocus)) xpOpen.add("finding:" + f.id);
   }
-  if (!xpSel || !(["goals", "unlinked", "decisions"].includes(xpSel) || ids.includes(xpSel)))
+  if (!xpSel || !(["goals", "experiments", "unlinked", "decisions"].includes(xpSel) || ids.includes(xpSel)))
     xpSel = (XP.milestones.find(m => m.status === "active") || XP.milestones[0] || {id: "goals"}).id;
   const detail = box.querySelector(".xdetail"), scroll = detail ? detail.scrollTop : 0;
   const un = XP.unlinked, nUn = un.steps_total + un.results_total + un.claims.length + un.subgoals.length;
+  const nExp = (XP.experiments || []).length;
   box.innerHTML = `<div class="xp"><nav class="xlist">
       <button class="xedit" data-reedit>Edit the objective and milestones</button>
       <button class="xi${xpSel === "goals" ? " sel" : ""}" data-xsel="goals"><span class="xt">Scientific objective</span><span class="xs xq">${objectiveGist() || "The question, why it matters, and how it's tested"}</span></button>
       <h3>Milestones</h3>${XP.milestones.map(msItem).join("")}
       <h3>Also</h3>
+      <button class="xi${xpSel === "experiments" ? " sel" : ""}" data-xsel="experiments"><span class="xt">Experiments</span><span class="xs">${nExp ? nExp + " run" + (nExp === 1 ? "" : "s") : "none yet"}</span></button>
       <button class="xi${xpSel === "unlinked" ? " sel" : ""}" data-xsel="unlinked"><span class="xt">Not tied to a milestone</span><span class="xs">${nUn ? nUn + " item" + (nUn === 1 ? "" : "s") : "nothing"}</span></button>
       <button class="xi${xpSel === "decisions" ? " sel" : ""}" data-xsel="decisions"><span class="xt">Your decisions</span><span class="xs">${XP.decisions.length || "none yet"}</span></button>
     </nav><div class="xdetail">${proposalsHtml()}${pendingHtml()}${detailHtml()}</div></div>`;
   if (xpSel !== "goals") markTerms(box.querySelector(".xdetail"));
   box.querySelector(".xdetail").scrollTop = scroll;
-  for (const d of box.querySelectorAll("details[data-open]")) d.ontoggle = () => { d.open ? xpOpen.add(d.dataset.open) : xpOpen.delete(d.dataset.open); };
+  for (const d of box.querySelectorAll("details[data-open]")) d.ontoggle = () => { d.open ? xpOpen.add(d.dataset.open) : xpOpen.delete(d.dataset.open); if (d.open && d.querySelector(".mmd[data-pending]")) drawDiagrams(); };
   if (focus) { const el = box.querySelector(`[data-open="claim:${CSS.escape(xpFocus)}"]`); if (el) el.closest(".claim").scrollIntoView({block: "center"}); xpFocus = null; }
-}
-
-// The glossary under "## Terms" in the objective (OBJECTIVE.md): on the other pages, each term's first use is underlined, with its meaning
-// on hover. "Term (ABBR)" matches either.
-function glossary() {
-  const out = [], lines = String(XP.goals || "").split("\n");
-  let on = false;
-  for (const line of lines) {
-    if (/^#{1,3}\s/.test(line)) { on = /^#{1,3}\s+(Terms|Glossary)\b/i.test(line); continue; }
-    const m = on && /^\s*[-*]\s+\*\*(.+?)\*\*\s*[:—–]?\s*(.+)$/.exec(line);
-    if (!m) continue;
-    const def = m[2].replace(/^[:—–-]\s*/, "").replace(/\*\*|`/g, "").trim();
-    const names = [m[1].replace(/\s*\(.*\)\s*$/, ""), ...(/\(([^)]+)\)/.exec(m[1]) || [, ""])[1].split(/[,;/]| or /)]
-      .map(x => x.replace(/\*|`/g, "").trim()).filter(x => x.length >= 2);
-    for (const n of names) out.push({name: n, def: `${m[1].replace(/\*|`/g, "")}: ${def}`});
-  }
-  return out.sort((a, b) => b.name.length - a.name.length);
-}
-function markTerms(root) {
-  const terms = glossary(); if (!terms.length || !root) return;
-  const skip = "code, pre, button, a, .katex, .term, .pill, .ck, .hint, .mid";
-  for (const t of terms) {
-    const word = t.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), caps = t.name === t.name.toUpperCase();
-    const re = new RegExp(`(^|[^\\w-])(${word})(?![\\w-])`, caps ? "" : "i");
-    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {acceptNode: n => n.parentElement.closest(skip) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT});
-    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
-      const m = re.exec(n.nodeValue); if (!m) continue;
-      const at = m.index + m[1].length, span = document.createElement("span");
-      span.className = "term"; span.title = t.def; span.textContent = m[2];
-      const rest = n.splitText(at); rest.nodeValue = rest.nodeValue.slice(m[2].length);
-      n.parentNode.insertBefore(span, rest);
-      break;
-    }
-  }
+  if (xpExpFocus && xpSel === "experiments") { const el = box.querySelector(`[data-exp="${CSS.escape(xpExpFocus)}"]`); if (el) { el.classList.add("flash"); el.scrollIntoView({block: "center"}); } xpExpFocus = null; }
 }
 
 function counts(m) {
@@ -138,10 +112,10 @@ function counts(m) {
           live ? `${live} claim${live === 1 ? "" : "s"}` : "no claims yet",
           now ? `${now === 1 ? "a team" : now + " teams"} on it now` : ""].filter(Boolean).join(" · ");
 }
-function objectiveGist() {   // the project's question, for the list: the paragraph under "## The question", else the first one
+function objectiveGist() {
   const t = String(XP.goals || "").replace(/^\s*#\s+[^\n]*\n/, "");
   const m = t.match(/^##[ \t]*(?:the[ \t]+)?question\b[^\n]*\n+([\s\S]*?)(?=\n[ \t]*\n|\n#|$)/im) || t.match(/^(?!#)(\S[\s\S]*?)(?=\n[ \t]*\n|\n#|$)/m);
-  return m && m[1].trim() ? mdInline(m[1].trim().replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")) : "";   // links' text only: it sits in a button
+  return m && m[1].trim() ? mdInline(m[1].trim().replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")) : "";
 }
 function msItem(m) {
   return `<button class="xi${xpSel === m.id ? " sel" : ""}" data-xsel="${esc(m.id)}">
@@ -157,7 +131,7 @@ function proposalsHtml() {
     <div class="row">${running() ? `<button class="primary" data-approve="${esc(p.id)}">Approve</button><button data-reject="${esc(p.id)}">Reject…</button>
       <span class="hint">Approved milestones take effect at the next checkpoint.</span>` : `<span class="hint">Resume the run to approve or reject it.</span>`}</div></section>`).join("");
 }
-function pendingHtml() {   // grouped by the claim or milestone they change, each shown by what it says
+function pendingHtml() {
   const n = XP.pending.length;
   if (!n) return "";
   const groups = [], byKey = {};
@@ -208,12 +182,11 @@ function pendingGroup(g) {
   return `<li class="pgroup prow"><span class="grow">${esc(pendingText(c0))}</span>${pendWho([c0])}</li>`;
 }
 const pendTag = (c) => `<button class="src" data-psrc="${XP.pending.indexOf(c)}" title="${esc(c.ref)}">${esc(srcKind(c))}</button>`;
-function pendingEvidence(ev) {   // like a claim's evidence: what each source shows, with a tag that opens it
+function pendingEvidence(ev) {
   const said = ev.filter(c => c.shows), bare = ev.filter(c => !c.shows);
   return [...said.map(c => `${mdInline(c.shows)} <span class="srcs">${pendTag(c)}</span>`),
           ...(bare.length ? [`<span class="srcs">${bare.map(pendTag).join("")}</span>`] : [])].join("; ");
 }
-
 function pendingText(c) {
   const why = c.why ? `: ${c.why}` : "";
   switch (c.do) {
@@ -237,31 +210,123 @@ function pendingText(c) {
 
 const CHECK = {met: "Met", partly: "Partly met", open: "Not yet", moot: "No longer needed"};
 const msLinks = (text) => esc(text).replace(/\bM\d+\b/g, id => XP.milestones.some(m => m.id === id) ? `<button class="link" data-xsel="${id}">${id}</button>` : id);
+
+function argumentMapHtml(m, liveF, loose) {
+  if (!liveF.length && loose.length < 2) return "";
+  const safe = (s) => String(s || "").replace(/["`<>[\]{}]/g, "").replace(/\s+/g, " ").trim().slice(0, 46);
+  const lines = ["flowchart LR", `  M["${safe(m.id + ": " + m.title)}"]`];
+  m.done_when.forEach((d, i) => {
+    const st = m.checks[i] ? ` (${m.checks[i].state})` : "";
+    lines.push(`  C${i + 1}["Criterion ${i + 1}${st}: ${safe(d)}"] --> M`);
+  });
+  liveF.slice(0, 8).forEach((f, fi) => {
+    const fn = `F${fi}`;
+    lines.push(`  ${fn}["Finding (${f.status}): ${safe(f.statement)}"]`);
+    if (f.criteria && f.criteria.length) {
+      for (const cn of f.criteria) if (cn >= 1 && cn <= m.done_when.length) lines.push(`  ${fn} --> C${cn}`);
+    } else {
+      lines.push(`  ${fn} --> M`);
+    }
+    (f.claims || []).slice(0, 4).forEach((cid, ci) => {
+      const c = XP.claims[cid];
+      if (!c || c.status === "retracted") return;
+      const cn = `CL_${fi}_${ci}`;
+      lines.push(`  ${cn}["${safe(cid)} (${c.status})"] --> ${fn}`);
+    });
+  });
+  loose.slice(0, 5).forEach((c, i) => {
+    lines.push(`  U${i}["${safe(c.id)} (${c.status})"] -.-> M`);
+  });
+  const key = "argmap:" + m.id;
+  const chart = "```mermaid\n" + lines.join("\n") + "\n```";
+  return `<details class="argmap" data-open="${esc(key)}"${xpOpen.has(key) ? " open" : ""}><summary>Visual argument map (claims → findings → criteria)</summary><div class="prose">${md(chart)}</div></details>`;
+}
+
+function experimentsHtml() {
+  const all = XP.experiments || [];
+  const preregN = all.filter(e => e.preregistered).length;
+  const unlinkedN = all.filter(e => !e.claims.length).length;
+  const list = all.filter(e => xpExpFilter === "prereg" ? e.preregistered : xpExpFilter === "unlinked" ? !e.claims.length : true);
+  const tabs = `<div class="exp-filters">
+    <button class="quiet${xpExpFilter === "all" ? " on" : ""}" data-expf="all">All (${all.length})</button>
+    <button class="quiet${xpExpFilter === "prereg" ? " on" : ""}" data-expf="prereg">Pre-registered (${preregN})</button>
+    <button class="quiet${xpExpFilter === "unlinked" ? " on" : ""}" data-expf="unlinked">Not yet linked to a claim (${unlinkedN})</button>
+  </div>`;
+  if (!list.length) return `<h2 class="xh">Experiments</h2>${tabs}<p class="hint">No experiments match this filter yet.</p>`;
+  return `<h2 class="xh">Experiments <span class="hint">Predict → Observe comparison from results.jsonl</span></h2>${tabs}` + list.map(e => {
+    const linked = (e.claims || []).map(c => `<button class="link" data-xclaim="${esc(c.id)}">${pill("cs-" + c.status, c.id)}</button>`).join(" ");
+    const imgs = (e.artifacts || []).filter(a => a.image && a.exists).slice(0, 3)
+      .map(a => `<img class="thumb" alt="" src="${esc(fileUrl(SEL, a.path))}" data-preview-file="${esc(a.path)}">`).join("");
+    const files = (e.artifacts || []).filter(a => !a.image).slice(0, 6)
+      .map(a => `<button class="src" data-preview-file="${esc(a.path)}" title="${esc(a.path)}">${esc(a.path.split("/").pop())}</button>`).join("");
+    return `<article class="exp-card" data-exp="${esc(e.id)}">
+      <div class="exp-h"><code>${esc(e.id)}</code>${e.preregistered ? `<span class="badge" title="${esc(BADGE_HELP["pre-registered"])}">pre-registered</span>` : ""}
+        ${e.milestone ? `<button class="link" data-xsel="${esc(e.milestone)}">${esc(e.milestone)}</button>` : ""}
+        <span class="hint">${esc([e.team && "team " + e.team, e.step && "step " + e.step].filter(Boolean).join(", "))}</span>
+        ${e.commit ? `<button class="src" data-preview-commit="${esc(e.commit)}">commit ${esc(String(e.commit).slice(0, 7))}</button>` : ""}
+      </div>
+      <div class="poe-cols exp-poe">
+        <div><span class="poe-lbl">Predicted</span>
+          ${e.hypothesis ? `<div><strong>Hypothesis:</strong> ${esc(e.hypothesis)}</div>` : ""}
+          ${e.expected ? `<div><strong>Expected:</strong> ${esc(e.expected)}</div>` : ""}
+          ${!e.hypothesis && !e.expected ? `<div class="hint">Not pre-registered</div>` : ""}
+        </div>
+        <div><span class="poe-lbl">Observed</span>
+          ${e.metrics_text ? `<div><code>${esc(e.metrics_text)}</code></div>` : ""}
+          ${e.notes ? `<div class="hint">${esc(e.notes)}</div>` : ""}
+          ${!e.metrics_text && !e.notes ? `<div class="hint">No metrics recorded</div>` : ""}
+        </div>
+      </div>
+      ${linked ? `<div class="exp-meta"><span class="lbl">Claims:</span> ${linked}</div>` : ""}
+      ${files ? `<div class="exp-meta"><span class="lbl">Artifacts:</span> ${files}</div>` : ""}
+      ${imgs ? `<div class="exp-imgs">${imgs}</div>` : ""}
+    </article>`;
+  }).join("");
+}
+
 function detailHtml() {
   if (xpSel === "goals") {
-    const g = XP.goals.replace(/^\s*#\s+[^\n]*\n/, "");   // the page has its own title
+    const g = XP.goals.replace(/^\s*#\s+[^\n]*\n/, "");
     return `<h2 class="xh">Scientific objective ${askBtn("goals", "goals")}</h2>` + (g.trim() ? `<div class="prose">${md(g, {base: "research/", soft: true})}</div>`
       : `<p class="hint">There's no <code>research/OBJECTIVE.md</code> yet. Add one with the scientific question, why it matters, and what success looks like.</p>`);
   }
+  if (xpSel === "experiments") return experimentsHtml();
   if (xpSel === "unlinked") return unlinkedHtml();
   if (xpSel === "decisions") return `<h2 class="xh">Your decisions</h2>` + (XP.decisions.length ? decisionsHtml([...XP.decisions].reverse())
     : `<p class="hint">None yet. Your answers to the agents' questions, and the milestone changes you approve or reject, appear here.</p>`);
   const m = XP.milestones.find(x => x.id === xpSel);
   const ps = m.pending.map(c => `<span class="pend">waiting: ${esc(MS_STATUS[c.status] || c.status)}${c.why ? ", " + esc(c.why) : ""}</span>`).join(" ");
-  let h = `<h2 class="xh"><span class="mid">${esc(m.id)}</span> ${esc(m.title)} ${pill("ms-" + (m.status || "planned"), MS_STATUS[m.status] || "No status")} ${ps}${askBtn("milestone", m.id)}</h2>`;
+  let msTrig = "";
+  if (running() && !["done", "dropped"].includes(m.status)) {
+    const activeTrigs = ((ST.state.orders_view || {}).active || []).filter(o => o.event === "milestone_done" && o.milestone === m.id);
+    if (activeTrigs.length) {
+      msTrig = activeTrigs.map(o => `<span class="trig-pill trig-${esc(o.then || "notify")}" data-oid="${esc(o.id)}">
+        <span class="trig-ic" aria-hidden="true">${TRIG_ICON[o.then] || "•"}</span>
+        <span class="trig-txt">${esc((TRIG_VERB[o.then] || o.then) + " when done")}</span>
+        <button type="button" class="trig-x" data-cancel="${esc(o.id)}" title="Cancel trigger" aria-label="Cancel trigger">×</button></span>`).join(" ");
+    } else {
+      msTrig = `<details class="menu ms-trig"><summary>When done</summary><div>
+        <button type="button" data-mstrig="${esc(m.id)}:pause">Pause loop when ${esc(m.id)} is done</button>
+        <button type="button" data-mstrig="${esc(m.id)}:notify">Notify me when ${esc(m.id)} is done</button>
+        <button type="button" data-mstrig="${esc(m.id)}:stop">Stop loop when ${esc(m.id)} is done</button>
+      </div></details>`;
+    }
+  }
+  let h = `<h2 class="xh"><span class="mid">${esc(m.id)}</span> ${esc(m.title)} ${pill("ms-" + (m.status || "planned"), MS_STATUS[m.status] || "No status")} ${ps}${msTrig}${askBtn("milestone", m.id)}</h2>`;
   if (m.objective) h += `<div class="prose">${md(m.objective)}</div>`;
   const now = m.now.map(k => XP.subgoals[k]);
   if (m.stands || now.length) h += `<div class="stands">${m.stands ? `<div class="slbl">Where it stands${m.stands_at ? ` <span class="hint" title="${esc(where(m.stands_at).trim())}">updated ${esc(when(m.stands_at.t))}</span>` : ""}</div>
     <div class="prose">${md(m.stands)}</div>` : ""}${now.length ? `<div class="slbl now-lbl">Being worked on now</div><ul class="now">${now.map(nowHtml).join("")}</ul>` : ""}</div>`;
   if (m.done_when.length) h += `<h3>Done when</h3><ul class="crit">${m.done_when.map((d, i) => {
       const c = m.checks[i];
-      return `<li><span class="ck${c ? " ck-" + esc(c.state) : ""}">${c ? esc(CHECK[c.state] || c.state) : ""}</span><div>${mdInline(d)}${c && c.why ? `<div class="ckwhy">${mdInline(c.why)}</div>` : ""}</div></li>`;
+      return `<li data-crit="${i + 1}"><span class="ck${c ? " ck-" + esc(c.state) : ""}">${c ? esc(CHECK[c.state] || c.state) : ""}</span><div><span class="crit-n">#${i + 1}</span> ${mdInline(d)}${c && c.why ? `<div class="ckwhy">${mdInline(c.why)}</div>` : ""}</div></li>`;
     }).join("")}</ul>`;
   if (m.depends_on) h += `<p class="hint">Depends on ${msLinks(m.depends_on)}</p>`;
   if (m.notes.length) h += `<div class="prose hint">${md(m.notes.join("\n"))}</div>`;
   const fs = m.findings.map(id => XP.findings[id]), fo = {in_question: 0, established: 1, emerging: 2, unsupported: 3};
   const liveF = fs.filter(f => !f.dropped).sort((a, b) => (fo[a.status] ?? 9) - (fo[b.status] ?? 9)), dropped = fs.filter(f => f.dropped);
   const loose = sortClaims(m.unplaced.map(id => XP.claims[id])), gone = m.claims.map(id => XP.claims[id]).filter(c => c.status === "retracted");
+  h += argumentMapHtml(m, liveF, loose);
   const gk = "gone:" + m.id, dk = "dropped:" + m.id;
   if (liveF.length || m.new_findings.length) {
     h += `<h3>Findings <span class="hint">what the project has learned, each with the claims it rests on</span></h3>`
@@ -279,8 +344,6 @@ function detailHtml() {
   return h;
 }
 
-// The teams' work (a directive from the planner, by its plain words): what's under way on a milestone, and where a
-// claim came from. Clicking one shows it, with the directive the team actually got.
 const workTitle = (s) => s.title || s.workstream || s.directive;
 const workMeta = (s) => [`team ${s.team}`, s.steps ? `${s.steps} step${s.steps === 1 ? "" : "s"}` : "no steps yet", s.last_t && "last " + when(s.last_t)].filter(Boolean).join(", ");
 function nowHtml(s) {
@@ -292,7 +355,7 @@ function workHtml(s) {
     <p class="hint">The directive the team got: ${esc(s.directive)}, workstream <code>${esc(s.workstream || "")}</code>.</p>
     ${s.objective ? `<div class="prose"><h4>Objective</h4>${md(s.objective)}</div>` : ""}${s.done_when ? `<div class="prose"><h4>Done when</h4>${md(s.done_when)}</div>` : ""}`;
 }
-function stepRange(ns) {   // [81, 82, 83, 85] -> "steps 81–83 and 85"
+function stepRange(ns) {
   const runs = [];
   for (const n of ns) { const r = runs[runs.length - 1]; if (r && n === r[1] + 1) r[1] = n; else runs.push([n, n]); }
   const parts = runs.map(([a, b]) => a === b ? `${a}` : `${a}–${b}`);
@@ -301,15 +364,15 @@ function stepRange(ns) {   // [81, 82, 83, 85] -> "steps 81–83 and 85"
 const originHtml = (c) => c.origin.length ? `<div class="corigin"><span class="lbl">From</span> ${c.origin.map(o =>
   `<button class="link" data-work="${esc(o.work)}">${esc(o.title)}</button> <span class="hint">(team ${esc(o.team)}${o.steps.length ? ", " + stepRange(o.steps) : ""})</span>`).join("; ")}</div>` : "";
 
-// A finding: one idea the project has learned, over the claims it rests on; its status follows from theirs.
 const CL_ORDER = {contested: 0, supported: 1, proposed: 2, refuted: 3};
 const sortClaims = (cs) => [...cs].sort((a, b) => (CL_ORDER[a.status] ?? 9) - (CL_ORDER[b.status] ?? 9));
 function findingHtml(f) {
   const key = "finding:" + f.id, live = sortClaims(f.claims.map(id => XP.claims[id]).filter(c => c && c.status !== "retracted"));
   const pend = f.pending.length ? `<div class="cmeta"><span class="pend">waiting: ${f.pending.length === 1 ? "a change" : f.pending.length + " changes"}</span></div>` : "";
+  const critChips = (f.criteria || []).map(n => `<button type="button" class="src crit-chip" data-jump-crit="${n}">Criterion ${n}</button>`).join("");
   return `<div class="finding fs-${esc(f.status)}" data-finding="${esc(f.id)}"><div class="chead">${pill("fs-" + f.status, FS[f.status] || f.status, FS_HELP[f.status])}<span class="fstate">${mdInline(f.statement)}</span>${askBtn("finding", f.id)}</div>
     ${f.dropped ? (f.drop_why ? `<div class="cwhy"><span class="lbl">Dropped</span> ${mdInline(f.drop_why)}</div>` : "")
-      : f.why ? `<div class="cwhy"><span class="lbl">Why it matters</span> ${mdInline(f.why)}</div>` : ""}${pend}
+      : f.why ? `<div class="cwhy"><span class="lbl">Why it matters</span> ${mdInline(f.why)} ${critChips}</div>` : ""}${pend}
     ${live.length ? `<details data-open="${esc(key)}"${xpOpen.has(key) ? " open" : ""}><summary>The ${live.length === 1 ? "claim" : live.length + " claims"} it rests on</summary>${live.map(claimHtml).join("")}</details>`
       : `<p class="hint">No claims under it yet.</p>`}</div>`;
 }
@@ -319,8 +382,6 @@ function newFindingHtml(f) {
 }
 const clipText = (t, n) => { t = String(t || "").replace(/\s+/g, " ").trim(); return t.length <= n ? t : t.slice(0, n).replace(/\s+\S*$/, "") + "…"; };
 
-// A claim's evidence, as what each piece shows (the agents say so when they link it), each with a small tag for the
-// source itself; sources nobody described yet are listed as tags only. Clicking a tag shows the raw source.
 function srcKind(e) {
   if (e.kind === "result") return "experiment";
   if (e.kind === "commit") return "commit";
@@ -347,20 +408,23 @@ function evidenceList(c) {
   if (bare.length) h += `<li class="bare"><span class="hint">${groups.length ? "Other sources" : "Sources"}</span> <span class="srcs">${bare.map(i => srcTag(c, c.evidence[i], i)).join("")}</span></li>`;
   return h ? `<ul class="evid">${h}</ul>` : `<p class="hint">No evidence linked yet.</p>`;
 }
-function sourceHtml(e) {   // the raw source behind a tag
+function sourceHtml(e) {
   const row = (k, v) => v ? `<div><span class="lbl">${k}</span> ${v}</div>` : "";
   const by = [e.team && "team " + esc(e.team), e.step && "step " + esc(e.step), e.checkpoint !== undefined && e.checkpoint !== null && "checkpoint " + esc(e.checkpoint)].filter(Boolean).join(", ");
   let h = e.shows ? `<p>${mdInline(e.shows)}</p>` : "";
   if (e.kind === "result") {
     const r = e.result;
-    h += row("Experiment", `<code>${esc(e.ref)}</code>`) + (!r ? `<p class="hint">It's no longer in the experiment registry.</p>`
+    h += row("Experiment", `<code>${esc(e.ref)}</code> <button type="button" class="quiet" data-xexp="${esc(e.ref)}">Open in Experiments</button>`) + (!r ? `<p class="hint">It's no longer in the experiment registry.</p>`
       : row("Hypothesis", esc(r.hypothesis)) + row("Expected", esc(r.expected)) + row("Measured", r.metrics && `<code>${esc(r.metrics)}</code>`)
-        + row("Notes", esc(r.notes)) + row("Command", r.command && `<code>${esc(r.command)}</code>`) + row("Commit", r.commit && `<code>${esc(String(r.commit).slice(0, 10))}</code>`));
+        + row("Notes", esc(r.notes)) + row("Command", r.command && `<code>${esc(r.command)}</code>`)
+        + row("Commit", r.commit && `<button type="button" class="link" data-preview-commit="${esc(String(r.commit))}"><code>${esc(String(r.commit).slice(0, 10))}</code> (view diff)</button>`));
   } else if (e.kind === "commit") {
-    h += row("Commit", `<code>${esc(e.ref)}</code>`) + row("Message", e.subject ? esc(e.subject) : `<span class="hint">not found in this repository</span>`);
+    h += row("Commit", `<code>${esc(e.ref)}</code>`) + row("Message", e.subject ? esc(e.subject) : `<span class="hint">not found in this repository</span>`)
+      + (e.subject ? `<div style="margin:8px 0"><button type="button" data-preview-commit="${esc(e.ref)}">View commit diff</button></div>` : "");
   } else {
     h += row("File", `<code>${esc(e.ref)}</code>${e.exists === false ? ` <span class="hint">(missing now)</span>` : ""}`)
-      + (e.image && e.exists ? `<div><img class="thumb" alt="" src="${esc(fileUrl(SEL, e.ref))}"></div>` : "");
+      + (e.image && e.exists ? `<div><img class="thumb" alt="" src="${esc(fileUrl(SEL, e.ref))}"></div>`
+        : e.exists !== false ? `<div style="margin:8px 0"><button type="button" data-preview-file="${esc(e.ref)}">Preview file contents</button></div>` : "");
   }
   return h + row("Linked by", esc(whoName(e.by)) + (by ? ` <span class="hint">(${by})</span>` : "") + `, ${esc(when(e.t))}`);
 }
@@ -410,15 +474,38 @@ function unlinkedHtml() {
   if (u.steps.length) h += `<h3>Steps <span class="hint">${u.steps_total} in all${u.steps_total > u.steps.length ? `, the last ${u.steps.length} shown` : ""}</span></h3>
     <ul class="plain">${[...u.steps].reverse().map(s => `<li><strong>${esc(s.team)}</strong><span class="grow">step ${esc(s.step)}${s.workstream ? ` (${esc(s.workstream)})` : ""}${s.summary ? ": " + esc(s.summary) : ""}</span><span class="hint">${esc(when(s.t))}</span></li>`).join("")}</ul>`;
   if (u.results.length) h += `<h3>Experiments not used as evidence <span class="hint">${u.results_total} in all${u.results_total > u.results.length ? `, the last ${u.results.length} shown` : ""}</span></h3>
-    <ul class="plain">${[...u.results].reverse().map(r => `<li><code>${esc(r.id)}</code><span class="grow">${esc(r.what)}</span><span class="hint">${esc([r.team, r.step && "step " + r.step].filter(Boolean).join(", "))}</span></li>`).join("")}</ul>`;
+    <ul class="plain">${[...u.results].reverse().map(r => `<li><button class="link" data-xexp="${esc(r.id)}"><code>${esc(r.id)}</code></button><span class="grow">${esc(r.what)}</span><span class="hint">${esc([r.team, r.step && "step " + r.step].filter(Boolean).join(", "))}</span></li>`).join("")}</ul>`;
   if (!u.subgoals.length && !u.claims.length && !u.steps.length && !u.results.length) h += `<p>Nothing: all the work is tied to milestones.</p>`;
   return h;
 }
 
+let xpMsTrigSig = "";
+function syncExplorerTriggers() {
+  if (!XP || !XP.on) return;
+  const sig = JSON.stringify(((ST && ST.running && ST.state.orders_view && ST.state.orders_view.active) || [])
+    .filter(o => o.event === "milestone_done").map(o => [o.id, o.milestone, o.then]));
+  if (sig !== xpMsTrigSig) { xpMsTrigSig = sig; renderExplorer(); }
+}
+
 // ── actions ──
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-xsel],[data-xclaim],[data-src],[data-psrc],[data-work],[data-challenge],[data-approve],[data-reject]"); if (!b) return;
+  const b = e.target.closest("[data-xsel],[data-xclaim],[data-xexp],[data-expf],[data-jump-crit],[data-mstrig],[data-src],[data-psrc],[data-work],[data-challenge],[data-approve],[data-reject]"); if (!b) return;
   const d = b.dataset;
+  if (d.mstrig) {
+    const det = b.closest("details"); if (det) det.open = false;
+    const [mid, then] = d.mstrig.split(":");
+    const r = await runCmd("order", [JSON.stringify({event: "milestone_done", milestone: mid, then})]);
+    toast(r.ok ? "Trigger set" : "Couldn't set trigger");
+    if (!r.ok) tell("Couldn't set it", `<p>${esc(r.msg)}</p>`);
+    return;
+  }
+  if (d.jumpCrit) {
+    const li = $("#explorer")?.querySelector(`.crit li[data-crit="${CSS.escape(d.jumpCrit)}"]`);
+    if (li) { li.classList.remove("flash"); void li.offsetWidth; li.classList.add("flash"); li.scrollIntoView({block: "center", behavior: "smooth"}); }
+    return;
+  }
+  if (d.expf) { xpExpFilter = d.expf; renderExplorer(); return; }
+  if (d.xexp) { if ($("#dlg").open) $("#dlg").close(); openExperiment(d.xexp); return; }
   if (d.work) { const s = XP && XP.subgoals[d.work]; if (s) tell(workTitle(s), workHtml(s)); return; }
   if (d.psrc) { const ev = XP && XP.pending[+d.psrc]; if (ev) tell(`The ${srcKind(ev)} behind it (waiting for the next checkpoint)`, sourceHtml(ev)); return; }
   if (d.src) { const ev = XP && XP.claims[d.src] && XP.claims[d.src].evidence[+d.srci]; if (ev) tell(`The ${srcKind(ev)} behind it`, sourceHtml(ev)); return; }
@@ -443,4 +530,4 @@ document.addEventListener("click", async (e) => {
     loadExplorer(true);
   }
 });
-setInterval(() => { if (VIEW === "explorer") loadExplorer(); }, 4000);
+setInterval(() => { if (VIEW === "explorer" && !window.SSE_OK) loadExplorer(); }, 4000);

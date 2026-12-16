@@ -44,6 +44,7 @@ def setup_code(tmp: Path) -> Path:
     code.mkdir()
     for f in ("herdr_loop.py", "herdr_app.py", "herdr-tested.json"):
         shutil.copy2(REPO / f, code / f)
+    shutil.copytree(REPO / "sloop", code / "sloop")
     shutil.copytree(REPO / "rules", code / "rules")
     shutil.copytree(REPO / "dev" / "fake-herdr", code / "fake-herdr")
     (code / "herdr_loop_config.py").write_text("NOTIFY_MACOS = False\nCLEAR_WAIT_SEC = 0\nAPP_PORT = 18799\n")
@@ -250,20 +251,134 @@ def unit(code: Path) -> None:
     check("STATUS" not in H.strip_markers("x\nCLAIM_NEW: M1: a: b\nSTATUS: STEP_DONE") and
           "CLAIM_NEW" not in H.strip_markers("x\nCLAIM_NEW: M1: a: b"), "record lines stay out of summaries")
 
-    # without a record, the rulebook is word for word the one the previous version wrote
-    old = subprocess.run(["git", "show", "HEAD:herdr_loop.py"], cwd=REPO, capture_output=True, text=True).stdout
-    (code / "herdr_loop_head.py").write_text(old)
-    O = load(code / "herdr_loop_head.py", "hl_head")
+    # claim badges: pre-registered, independently reviewed (by agent identity, not just team), and replicated
+    res_map = {
+        "exp-1": {"id": "exp-1", "hypothesis": "h1", "expected": "e1"},
+        "exp-1_correction": {"id": "exp-1_correction", "hypothesis": "h1", "expected": "e1"},
+        "exp-2": {"id": "exp-2", "hypothesis": "h2", "expected": "e2"},
+    }
+    c_within = {"id": "c1", "evidence": [{"kind": "result", "ref": "exp-1"}, {"kind": "result", "ref": "exp-2"}],
+                "history": [{"status": "proposed", "by": "t1-coder"}, {"status": "supported", "by": "t1-science"}]}
+    check(set(H.claim_badges(c_within, res_map)) == {"pre-registered", "independently reviewed", "replicated"},
+          "within-team science review earns independently reviewed, and 2 distinct experiments earn replicated")
+    c_self = {"id": "c2", "evidence": [{"kind": "result", "ref": "exp-1"}, {"kind": "result", "ref": "exp-1_correction"}],
+              "history": [{"status": "proposed", "by": "t1-science"}, {"status": "supported", "by": "t1-science"}]}
+    check(H.claim_badges(c_self, res_map) == ["pre-registered"],
+          "self-support does not earn independently reviewed, and an addendum/correction does not count as replication")
 
+    # same-agent self-certification guard
+    sc_prob = H.Loop.record_problem(None, A(role="science", label="t1-science"),
+                                    H.parse_record_lines("CLAIM_STATUS: self-c: supported: trust me")[0][0],
+                                    {"M1"}, {"self-c"}, set(), {"self-c": "t1-science"})
+    other_ok = H.Loop.record_problem(None, A(role="science", label="t1-science"),
+                                     H.parse_record_lines("CLAIM_STATUS: coder-c: supported: verified")[0][0],
+                                     {"M1"}, {"coder-c"}, set(), {"coder-c": "t1-coder"})
+    check(sc_prob and "proposed this claim yourself" in sc_prob and other_ok is None,
+          "an agent cannot mark supported a claim it proposed itself, while reviewing another agent's claim passes")
+
+    # fenced ```record / ```json blocks inside ## Record (ignoring non-record JSON code blocks elsewhere)
+    json_rep = ("## For the team\n```json\n{\"not\": \"a record\"}\n```\n## Record\n```json\n"
+                "[{\"do\": \"claim_new\", \"milestone\": \"M1\", \"claim\": \"json-c\", \"text\": \"Works from JSON\"},"
+                " {\"do\": \"claim_evidence\", \"claim\": \"json-c\", \"ref\": \"exp-1\", \"shows\": \"90% acc\"}]\n```\n")
+    jch, jpr = H.parse_record_lines(json_rep)
+    check(len(jch) == 2 and not jpr and jch[0]["claim"] == "json-c" and jch[1]["shows"] == "90% acc",
+          "fenced ```json blocks inside ## Record are parsed while unrelated JSON blocks are ignored")
+
+    # compact CLAIMS.md for done milestones (while keeping contested claims and active milestones full)
+    ms_done = H.parse_milestones("## M1: Done one\n- Status: done\n## M2: Active one\n- Status: active\n")
+    cl_mix = [
+        {"id": "settled", "milestone": "M1", "statement": "Settled claim.", "status": "supported",
+         "evidence": [{"kind": "result", "ref": "e1", "shows": "long details here"}],
+         "history": [{"status": "supported", "by": "t1-science", "why": "detailed verdict"}]},
+        {"id": "disputed", "milestone": "M1", "statement": "Disputed claim.", "status": "contested",
+         "evidence": [{"kind": "result", "ref": "e2", "shows": "conflict details"}],
+         "history": [{"status": "contested", "by": "t1-science", "why": "missing control"}]},
+        {"id": "live", "milestone": "M2", "statement": "Active claim.", "status": "supported",
+         "evidence": [{"kind": "result", "ref": "e3", "shows": "active details"}],
+         "history": [{"status": "supported", "by": "t1-science", "why": "active verdict"}]},
+    ]
+    compact_md = H.render_claims_md(cl_mix, ms_done)
+    check("[1 evidence: `e1`]" in compact_md and "long details here" not in compact_md
+          and "conflict details" in compact_md and "active details" in compact_md,
+          "CLAIMS.md compacts settled claims under done milestones while keeping contested and active claims full")
+
+    # structured decision option parser
+    opt_q = ("### The Crux\nPick speed vs rigor.\n### Options\n"
+             "1. **Three-seed run** — High confidence, takes 2h.\n"
+             "2. **Single-seed check** — Fast, noisy.\n### Recommendation\nOption 1 is safer.\n")
+    parsed_q = H.parse_question_options(opt_q)
+    check(len(parsed_q["options"]) == 2 and parsed_q["options"][0]["recommended"]
+          and not parsed_q["options"][1]["recommended"] and "speed vs rigor" in parsed_q["crux"],
+          "parse_question_options extracts crux, numbered options, and recommended flag")
+
+    # glob SHARE_INTO_TEAMS resolution
+    stmp = Path(tempfile.mkdtemp(prefix="rl-share-"))
+    try:
+        (stmp / ".venv-gpu").mkdir(); (stmp / "models").mkdir(); (stmp / "tracked_dir").mkdir()
+        (stmp / "tracked_dir" / "a.txt").write_text("hi")
+        for ga in (["init", "-q", "-b", "main"], ["config", "user.name", "t"], ["config", "user.email", "t@x"],
+                   ["add", "tracked_dir"], ["commit", "-q", "-m", "init"]):
+            H.git(stmp, *ga)
+        se = H.shared_entries(stmp, [".venv*", "models", "tracked_dir"])
+        check(set(se) == {".venv-gpu", "models"}, f"glob SHARE_INTO_TEAMS matches .venv* and models, skipping tracked ({se})")
+        # batched commit subject resolution
+        h0 = H.git_head(stmp)
+        subs = H.batch_commit_subjects(stmp, [h0, "deadbeef"])
+        check(subs.get(h0) == "init" and subs.get("deadbeef") is None, "batch_commit_subjects resolves valid SHAs and ignores invalid ones")
+    finally:
+        shutil.rmtree(stmp, ignore_errors=True)
+
+    # safe config editing validation
+    cfg_before = H._config.editable_config()
+    check("MAX_TEAMS" in cfg_before["values"] and "HEADLESS_REVIEWERS" in cfg_before["values"]
+          and "BRIEFING_AFTER_CHECKPOINT" in cfg_before["values"] and "BRIEFING_MODEL" in cfg_before["values"]
+          and "BRIEFING_MODEL" in (cfg_before.get("choices") or {}),
+          "editable_config exposes safe settings including Project Brief model choices")
+    try:
+        H._config.update_user_config({"SHARE_INTO_TEAMS": ["../escape"]})
+        bad_cfg = False
+    except ValueError:
+        bad_cfg = True
+    check(bad_cfg, "update_user_config rejects path traversal in SHARE_INTO_TEAMS")
+    try:
+        H._config.update_user_config({"BRIEFING_MODEL": "nonexistent-model"})
+        bad_bm = False
+    except ValueError:
+        bad_bm = True
+    check(bad_bm, "update_user_config rejects unknown BRIEFING_MODEL values")
+
+    # structured Standing Rules (NOTES.md): multi-line parsing, title extraction, auto-splitting pasted bullets
+    sample_notes = (
+        "# Standing instructions from the human\n\n"
+        "- (2026-12-15) **Unity cluster:** Use Slurm arrays for multi-seed runs.\n"
+        "  - Keep short runs local on Mac.\n"
+        "  - Cap at 4 GPUs and clean up temp files.\n"
+        "- (2026-12-15, through the planner) Always report three seeds.\n"
+    )
+    items = H.parse_notes_items(sample_notes)
+    check(len(items) == 2 and items[0]["title"] == "Unity cluster" and items[0]["collapsible"]
+          and "Cap at 4 GPUs" in items[0]["body"] and items[1]["by"] == "planner" and not items[1]["collapsible"],
+          f"parse_notes_items preserves multi-line rules and extracts bold titles ({items})")
+    split_in = H.split_note_input("- **Seeds:** Report 3 seeds\n- **Split:** Keep test set untouched")
+    check(len(split_in) == 2 and "Seeds" in split_in[0] and "Split" in split_in[1],
+          f"split_note_input splits pasted top-level bullets into separate rules ({split_in})")
+    fmt_blk = H.format_note_block("**Compute:** Prefer local Mac\n- Under 10 min stays local", date="2026-12-15", by="you")
+    check(fmt_blk.startswith("- (2026-12-15) **Compute:**") and "\n  - Under 10 min stays local" in fmt_blk,
+          f"format_note_block preserves multi-line indentation ({fmt_blk!r})")
+
+    # without a record, PROTOCOL.md stays completely free of project-record instructions
     class Fake:
         st = {"goal_files": ["README.md"]}
         N = 5
 
         def record_on(self):
             return False
-    a, b = Fake(), Fake()
-    a.rules, b.rules = H.load_rules(), O.load_rules()
-    check(H.protocol_text(a) == O.protocol_text(b), "without a record, PROTOCOL.md is unchanged from the last commit")
+    a = Fake()
+    a.rules = H.load_rules()
+    pt_no_rec = H.protocol_text(a)
+    check("## Who's who" in pt_no_rec and "## CODER" in pt_no_rec and "## PLANNER" in pt_no_rec
+          and not any(w in pt_no_rec for w in ("## The project record", "CLAIMS.md", "MILESTONES.md", "CLAIM_NEW", "FINDING_SET")),
+          "without a record, PROTOCOL.md omits all project-record, milestone, claim and finding rules")
     r = H.load_rules()
     check(not r["missing"] and "**A milestone is an outcome" in r["goals_milestones"] and "<!--" not in r["goals_milestones"],
           "the rules include how to write the objective and milestones")
@@ -384,11 +499,11 @@ class Run:
         self.log = self.proj / ".herdr-loop" / "logs" / "loop.log"
         self.proc = None
 
-    def start(self) -> None:
+    def start(self, every: int = 2) -> None:
         self.out = open(self.dir / "run.out", "w")
         self.proc = subprocess.Popen([self.py, str(self.code / "herdr_loop.py"), "run", "--repo", str(self.proj),
                                       "--yes", "--prompt", "Build a baseline, then an ablation.",
-                                      "--checkpoint-every", "2"], env=self.env, stdout=self.out,
+                                      "--checkpoint-every", str(every)], env=self.env, stdout=self.out,
                                      stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=self.dir)
 
     def cli(self, *args) -> str:
@@ -699,6 +814,80 @@ def run_without_record(tmp: Path, code: Path, py: str) -> None:
         r.stop()
 
 
+def run_reliability_and_worktree(tmp: Path, code: Path, py: str) -> None:
+    print("fail-closed review outage, single-reviewer churn, worktrees and full decisions", flush=True)
+    long_q = "Long strategic decision: " + ("context detail about methodology and trade-offs. " * 60)
+    rules = {
+        "planner:c0": "PLAN:baseline=M1",
+        "t1-bugs:1": "CRASH_ONCE",
+        "t1-bugs:2": "CRASH",
+        "t1-coder:2": f"NEEDS_HUMAN: {long_q}",
+        "t1-bugs:3": "CHANGES",
+        "t1-bugs:4": "CHANGES",
+        "t1-bugs:5": "CHANGES",
+        "planner:c1": "PLAN:baseline=M1,ablation=M2",
+        "planner:c2": "COMPLETE",
+    }
+    r = Run(tmp, code, "c", py, rules, record=True)
+    # Create untracked .venv-gpu and models dirs before starting to test glob SHARE_INTO_TEAMS into worktree
+    (r.proj / ".venv-gpu").mkdir()
+    (r.proj / "models").mkdir()
+    r.start(every=8)
+    p = r.proj
+    try:
+        # Step 1: t1-bugs crashes once -> loop must fail closed and surface review_errors (NOT auto-approve OK!)
+        check(r.wait(r"fail-closed", 90), "crashed review fails closed instead of auto-approving OK")
+        deadline = time.time() + 20
+        re1 = None
+        while time.time() < deadline:
+            errs = r.state().get("review_errors") or []
+            if errs:
+                re1 = errs[0]
+                break
+            time.sleep(0.3)
+        check(re1 is not None and re1["agent"] == "t1-bugs" and "429 rate limit" in (re1.get("tail") or ""),
+              f"review_errors captures diagnostic terminal tail ({re1 and re1.get('id')})")
+        # Retry step 1 review -> succeeds cleanly!
+        out = r.send("review_retry", re1["id"])
+        check(out.get("ok"), "review_retry retries the failed review")
+        # Step 2: coder raises long NEEDS_HUMAN (>2500 chars) -> answer it
+        check(r.wait(r"needs you \(q1\)", 90), "long question reaches the human")
+        r.send("say", "#q1 Proceed with option 1")
+        # Step 2: t1-bugs crashes persistently -> human opts to proceed single-reviewed once
+        deadline = time.time() + 45
+        re2 = None
+        while time.time() < deadline:
+            errs = r.state().get("review_errors") or []
+            if errs:
+                re2 = errs[0]
+                break
+            time.sleep(0.3)
+        check(re2 is not None and re2["step"] == 2, "persistent review crash pauses again for human decision")
+        out = r.send("review_skip", re2["id"])
+        check(out.get("ok"), "review_skip lets the human explicitly proceed single-reviewed once")
+        # Steps 3, 4, 5: t1-bugs returns CHANGES 3x while t1-science returns OK -> single-reviewer churn triggers c01!
+        check(r.wait(r"c01 done", 120), "single-reviewer CHANGES streak triggers early checkpoint c01")
+        log_txt = text(r.log)
+        check("bugs reviewer asked for changes 3 steps in a row" in log_txt,
+              "single-reviewer churn reason is logged on checkpoint c01")
+        # Team t2 created at c01 should be a real git worktree with glob-linked .venv-gpu and models
+        t2_dir = p / ".herdr-loop" / "teams" / "t2"
+        check((t2_dir / ".git").is_file() and (t2_dir / ".venv-gpu").is_symlink() and (t2_dir / "models").is_symlink(),
+              "parallel team uses git worktree and links glob-matched .venv* and models folders")
+        # Check feed recorded SKIPPED honestly + health tracks single_reviewed
+        feed = [json.loads(l) for l in text(p / ".herdr-loop" / "feed.jsonl").splitlines() if l.strip()]
+        s2 = next((e for e in feed if e.get("kind") == "step" and e.get("step") == 2 and e.get("team") == "t1"), {})
+        check(s2.get("verdicts", {}).get("bugs") == "SKIPPED" and s2.get("single_reviewed") is True,
+              "skipped review is honestly recorded as SKIPPED / single_reviewed in feed.jsonl")
+        # Check decisions.jsonl kept full >2500-char question untruncated
+        decs = [json.loads(l) for l in text(p / "research" / "decisions.jsonl").splitlines() if l.strip()]
+        ans_dec = next((d for d in decs if d.get("kind") == "answer" and d.get("qid") == "q1"), {})
+        check(len(ans_dec.get("question", "")) > 2400,
+              f"decisions.jsonl preserves full question text without 2000-char truncation ({len(ans_dec.get('question', ''))} chars)")
+    finally:
+        r.stop()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--python", default=sys.executable)
@@ -710,6 +899,7 @@ def main() -> int:
         unit(code)
         run_with_record(tmp, code, args.python)
         run_without_record(tmp, code, args.python)
+        run_reliability_and_worktree(tmp, code, args.python)
     finally:
         if args.keep:
             print(f"kept {tmp}")

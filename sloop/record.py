@@ -1,0 +1,832 @@
+"""Project record (research/): objective, milestones, findings, claims, experiments, and search."""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+from . import config as cfg
+from .gitops import batch_commit_subjects, commit_paths, discover_goal_files, is_git
+from .util import (
+    Paths,
+    clip_words,
+    directive_plain,
+    first_line_of,
+    heading_body,
+    jsonl_dicts,
+    load_json,
+    read_text,
+    section,
+    step_gist,
+)
+
+MS_HEAD = r"^##\s+(M\d+)\s*[:.\-–—]?\s*(.*?)\s*$"
+CORRECTION_RE = re.compile(r"(_correction)?_(addendum|correction|erratum)\d*$", re.I)
+OK_ID_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,79}")
+
+
+def rename_objective(record: Path) -> list:
+    """GOALS.md (the old name) becomes OBJECTIVE.md, with its title. Returns the paths changed, from the repo root."""
+    old, new = record / cfg.OLD_OBJECTIVE_FILE, record / cfg.OBJECTIVE_FILE
+    if not old.exists() or new.exists():
+        return []
+    new.write_text(re.sub(r"\A(\s*)#[ \t]+Goals\b[^\n]*", r"\1# Scientific objective", read_text(old), count=1))
+    old.unlink()
+    return [f"{cfg.RECORD_DIR}/{cfg.OLD_OBJECTIVE_FILE}", f"{cfg.RECORD_DIR}/{cfg.OBJECTIVE_FILE}"]
+
+
+def parse_milestones(text: str) -> list:
+    """One dict per `## M<n>: <title>` section of MILESTONES.md: id, title, status, objective, done_when, depends_on,
+    source, stands (where it stands), notes (other lines)."""
+    out, cur, field = [], None, None
+    for line in text.splitlines():
+        m = re.match(MS_HEAD, line, re.I)
+        if m:
+            cur = {"id": m.group(1).upper(), "title": m.group(2).strip(), "status": "", "objective": "",
+                   "done_when": [], "depends_on": "", "source": "", "stands": "", "notes": []}
+            out.append(cur)
+            field = None
+            continue
+        if re.match(r"^#{1,2}\s", line):
+            cur = None
+            continue
+        if cur is None:
+            continue
+        f = re.match(r"^\s*[-*]\s*(Status|Objective|Done when|Depends on|Source|Where it stands)\s*:\s*(.*)$", line,
+                     re.I)
+        sub = re.match(r"^\s{2,}[-*]\s+(.*)$", line)
+        if f:
+            field, val = f.group(1).lower().replace(" ", "_").replace("where_it_stands", "stands"), f.group(2).strip()
+            if field == "done_when":
+                cur["done_when"] += [val] if val else []
+            elif field == "status":
+                cur["status"] = (re.findall(r"[a-z]+", val.lower()) or [""])[0]
+            else:
+                cur[field] = val
+        elif sub and field == "done_when":
+            cur["done_when"].append(sub.group(1).strip())
+        elif line.strip():
+            field = None
+            cur["notes"].append(line.strip())
+    return out
+
+
+def milestones_problem(text: str):
+    """Why a MILESTONES.md text is unusable, or None."""
+    ms = parse_milestones(text)
+    if not ms:
+        return "it has no `## M<n>: <title>` sections"
+    ids = [m["id"] for m in ms]
+    dup = sorted({i for i in ids if ids.count(i) > 1})
+    if dup:
+        return "these milestone ids appear twice: " + ", ".join(dup)
+    bad = [m["id"] for m in ms if m["status"] and m["status"] not in cfg.MILESTONE_STATUSES]
+    if bad:
+        return (f"{', '.join(bad)} {'has' if len(bad) == 1 else 'have'} an unknown status (use one of "
+                f"{', '.join(cfg.MILESTONE_STATUSES)})")
+    return None
+
+
+def set_milestone_field(text: str, mid: str, name: str, value: str) -> str:
+    """MILESTONES.md with one field line of one milestone (`- Status:`, `- Where it stands:`) changed or added;
+    everything else is kept as it is. A new Status line goes first, a new Where-it-stands line last."""
+    lines = text.splitlines()
+    start = next((i for i, l in enumerate(lines)
+                  if re.match(MS_HEAD, l, re.I) and re.match(MS_HEAD, l, re.I).group(1).upper() == mid), None)
+    if start is None:
+        raise ValueError(f"there's no milestone {mid} in {cfg.RECORD_DIR}/MILESTONES.md")
+    end = next((i for i in range(start + 1, len(lines)) if re.match(r"^#{1,2}\s", lines[i])), len(lines))
+    value = " ".join(value.split())
+    for i in range(start + 1, end):
+        if re.match(rf"^\s*[-*]\s*{name}\s*:", lines[i], re.I):
+            lines[i] = re.sub(rf"({name}\s*:).*$", lambda m: m.group(1) + " " + value, lines[i], flags=re.I)
+            break
+    else:
+        at = start + 1
+        if name != "Status":  # after the milestone's last line
+            at = end
+            while at > start + 1 and not lines[at - 1].strip():
+                at -= 1
+        lines.insert(at, f"- {name}: {value}")
+    return "\n".join(lines) + "\n"
+
+
+def set_milestone_status(text: str, mid: str, status: str) -> str:
+    return set_milestone_field(text, mid, "Status", status)
+
+
+def milestones_parts(text: str) -> dict:
+    """MILESTONES.md for the app's editor: the text before the first milestone, the milestones, and any problem."""
+    m = re.search(MS_HEAD, text, re.I | re.M)
+    return {"preamble": (text[:m.start()] if m else text).strip(), "milestones": parse_milestones(text),
+            "problem": milestones_problem(text)}
+
+
+def write_record(repo: Path, objective: str, milestones: str, msg: str) -> dict:
+    """The scientific objective and milestones from the app, with no loop running: written to research/ and committed
+    (those files only). With a loop running, they go through Loop.record_edit instead, so research/ changes only at
+    checkpoints."""
+    prob = milestones_problem(milestones)
+    if prob:
+        raise ValueError(f"the milestones can't be used: {prob}")
+    d = repo / cfg.RECORD_DIR
+    d.mkdir(exist_ok=True)
+    changed = rename_objective(d)
+    for name, text in ((cfg.OBJECTIVE_FILE, objective), ("MILESTONES.md", milestones)):
+        text = text.strip() + "\n" if text.strip() else ""
+        if text and read_text(d / name) != text:
+            (d / name).write_text(text)
+            if f"{cfg.RECORD_DIR}/{name}" not in changed:
+                changed.append(f"{cfg.RECORD_DIR}/{name}")
+    note = ""
+    if changed and is_git(repo):
+        try:
+            commit_paths(repo, changed, msg)
+            note = "committed"
+        except RuntimeError as e:
+            note = "not committed: " + " ".join(str(e).split())[:200]
+    return {"changed": changed, "commit": note}
+
+
+def plan_milestone(body: str):
+    """The milestone id (M<n>) a plan workstream names in its `### Milestone` section, or None."""
+    lines = body.splitlines()
+    for i, line in enumerate(lines):
+        if re.match(r"^#+\s*Milestone\b", line, re.I):
+            for cand in [line] + [l for l in lines[i + 1:i + 4] if l.strip()][:1]:
+                m = re.search(r"\bM\d+\b", cand, re.I)
+                if m:
+                    return m.group(0).upper()
+            return None
+    return None
+
+
+def _validate_record_change(c: dict):
+    """Validate ids, status values and check states on a parsed record change dict; returns error string or None."""
+    key = c["key"]
+    if "claim" in c and not OK_ID_RE.fullmatch(c["claim"]) or any(not OK_ID_RE.fullmatch(x) for x in c.get("claims", [])):
+        return "a claim id is short, lowercase, with dashes instead of spaces"
+    if "finding" in c and not OK_ID_RE.fullmatch(c["finding"]):
+        return "a finding id is short, lowercase, with dashes instead of spaces"
+    if "milestone" in c and not re.fullmatch(r"M\d+", c["milestone"]):
+        return "a milestone is named by its id, like M2"
+    if key == "CLAIM_STATUS" and c["status"] not in cfg.CLAIM_STATUSES:
+        return f"a claim's status is one of {', '.join(cfg.CLAIM_STATUSES)}"
+    if key == "MILESTONE_STATUS" and c["status"] not in cfg.MILESTONE_STATUSES:
+        return f"a milestone's status is one of {', '.join(cfg.MILESTONE_STATUSES)}"
+    if key == "MILESTONE_CHECK" and not str(c["n"]).isdigit():
+        return "name the criterion by its number in the milestone's \"Done when\" list, from 1"
+    if key == "MILESTONE_CHECK" and c["state"] not in cfg.CHECK_STATES:
+        return f"a criterion's progress is one of {', '.join(cfg.CHECK_STATES)}"
+    return None
+
+
+def _record_obj_to_change(obj: dict):
+    """Convert one JSON record object inside a fenced ```record / ```json block into a normalized change dict."""
+    if not isinstance(obj, dict):
+        return None, (str(obj)[:120], "each JSON record entry must be an object")
+    raw_do = str(obj.get("do") or obj.get("key") or obj.get("type") or "").strip().upper()
+    if raw_do not in cfg.RECORD_KEYS:
+        return None, (json.dumps(obj)[:140], f"unknown record action '{raw_do}' (expected one of {', '.join(cfg.RECORD_KEYS)})")
+    key = raw_do
+    c = {"key": key, "do": key.lower()}
+    s = lambda *ks: next((str(obj[k]).strip() for k in ks if obj.get(k) not in (None, "")), "")
+    if key == "CLAIM_NEW":
+        ms, cid, txt = s("milestone").upper(), s("claim", "id").lower(), s("text", "statement")
+        if not (ms and cid and txt):
+            return None, (json.dumps(obj)[:140], "CLAIM_NEW requires milestone, claim, and text")
+        c.update(milestone=ms, claim=cid, text=txt, line=f"CLAIM_NEW: {ms}: {cid}: {txt}")
+    elif key == "CLAIM_EVIDENCE":
+        cid, ref, shows = s("claim", "id").lower(), s("ref", "source"), s("shows", "text")
+        if not (cid and ref and shows):
+            return None, (json.dumps(obj)[:140], "CLAIM_EVIDENCE requires claim, ref, and shows")
+        c.update(claim=cid, ref=ref, shows=shows, line=f"CLAIM_EVIDENCE: {cid}: {ref}: {shows}")
+    elif key == "CLAIM_STATUS":
+        cid, st, why = s("claim", "id").lower(), s("status").lower(), s("why", "reason")
+        if not (cid and st and why):
+            return None, (json.dumps(obj)[:140], "CLAIM_STATUS requires claim, status, and why")
+        c.update(claim=cid, status=st, why=why, line=f"CLAIM_STATUS: {cid}: {st}: {why}")
+    elif key == "MILESTONE_NOTE":
+        ms, txt = s("milestone").upper(), s("text", "note")
+        if not (ms and txt):
+            return None, (json.dumps(obj)[:140], "MILESTONE_NOTE requires milestone and text")
+        c.update(milestone=ms, text=txt, line=f"MILESTONE_NOTE: {ms}: {txt}")
+    elif key == "MILESTONE_CHECK":
+        ms, n, st, why = s("milestone").upper(), s("n", "criterion"), s("state", "status").lower(), s("why", "reason")
+        if not (ms and n and st and why):
+            return None, (json.dumps(obj)[:140], "MILESTONE_CHECK requires milestone, n, state, and why")
+        c.update(milestone=ms, n=n, state=st, why=why, line=f"MILESTONE_CHECK: {ms}: {n}: {st}: {why}")
+    elif key == "FINDING_SET":
+        ms, fid, txt = s("milestone").upper(), s("finding", "id").lower(), s("text", "statement")
+        if not (ms and fid and txt):
+            return None, (json.dumps(obj)[:140], "FINDING_SET requires milestone, finding, and text")
+        c.update(milestone=ms, finding=fid, text=txt, line=f"FINDING_SET: {ms}: {fid}: {txt}")
+    elif key == "FINDING_WHY":
+        fid, txt = s("finding", "id").lower(), s("text", "why")
+        if not (fid and txt):
+            return None, (json.dumps(obj)[:140], "FINDING_WHY requires finding and text")
+        c.update(finding=fid, text=txt, line=f"FINDING_WHY: {fid}: {txt}")
+    elif key == "FINDING_CLAIMS":
+        fid = s("finding", "id").lower()
+        raw_cl = obj.get("claims")
+        if isinstance(raw_cl, list):
+            cl = list(dict.fromkeys(str(x).strip().lower() for x in raw_cl if str(x).strip()))
+        else:
+            cl = list(dict.fromkeys(x.lower() for x in re.split(r"[,;\s]+", str(raw_cl or "")) if x))
+        if not (fid and cl):
+            return None, (json.dumps(obj)[:140], "FINDING_CLAIMS requires finding and claims")
+        c.update(finding=fid, claims=cl, line=f"FINDING_CLAIMS: {fid}: {', '.join(cl)}")
+    elif key == "FINDING_DROP":
+        fid, why = s("finding", "id").lower(), s("why", "reason")
+        if not (fid and why):
+            return None, (json.dumps(obj)[:140], "FINDING_DROP requires finding and why")
+        c.update(finding=fid, why=why, line=f"FINDING_DROP: {fid}: {why}")
+    else:  # MILESTONE_STATUS
+        ms, st, why = s("milestone").upper(), s("status").lower(), s("why", "reason")
+        if not (ms and st and why):
+            return None, (json.dumps(obj)[:140], "MILESTONE_STATUS requires milestone, status, and why")
+        c.update(milestone=ms, status=st, why=why, line=f"MILESTONE_STATUS: {ms}: {st}: {why}")
+    err = _validate_record_change(c)
+    if err:
+        return None, (c["line"], err)
+    return c, None
+
+
+def parse_record_lines(text: str):
+    """Record lines (and optional fenced ```record / ```json blocks inside `## Record`) in an agent's report ->
+    (changes, problems). Only the format is checked here; the loop checks who may write them and whether the ids and
+    the evidence exist."""
+    changes, problems = [], []
+
+    def parse_json_block(block: str) -> None:
+        raw = block.strip()
+        if not raw:
+            return
+        objs = None
+        try:
+            parsed = json.loads(raw)
+            objs = parsed if isinstance(parsed, list) else [parsed]
+        except json.JSONDecodeError:
+            # Also support JSONL (one JSON object per line) inside a ```record or ```json block
+            objs = []
+            for ln in raw.splitlines():
+                ln = ln.strip()
+                if not ln:
+                    continue
+                try:
+                    objs.append(json.loads(ln))
+                except json.JSONDecodeError as e:
+                    problems.append((ln[:140], f"invalid JSON in record block ({e.msg})"))
+                    return
+        for obj in objs or []:
+            ch, err = _record_obj_to_change(obj)
+            if err:
+                problems.append(err)
+            elif ch:
+                changes.append(ch)
+
+    stripped_lines = []
+    in_fence, fence_lang, fence_buf = False, "", []
+    in_record_section = False
+    for raw in text.splitlines():
+        hm = re.match(r"^##\s+(.*)$", raw)
+        if hm and not in_fence:
+            in_record_section = hm.group(1).strip().lower().startswith("record")
+        fm = re.match(r"^\s*```(\w*)\s*$", raw)
+        if fm:
+            if not in_fence:
+                lang = fm.group(1).lower()
+                if lang == "record" or (lang == "json" and in_record_section):
+                    in_fence, fence_lang, fence_buf = True, lang, []
+                    continue
+                in_fence, fence_lang, fence_buf = True, lang, []
+                stripped_lines.append(raw)
+                continue
+            else:
+                if fence_lang == "record" or (fence_lang == "json" and in_record_section):
+                    parse_json_block("\n".join(fence_buf))
+                else:
+                    stripped_lines.append(raw)
+                in_fence, fence_lang, fence_buf = False, "", []
+                continue
+        if in_fence:
+            if fence_lang == "record" or (fence_lang == "json" and in_record_section):
+                fence_buf.append(raw)
+            else:
+                stripped_lines.append(raw)
+            continue
+        stripped_lines.append(raw)
+
+    # Also support bare colon-delimited lines (skipping lines inside non-record fenced blocks)
+    for raw in stripped_lines:
+        line = re.sub(r"^[\s>*\-`]+", "", raw).replace("`", "").replace("**", "").strip()
+        m = re.match(r"^(" + "|".join(cfg.RECORD_KEYS) + r")\s*:\s*(.*)$", line)
+        if not m:
+            continue
+        key, rest = m.group(1), m.group(2)
+        n = {"CLAIM_NEW": 3, "CLAIM_EVIDENCE": 3, "CLAIM_STATUS": 3, "MILESTONE_STATUS": 3, "MILESTONE_NOTE": 2,
+             "MILESTONE_CHECK": 4, "FINDING_SET": 3, "FINDING_WHY": 2, "FINDING_CLAIMS": 2, "FINDING_DROP": 2}[key]
+        parts = [x.strip() for x in rest.split(":", n - 1)]
+        if len(parts) < n or not all(parts):
+            problems.append((line, "it doesn't match the format in PROTOCOL.md (every part is required)"))
+            continue
+        c = {"key": key, "line": line, "do": key.lower()}
+        if key == "CLAIM_NEW":
+            c.update(milestone=parts[0].upper(), claim=parts[1].lower(), text=parts[2])
+        elif key == "CLAIM_EVIDENCE":
+            c.update(claim=parts[0].lower(), ref=parts[1], shows=parts[2])
+        elif key == "CLAIM_STATUS":
+            c.update(claim=parts[0].lower(), status=parts[1].lower(), why=parts[2])
+        elif key == "MILESTONE_NOTE":
+            c.update(milestone=parts[0].upper(), text=parts[1])
+        elif key == "MILESTONE_CHECK":
+            c.update(milestone=parts[0].upper(), n=parts[1], state=parts[2].lower(), why=parts[3])
+        elif key == "FINDING_SET":
+            c.update(milestone=parts[0].upper(), finding=parts[1].lower(), text=parts[2])
+        elif key == "FINDING_WHY":
+            c.update(finding=parts[0].lower(), text=parts[1])
+        elif key == "FINDING_CLAIMS":
+            c.update(finding=parts[0].lower(), claims=list(dict.fromkeys(
+                x.lower() for x in re.split(r"[,;\s]+", parts[1]) if x)))
+        elif key == "FINDING_DROP":
+            c.update(finding=parts[0].lower(), why=parts[1])
+        else:
+            c.update(milestone=parts[0].upper(), status=parts[1].lower(), why=parts[2])
+        err = _validate_record_change(c)
+        if err:
+            problems.append((line, err))
+        else:
+            changes.append(c)
+    return changes, problems
+
+
+def finding_status(f: dict, claims: dict) -> str:
+    """A finding's status follows from its claims: established when they're all supported, in question when one is
+    contested or refuted, emerging while some are only proposed; unsupported with no live claim; or dropped."""
+    if f.get("dropped"):
+        return "dropped"
+    st = {claims[i]["status"] for i in f.get("claims", []) if i in claims and claims[i]["status"] != "retracted"}
+    return ("unsupported" if not st else "in_question" if st & {"contested", "refuted"} else
+            "established" if st == {"supported"} else "emerging")
+
+
+def placed_claims(findings) -> set:
+    """The ids of the claims under a finding that hasn't been dropped."""
+    return {i for f in findings if not f.get("dropped") for i in f.get("claims", [])}
+
+
+def claim_badges(c: dict, results: dict) -> list:
+    """Evidence-quality badges:
+    - pre-registered: an experiment stated its hypothesis and expected result before running
+    - independently reviewed: marked supported by a different agent than the one who proposed it
+    - replicated: backed by at least two distinct (non-correction) experiments in the registry
+    """
+    ev = [e for e in c.get("evidence", []) if e.get("kind") == "result"]
+    regs = [results[e["ref"]] for e in ev if e["ref"] in results]
+    out = []
+    if any(str(r.get("hypothesis") or "").strip() and str(r.get("expected") or "").strip() for r in regs):
+        out.append("pre-registered")
+    hist = c.get("history") or []
+    proposer = str(hist[0].get("by") or "").strip().lower() if hist else ""
+    if proposer and any(
+        h.get("status") == "supported" and str(h.get("by") or "").strip().lower() not in ("", proposer)
+        for h in hist[1:]
+    ):
+        out.append("independently reviewed")
+    base_exps = {CORRECTION_RE.sub("", str(e.get("ref") or "")) for e in ev if e.get("ref")}
+    if len(base_exps) >= 2:
+        out.append("replicated")
+    return out
+
+
+def render_claims_md(claims: list, milestones: list, findings: list = ()) -> str:
+    """CLAIMS.md: each milestone's findings, then its claims, for people and agents (findings.jsonl and claims.jsonl
+    hold the same data). Completed milestones render settled claims compactly to save agent context; contested/refuted
+    claims and active milestones stay in full detail."""
+    titles = {m["id"]: m["title"] for m in milestones}
+    statuses = {m["id"]: m.get("status", "") for m in milestones}
+    by_ms: dict = {}
+    for c in claims:
+        by_ms.setdefault(c["milestone"], []).append(c)
+    f_ms: dict = {}
+    for f in findings:
+        if not f.get("dropped"):
+            f_ms.setdefault(f["milestone"], []).append(f)
+    by_id, placed = {c["id"]: c for c in claims}, placed_claims(findings)
+    L = ["# Findings and claims", "", "_The loop writes this file at each checkpoint, from `findings.jsonl` and "
+         "`claims.jsonl`. Don't edit it: they change through record lines in the agents' reports._", ""]
+    for mid in [m["id"] for m in milestones] + sorted(k for k in set(by_ms) | set(f_ms) if k not in titles):
+        if mid not in by_ms and mid not in f_ms:
+            continue
+        is_done = statuses.get(mid) == "done"
+        L += [f"## {mid}: {titles.get(mid, '(not in MILESTONES.md)')}" + (" (done)" if is_done else ""), ""]
+        if f_ms.get(mid):
+            L += ["### Findings", ""]
+            for f in f_ms[mid]:
+                L.append(f"- **{f['id']}** ({finding_status(f, by_id).replace('_', ' ')}): {f['statement']}")
+                if f.get("why"):
+                    L.append(f"  - Why it matters: {f['why']}")
+                L.append("  - Claims: " + (", ".join(f.get("claims", [])) or "none yet"))
+            L.append("")
+        if by_ms.get(mid):
+            L += ["### Claims" + (" (compact — see claims.jsonl for full evidence)" if is_done else ""), ""]
+        for c in by_ms.get(mid, []):
+            compact = is_done and c.get("status") not in ("contested", "refuted")
+            if compact:
+                ev = c.get("evidence") or []
+                refs = ", ".join(f"`{e['ref']}`" for e in ev[:3])
+                more = f" +{len(ev) - 3} more" if len(ev) > 3 else ""
+                ev_str = f" [{len(ev)} evidence: {refs}{more}]" if ev else ""
+                L.append(f"- **{c['id']}** ({c['status']}): {c['statement']}{ev_str}")
+                continue
+            L.append(f"- **{c['id']}** ({c['status']}): {c['statement']}")
+            if c.get("evidence"):
+                L.append("  - Evidence: " + "; ".join(
+                    f"{e['kind']} `{e['ref']}`" + (f" ({e['shows']})" if e.get("shows") else "") for e in c["evidence"]))
+            last = (c.get("history") or [None])[-1]
+            if last and last.get("why"):
+                who = "imported from the project's documents" if last.get("by") == "import" else f"by {last.get('by', '?')}"
+                L.append(f"  - Latest: {last['status']}, {who}: {last['why']}")
+            if findings and c["id"] not in placed and c["status"] != "retracted":
+                L.append("  - Not under a finding yet.")
+        L.append("")
+    if not claims and not f_ms:
+        L.append("No findings or claims yet.")
+    return "\n".join(L).rstrip() + "\n"
+
+
+def milestones_diff(old: str, new: str) -> list:
+    """What a proposal changes, milestone by milestone: [{id, change: added|removed|changed, fields, title}]."""
+    a = {m["id"]: m for m in parse_milestones(old)}
+    b = {m["id"]: m for m in parse_milestones(new)}
+    out = []
+    for mid in list(b) + [x for x in a if x not in b]:
+        if mid not in a:
+            out.append({"id": mid, "change": "added", "title": b[mid]["title"], "fields": []})
+        elif mid not in b:
+            out.append({"id": mid, "change": "removed", "title": a[mid]["title"], "fields": []})
+        else:
+            fields = [k for k in ("title", "status", "objective", "done_when", "depends_on") if a[mid][k] != b[mid][k]]
+            if fields:
+                out.append({"id": mid, "change": "changed", "title": b[mid]["title"], "fields": fields})
+    return out
+
+
+def parse_terms(objective_text: str) -> list:
+    """Extract glossary terms from `## Terms` in OBJECTIVE.md -> [{term, definition, example}]."""
+    body = section(objective_text or "", "Terms")
+    if not body:
+        return []
+    out = []
+    for line in body.splitlines():
+        m = re.match(r"^\s*[-*]\s*\*\*(.+?)\*\*\s*[:\-–—]\s*(.+)$", line)
+        if not m:
+            m = re.match(r"^\s*[-*]\s*([^:]{2,50}?)\s*:\s*(.+)$", line)
+        if not m:
+            continue
+        term = re.sub(r"[`*]", "", m.group(1)).strip()
+        desc = m.group(2).strip()
+        ex = ""
+        em = re.search(r"(?:\bfor example\b|\be\.g\.|\bexample\s*:)\s*[:,]?\s*(.+)$", desc, re.I)
+        if em:
+            ex = em.group(1).strip().rstrip(")")
+        out.append({"term": term, "definition": desc, "example": ex})
+    return out
+
+
+def experiments_view(repo: Path, claims: dict = None) -> list:
+    """Structured list of experiments from results.jsonl, newest first, with pre-registration & claim links."""
+    p = Paths(repo)
+    raw_results = jsonl_dicts(p.results)
+    if claims is None:
+        claims = {c["id"]: c for c in jsonl_dicts(p.claims) if c.get("id")}
+    claim_by_res: dict = {}
+    for cid, c in claims.items():
+        for e in c.get("evidence", []):
+            if e.get("kind") == "result" and e.get("ref"):
+                claim_by_res.setdefault(str(e["ref"]), []).append({
+                    "id": cid, "status": c.get("status"), "milestone": c.get("milestone"),
+                    "shows": e.get("shows", ""),
+                })
+    out = []
+    for idx, r in enumerate(raw_results):
+        rid = str(r.get("id") or f"row-{idx + 1}")
+        hyp = str(r.get("hypothesis") or "").strip()
+        exp = str(r.get("expected") or "").strip()
+        prereg = bool(hyp and exp)
+        metrics = r.get("metrics")
+        metrics_str = json.dumps(metrics) if isinstance(metrics, (dict, list)) else str(metrics or "")
+        arts = []
+        for a in (r.get("artifacts") or []):
+            ap = str(a)
+            arts.append({
+                "path": ap,
+                "exists": (repo / ap).exists(),
+                "image": ap.lower().endswith(cfg.IMAGE_SUFFIXES),
+            })
+        linked = claim_by_res.get(rid, [])
+        ms = r.get("milestone") or (linked[0]["milestone"] if linked else None)
+        out.append({
+            "id": rid,
+            "team": r.get("team"),
+            "step": r.get("step"),
+            "milestone": ms,
+            "commit": r.get("commit"),
+            "command": r.get("command"),
+            "hypothesis": hyp,
+            "expected": exp,
+            "preregistered": prereg,
+            "metrics": metrics if isinstance(metrics, dict) else None,
+            "metrics_text": metrics_str[:800],
+            "notes": str(r.get("notes") or ""),
+            "artifacts": arts,
+            "claims": linked,
+            "declared_claims": r.get("claims") or [],
+            "is_correction": bool(CORRECTION_RE.search(rid)),
+        })
+    return list(reversed(out))
+
+
+def record_view(repo: Path) -> dict:
+    """Everything the app's Explorer shows, from files alone (so it works whether or not a loop is running)."""
+    p = Paths(repo)
+    if not p.milestones.exists():
+        try:  # a first record from the app, waiting for the running loop's next checkpoint
+            held = any(e.get("do") == "milestones_replace" for e in json.loads(p.pending.read_text()).get("events", []))
+        except (OSError, json.JSONDecodeError, AttributeError):
+            held = False
+        return {"on": False, "candidates": discover_goal_files(repo), **({"held": True} if held else {})}
+    ms = parse_milestones(read_text(p.milestones))
+    ids = {m["id"] for m in ms}
+    claims = {c["id"]: c for c in jsonl_dicts(p.claims) if c.get("id") and c.get("milestone")}
+    findings = {f["id"]: f for f in jsonl_dicts(p.findings) if f.get("id") and f.get("milestone")}
+    results = {str(r["id"]): r for r in jsonl_dicts(p.results) if r.get("id") is not None}
+    try:
+        pend = json.loads(p.pending.read_text()).get("events", [])
+    except (OSError, json.JSONDecodeError, AttributeError):
+        pend = []
+    try:
+        st = json.loads(p.state.read_text())
+    except (OSError, json.JSONDecodeError):
+        st = {}
+    feed = jsonl_dicts(p.feed)
+    decisions = jsonl_dicts(p.decisions, 300)
+
+    # sub-goals: each team's directive from the planner, tied to the milestone its workstream advances
+    subs, order = {}, []
+
+    def sub(key, d, tid, f):
+        if key not in subs:
+            subs[key] = {"id": key, "directive": d, "team": tid, "workstream": f.get("workstream"),
+                         "milestone": f.get("milestone"), "since": f.get("t"), "steps": 0, "status": "scheduled",
+                         "last_t": None}
+            order.append(key)
+        return subs[key]
+    for f in feed:
+        if f.get("kind") == "checkpoint":
+            for tid, t in (f.get("teams") or {}).items():
+                if t.get("directive"):
+                    sub(f"{t['directive']}-{tid}", t["directive"], tid, dict(t, t=f.get("t")))
+        elif f.get("kind") == "step" and f.get("directive"):
+            s = sub(f"{f['directive']}-{f['team']}", f["directive"], f["team"], f)
+            s["steps"] += 1
+            s["last_t"] = f.get("t")
+            s["milestone"] = s["milestone"] or f.get("milestone")
+            if f.get("status") == "DIRECTIVE_DONE":
+                s["status"] = "done"
+    teams = st.get("teams") or {}
+    current = {f"{t.get('directive')}-{tid}" for tid, t in teams.items() if t.get("active")}
+    latest = {}
+    for key in order:
+        latest[subs[key]["team"]] = key
+    for key in order:
+        s = subs[key]
+        if s["status"] != "done":
+            s["status"] = ("active" if key in current and st.get("phase") != "done" else
+                           "replaced" if latest[s["team"]] != key else "ended")
+        body = read_text(p.directives / f"{key}.md")
+        s["objective"] = first_line_of(body, "Objective")
+        s["done_when"] = heading_body(body, "Done when")
+        s.update(directive_plain(p.root, s["directive"], s["team"]))  # the planner's words for the human
+    for i, key in enumerate(order):  # a directive from before the planner named milestones: its workstream's later one
+        s = subs[key]
+        if not s["milestone"]:
+            later = next((subs[k] for k in order[i + 1:] if subs[k]["team"] == s["team"] and subs[k]["milestone"]
+                          and subs[k]["workstream"] == s["workstream"]), None)
+            if later:
+                s["milestone"], s["milestone_inferred"] = later["milestone"], True
+
+    commits = sorted({e["ref"] for c in claims.values() for e in c.get("evidence", []) if e.get("kind") == "commit"}
+                     | {str(x["ref"]) for x in pend if x.get("kind") == "commit" and x.get("ref")})
+    subjects = batch_commit_subjects(repo, commits) if commits else {}
+
+    def source(e):  # what the Explorer can show of a piece of evidence, besides its sentence
+        if e.get("kind") == "result" and e.get("ref") in results:
+            r = results[e["ref"]]
+            e["result"] = {k: r[k] for k in ("hypothesis", "expected", "metrics", "command", "commit", "step",
+                                             "team", "notes", "artifacts") if r.get(k) not in (None, "", [], {})}
+            if "metrics" in e["result"]:
+                e["result"]["metrics"] = json.dumps(e["result"]["metrics"])[:600]
+        elif e.get("kind") == "file":
+            e["exists"] = (repo / e["ref"]).exists()
+            e["image"] = e["ref"].lower().endswith(cfg.IMAGE_SUFFIXES)
+        elif e.get("kind") == "commit":
+            e["subject"] = subjects.get(e["ref"])
+
+    def brief(c):  # a held change, for showing as "waiting for the next checkpoint"
+        out = {k: c.get(k) for k in ("do", "line", "by", "t", "team", "step", "claim", "milestone", "status", "why", "text",
+                                     "ref", "kind", "shows", "n", "state", "answer", "proposal", "qid", "finding", "claims")
+               if c.get(k) is not None}
+        if out.get("do") == "claim_evidence":
+            source(out)
+        return out
+
+    # where a claim came from: the work (a team's directive) of the step that proposed it, or that linked its evidence
+    step_work, team_steps = {}, {}
+    for f in feed:
+        if f.get("kind") == "step" and f.get("directive") and f.get("team"):
+            key = f"{f['directive']}-{f['team']}"
+            step_work[(f["team"], f.get("step"))] = key
+            team_steps.setdefault(f["team"], []).append((f.get("t") or 0, key))
+
+    def origin(c):
+        works = {}
+        for x in (c.get("history") or [])[:1] + c.get("evidence", []):
+            tid = x.get("team")
+            key = step_work.get((tid, x.get("step"))) if x.get("step") is not None else None
+            if not key and tid:  # at a checkpoint: the team's work up to then
+                before = [k for t, k in team_steps.get(tid, []) if t <= (x.get("t") or 0)]
+                key = before[-1] if before else None
+            if key in subs:
+                w = works.setdefault(key, {"work": key, "title": subs[key].get("title") or subs[key].get("workstream")
+                                           or subs[key]["directive"], "team": subs[key]["team"], "steps": []})
+                if x.get("step") is not None and x["step"] not in w["steps"]:
+                    w["steps"].append(x["step"])
+        return [dict(w, steps=sorted(w["steps"])) for w in works.values()]
+
+    for c in claims.values():
+        c["badges"] = claim_badges(c, results)
+        for e in c.get("evidence", []):
+            source(e)
+        c["pending"] = [brief(x) for x in pend if x.get("claim") == c["id"] and x.get("do") != "claim_new"]
+        c["origin"] = origin(c)
+    new_claims = [dict(brief(x), id=x["claim"], statement=x.get("text"), status="proposed", pending_new=True)
+                  for x in pend if x.get("do") == "claim_new"]
+    for f in findings.values():
+        f["status"] = finding_status(f, claims)
+        f["pending"] = [brief(x) for x in pend if x.get("finding") == f["id"]]
+        # Extract referenced "Done when" criterion numbers (e.g. "Criterion 2") for UI chips
+        f["criteria"] = sorted({int(x) for x in re.findall(r"\bcriterion\s*(\d+)\b", f.get("why") or "", re.I)})
+    new_findings = [dict(brief(x), id=x["finding"], statement=x.get("text"), status="new", pending_new=True)
+                    for x in pend if x.get("do") == "finding_set" and x.get("finding") not in findings]
+    placed = placed_claims(findings.values())
+    progress = load_json(p.progress, {})
+    for m in ms:
+        pr = progress.get(m["id"]) or {}
+        m["stands_at"] = pr.get("stands")
+        m["checks"] = [(pr.get("checks") or {}).get(d) for d in m["done_when"]]  # by the criterion's text
+        m["claims"] = [c["id"] for c in claims.values() if c["milestone"] == m["id"]]
+        m["new_claims"] = [c for c in new_claims if c["milestone"] == m["id"]]
+        m["findings"] = [f["id"] for f in findings.values() if f["milestone"] == m["id"]]
+        m["new_findings"] = [f for f in new_findings if f["milestone"] == m["id"]]
+        m["unplaced"] = [i for i in m["claims"] if i not in placed and claims[i]["status"] != "retracted"]
+        m["subgoals"] = [k for k in order if subs[k]["milestone"] == m["id"]]
+        m["now"] = [k for k in m["subgoals"] if subs[k]["status"] == "active"]  # being worked on now
+        m["steps"] = sum(1 for f in feed if f.get("kind") == "step" and f.get("milestone") == m["id"])
+        m["pending"] = [brief(x) for x in pend if x.get("milestone") == m["id"] and x.get("do") == "milestone_status"]
+        m["decisions"] = [d for d in decisions if d.get("milestone") == m["id"]][-20:]
+    linked = {e["ref"] for c in claims.values() for e in c.get("evidence", []) if e.get("kind") == "result"}
+    loose_steps = [f for f in feed if f.get("kind") == "step" and not f.get("milestone")
+                   and not (subs.get(f"{f.get('directive')}-{f.get('team')}") or {}).get("milestone")]
+    loose_results = [r for r in results.values() if not r.get("milestone") and str(r["id"]) not in linked
+                     and CORRECTION_RE.sub("", str(r["id"])) not in linked]
+    proposals = [dict(x, diff=milestones_diff(x.get("base", ""), x.get("text", "")))
+                 for x in st.get("proposals", []) if x.get("status") == "pending"]
+    goals_text = read_text(p.objective)
+    exps = experiments_view(repo, claims)
+    return {
+        "on": True, "goals": goals_text, "terms": parse_terms(goals_text),
+        "milestones_text": read_text(p.milestones), "milestones": ms,
+        "claims": claims, "findings": findings, "subgoals": subs, "experiments": exps,
+        "pending": [brief(x) for x in pend], "decisions": decisions[-50:], "proposals": proposals,
+        "unlinked": {
+            "steps": [dict({k: f.get(k) for k in ("team", "step", "workstream", "directive", "t")},
+                           summary=clip_words(step_gist(f.get("summary")), 220))
+                      for f in loose_steps[-30:]],
+            "steps_total": len(loose_steps),
+            "results": [{"id": str(r["id"]), "team": r.get("team"), "step": r.get("step"),
+                         "what": clip_words(str(r.get("hypothesis") or r.get("notes") or r.get("command") or ""), 220)}
+                        for r in loose_results[-30:]],
+            "results_total": len(loose_results),
+            "claims": [c["id"] for c in claims.values() if c["milestone"] not in ids],
+            "subgoals": [k for k in order if not subs[k]["milestone"]],
+        },
+        "run": {"id": st.get("run_id"), "phase": st.get("phase")} if st else None,
+    }
+
+
+def search_project(repo: Path, query: str, limit: int = 40) -> dict:
+    """Fast substring/token search across milestones, findings, claims, experiments, decisions, feed, and slides."""
+    from .slides_feed import slides_view, split_slides
+
+    q = " ".join(str(query or "").strip().lower().split())
+    if not q:
+        return {"query": "", "hits": []}
+    tokens = [t for t in q.split() if t]
+
+    def score(text: str, title: str = "") -> int:
+        tl, hl = str(text or "").lower(), str(title or "").lower()
+        combo = hl + "\n" + tl
+        if not all(tok in combo for tok in tokens):
+            return 0
+        sc = 1
+        if q in hl:
+            sc += 8
+        elif q in tl:
+            sc += 4
+        sc += sum(2 for tok in tokens if tok in hl)
+        return sc
+
+    p = Paths(repo)
+    hits = []
+    if p.milestones.exists():
+        for m in parse_milestones(read_text(p.milestones)):
+            blob = " ".join([m["id"], m["title"], m["objective"], m["stands"], " ".join(m["done_when"])])
+            sc = score(blob, f"{m['id']} {m['title']}")
+            if sc:
+                hits.append({"kind": "milestone", "id": m["id"], "title": f"{m['id']}: {m['title']}",
+                             "status": m["status"], "snippet": clip_words(m["stands"] or m["objective"], 160),
+                             "tab": "explorer", "target": m["id"], "score": sc + 2})
+        for f in jsonl_dicts(p.findings):
+            if f.get("dropped"):
+                continue
+            blob = " ".join([f.get("id", ""), f.get("statement", ""), f.get("why", ""), " ".join(f.get("claims", []))])
+            sc = score(blob, f.get("id", ""))
+            if sc:
+                hits.append({"kind": "finding", "id": f["id"], "title": f["id"],
+                             "milestone": f.get("milestone"), "snippet": clip_words(f.get("statement", ""), 160),
+                             "tab": "explorer", "target": f.get("milestone") or "", "score": sc + 2})
+        for c in jsonl_dicts(p.claims):
+            ev_txt = " ".join(f"{e.get('ref', '')} {e.get('shows', '')}" for e in c.get("evidence", []))
+            blob = " ".join([c.get("id", ""), c.get("statement", ""), c.get("status", ""), ev_txt])
+            sc = score(blob, c.get("id", ""))
+            if sc:
+                hits.append({"kind": "claim", "id": c["id"], "title": c["id"], "status": c.get("status"),
+                             "milestone": c.get("milestone"), "snippet": clip_words(c.get("statement", ""), 160),
+                             "tab": "explorer", "target": f"claim:{c['id']}", "score": sc + 2})
+        for d in jsonl_dicts(p.decisions, 200):
+            blob = " ".join([str(d.get("qid") or ""), str(d.get("question") or ""), str(d.get("answer") or ""),
+                             str(d.get("why") or "")])
+            sc = score(blob, str(d.get("qid") or d.get("kind") or "decision"))
+            if sc:
+                hits.append({"kind": "decision", "id": d.get("qid") or d.get("proposal") or d.get("kind"),
+                             "title": f"Decision {d.get('qid') or d.get('kind', '')}".strip(),
+                             "milestone": d.get("milestone"),
+                             "snippet": clip_words(d.get("answer") or d.get("why") or d.get("question") or "", 160),
+                             "tab": "explorer", "target": "decisions", "score": sc})
+
+    for r in jsonl_dicts(p.results):
+        rid = str(r.get("id") or "")
+        blob = " ".join([rid, str(r.get("hypothesis") or ""), str(r.get("expected") or ""),
+                         str(r.get("notes") or ""), str(r.get("command") or ""),
+                         json.dumps(r.get("metrics") or "")])
+        sc = score(blob, rid)
+        if sc:
+            hits.append({"kind": "experiment", "id": rid, "title": rid,
+                         "milestone": r.get("milestone"),
+                         "snippet": clip_words(r.get("hypothesis") or r.get("notes") or r.get("command") or "", 160),
+                         "tab": "explorer", "target": f"exp:{rid}", "score": sc + 1})
+
+    for idx, e in enumerate(reversed(jsonl_dicts(p.feed, 300))):
+        k = e.get("kind")
+        if k == "step":
+            title = f"Step {e.get('step')} ({e.get('team')}: {e.get('plain') or e.get('workstream') or ''})"
+            blob = " ".join([title, str(e.get("summary") or ""), " ".join(e.get("commits") or [])])
+            sc = score(blob, title)
+            if sc:
+                hits.append({"kind": "step", "id": f"{e.get('team')}-{e.get('step')}", "title": title,
+                             "milestone": e.get("milestone"), "snippet": clip_words(step_gist(e.get("summary")), 160),
+                             "tab": "feed", "target": f"step:{e.get('team')}:{e.get('step')}", "score": sc})
+        elif k == "checkpoint":
+            title = f"Checkpoint c{int(e.get('id') or 0):02d}"
+            blob = " ".join([title, str(e.get("reason") or ""), str(e.get("digest") or "")])
+            sc = score(blob, title)
+            if sc:
+                hits.append({"kind": "checkpoint", "id": f"c{int(e.get('id') or 0):02d}", "title": title,
+                             "snippet": clip_words(e.get("digest") or e.get("reason") or "", 160),
+                             "tab": "feed", "target": f"cp:{e.get('id')}", "score": sc})
+
+    sv = slides_view(repo)
+    if sv.get("deck"):
+        for i, (stitle, sbody) in enumerate(split_slides(sv["deck"])):
+            plain = re.sub(r"<[^>]+>", " ", sbody)
+            sc = score(plain, stitle)
+            if sc:
+                hits.append({"kind": "slide", "id": str(i + 1), "title": f"Slide {i + 1}: {stitle}",
+                             "snippet": clip_words(plain, 160), "tab": "slides", "target": f"slide:{i}",
+                             "score": sc + 1})
+
+    hits.sort(key=lambda h: (-h["score"], h["kind"], h["title"]))
+    for h in hits:
+        h.pop("score", None)
+    return {"query": query, "hits": hits[:max(1, min(int(limit or 40), 100))]}

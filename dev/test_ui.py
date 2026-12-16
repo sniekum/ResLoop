@@ -151,6 +151,7 @@ PLANTED_DECK = """<section class="slide"><h2>Attack</h2>
 <a href="javascript:window.__pwned=26"><text>t</text></a><animate attributeName="href" to="javascript:window.__pwned=27"/>
 <defs><marker id="arr"><path d="M0,0 L10,5 L0,10 z"/></marker></defs><line x1="0" y1="0" x2="9" y2="9" marker-end="url(#arr)"/></svg>
 <div class="toast dlg on card teal" style="position:fixed;inset:0;background:red;--v:50%"><h3>cover</h3></div>
+<div class="poe surprise traj"><p>Predict-Observe-Explain &amp; Trajectory</p></div>
 <style>body{display:none}</style><iframe src="javascript:parent.__pwned=28"></iframe><form><button>Approve</button></form>
 <div id="msg">clobber</div><img src="https://tracker.example/pixel.png"><p>$\\href{javascript:window.__pwned=29}{x}$</p>
 </section>"""
@@ -196,7 +197,11 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
         pg.wait_for_selector(QSEL, timeout=30000)
         pg.wait_for_timeout(800)
         pg.screenshot(path=str(out / "overview.png"))
-        check(pg.locator(QSEL).count() == 1, "the question shows on the Overview")
+        check(pg.locator("#tab-overview").inner_text() == "Command Center", "the main tab is named Command Center")
+        check(pg.locator("#sub").inner_text().strip() == "", "header omits noisy Plan/checkpoint trivia during normal running")
+        check(pg.locator("#teams [data-restart], #teams [data-respawn], #planner [data-restart]").count() == 0,
+              "Command Center Teams card has no redundant Reset/Restart action buttons")
+        check(pg.locator(QSEL).count() == 1, "the question shows on Command Center")
         if pg.locator("#reqs").count():
             check(pg.locator('#reqs [data-key="p:mp1"]').count() == 1, "the milestone proposal is a request too")
         pg.click("#tab-agents")
@@ -204,6 +209,8 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
         pg.wait_for_timeout(1500)
         pg.screenshot(path=str(out / "agents.png"))
         check(pg.locator(".xterm").count() >= 1, "the Agents tab shows a terminal")
+        check(pg.locator("#tag-acts [data-restart]").count() == 1 and pg.locator("#tag-acts [data-respawn]").count() == 1,
+              "Reset context and Restart process live in one place: the Agents tab header")
         check(pg.evaluate("document.querySelector('.brand .logo').naturalWidth") > 0, "the logo shows next to the name")
         pg.click("#side-toggle")
         pg.wait_for_timeout(400)
@@ -326,6 +333,7 @@ def render_checks(pg, out: Path) -> None:
             fixed: all.filter(e => getComputedStyle(e).position === 'fixed').length,
             foreign: all.filter(e => e.closest('.katex') === null && [...e.classList].some(c => !c.startsWith('k-') && !['math', 'display', 'xlink', 'file', 'img-off'].includes(c))).length,
             kit: document.querySelectorAll('.planted-deck .k-card.k-teal').length,
+            pedKit: document.querySelectorAll('.planted-deck .k-poe.k-surprise.k-traj').length,
             marker: (document.querySelector('.planted-deck line') || {getAttribute: () => ''}).getAttribute('marker-end'),
             markerId: (document.querySelector('.planted-deck marker') || {id: ''}).id,
             clobber: document.querySelectorAll('#msg').length,
@@ -335,7 +343,8 @@ def render_checks(pg, out: Path) -> None:
     check(r["handlers"] == 0 and r["js"] == 0, "a deck keeps no event handlers or javascript: links")
     check(r["bad"] == 0, "a deck keeps no scripts, frames, forms, style sheets or active SVG")
     check(r["styled"] == 0 and r["fixed"] == 0 and r["hidden"] != "none", "a deck can't restyle or cover the page")
-    check(r["foreign"] == 0 and r["kit"] == 1, "a deck keeps only its kit's classes, prefixed so the page's own don't apply")
+    check(r["foreign"] == 0 and r["kit"] == 1 and r["pedKit"] == 1,
+          "a deck keeps only its kit's classes (including poe/surprise/traj), prefixed so the page's own don't apply")
     check(r["marker"] == "url(#user-content-arr)" and r["markerId"] == "user-content-arr",
           "a drawing's marker still points at its own (prefixed) id")
     check(r["clobber"] == 1 and r["remote"] == 0, "a deck can't take over the page's ids or load remote images")
@@ -369,12 +378,53 @@ def api_checks(app: App, toy: Path) -> None:
     other = "/api/file?repo=" + urllib.request.quote(str(app.tmp)) + "&path=outside.png"
     check(fetch(other)[0] in (400, 404), "only projects on the list")
 
+    # /api/preview security & functionality (files, commits, traversal, .git, secrets)
+    pq = "/api/preview?repo=" + urllib.request.quote(str(toy))
+    st, _, body = fetch(pq + "&kind=file&ref=README.md")
+    pj = json.loads(body) if st == 200 else {}
+    check(st == 200 and pj.get("kind") == "file" and pj.get("markdown") and "Toy project" in pj.get("content", ""),
+          "preview serves project text/markdown files")
+    head_sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=toy, capture_output=True, text=True, check=True).stdout.strip()
+    st, _, body = fetch(pq + f"&kind=commit&ref={head_sha}")
+    cj = json.loads(body) if st == 200 else {}
+    check(st == 200 and cj.get("kind") == "commit" and "patch" in cj, "preview serves git commit diffs")
+    check(fetch(pq + "&kind=commit&ref=HEAD")[0] == 400, "preview commit endpoint accepts only hex SHAs")
+    check(fetch(pq + "&kind=file&ref=../outside.png")[0] == 404, "preview blocks path traversal outside the project")
+    check(fetch(pq + "&kind=file&ref=.git/config")[0] == 404, "preview blocks .git files")
+    env_file = toy / ".env"
+    env_file.write_text("API_KEY=secret\n")
+    try:
+        check(fetch(pq + "&kind=file&ref=.env")[0] == 403, "preview refuses .env secret files")
+    finally:
+        env_file.unlink(missing_ok=True)
+
+    # /api/search & /api/briefing
+    sr = app.get("/api/search?repo=" + urllib.request.quote(str(toy)) + "&q=baseline")
+    kinds = {h.get("kind") for h in sr.get("hits", [])}
+    check(sr.get("hits") and {"milestone", "claim"}.issubset(kinds),
+          f"global search returns structured hits across the record ({kinds})")
+    br = app.get("/api/briefing?repo=" + urllib.request.quote(str(toy)) + "&since=0")
+    check(br.get("has_delta") and br.get("steps", 0) >= 4 and br.get("checkpoints", 0) >= 1,
+          f"welcome-back briefing summarizes recent steps and checkpoints ({br.get('steps')}, {br.get('checkpoints')})")
+
+    # /api/config (Mac-only safe config editor)
+    cfg = app.get("/api/config")
+    vals = cfg.get("values") or {}
+    check("MAX_TEAMS" in vals and "TEAM_LOCAL_REPLAN" in vals, f"config API exposes editable settings ({sorted(vals)})")
+    orig_mt = vals.get("MAX_TEAMS", 3)
+    saved = app.post("/api/config", {"values": {"MAX_TEAMS": 2}})
+    check(saved.get("ok") and app.get("/api/config")["values"]["MAX_TEAMS"] == 2,
+          "config API updates herdr_loop_config.py safely")
+    app.post("/api/config", {"values": {"MAX_TEAMS": orig_mt}})
+
 
 GOALS = """# Goals
 ## Question
 Does the new loss $\\mathcal{L}_{new}$ beat the baseline on held-out data?
 ## What success looks like
 - A clear, replicated improvement, or a clear negative result.
+## Terms
+- **held-out data**: examples kept aside during training so accuracy reflects generalization.
 """
 MILESTONES = """# Milestones
 
@@ -421,8 +471,14 @@ def record_api_checks(app: App, toy: Path, fresh: Path) -> None:
     check(v.get("on") and [m["id"] for m in v["milestones"]] == ["M1", "M2"], "the record view lists the milestones")
     check(v["goals"].startswith("# Scientific objective") and (toy / "research" / "OBJECTIVE.md").exists()
           and not (toy / "research" / "GOALS.md").exists(), "the loop renamed GOALS.md to OBJECTIVE.md as it started")
-    check(b.get("status") == "supported" and "pre-registered" in b.get("badges", []),
-          f"base-acc is supported and pre-registered ({b.get('badges')})")
+    check(b.get("status") == "supported"
+          and {"pre-registered", "independently reviewed", "replicated"}.issubset(set(b.get("badges", []))),
+          f"base-acc is supported with all three badges ({b.get('badges')})")
+    exps = {e["id"]: e for e in v.get("experiments", [])}
+    check({"exp-1", "exp-2"}.issubset(set(exps)) and exps["exp-1"].get("preregistered"),
+          f"record_view exposes structured experiments ({sorted(exps)})")
+    check(any("held-out data" in t.get("term", "").lower() and t.get("example") == "" for t in v.get("terms", [])),
+          f"record_view parses glossary terms ({v.get('terms')})")
     ev = {e["ref"]: e for e in b.get("evidence", [])}
     check(ev.get("exp-1", {}).get("result", {}).get("hypothesis") == "the new loss helps"
           and ev.get("work/t1-coder-1.txt", {}).get("exists"), "evidence carries the experiment's details and files")
@@ -503,6 +559,19 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     pg.select_option("#sl-ver", "0")
     pg.wait_for_function("() => document.querySelector('#sl-ver').value === '0'", timeout=10000)
     pg.click(".sli:has-text('Where things stand')")
+    check(pg.locator("[data-slcmp]").is_visible() and pg.locator("[data-slexport]").is_visible(),
+          "changed slide offers Compare with previous version and Export HTML")
+    pg.click("[data-slcmp]")
+    pg.wait_for_selector(".slcmp .sldiff-box, .sldiff-box", timeout=5000)
+    check(pg.locator(".slcmp .slcmp-col").count() == 2 and pg.locator(".sldiff-box").is_visible(),
+          "slide diff shows side-by-side comparison and text changes")
+    pg.click("[data-slcmp]")
+    # standalone single-file HTML export endpoint
+    exp_url = f"http://127.0.0.1:{PORT}/api/slides/export?repo={urllib.request.quote(str(toy))}&t={app.token}"
+    with urllib.request.urlopen(exp_url, timeout=10) as er:
+        exp_cd, exp_html = er.headers.get("Content-Disposition") or "", er.read().decode("utf-8", errors="replace")
+    check("attachment" in exp_cd and "<section class=\"slide\"" in exp_html and ".dpage" in exp_html,
+          "standalone HTML slide export downloads a self-contained deck")
     pg.click('.dpage a.xlink[data-xclaim="base-acc"]')
     pg.wait_for_selector('#v-explorer:not([hidden]) .claim details[open] [data-challenge], #v-explorer:not([hidden]) .claim details[open] .trail',
                          timeout=10000)
@@ -608,6 +677,13 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.reload()
     pg.wait_for_selector("#chat:not([hidden]) #chat-msgs .cm:has-text('What does this slide mean')", timeout=20000)
     check(True, "you can go back to an earlier conversation, and the chat stays open across reloads")
+    # pedagogical quick-action chips & Plain / Technical depth toggle
+    check(pg.locator("#chat-chips .qchip").count() >= 2, "the Advisor shows pedagogical quick-action chips")
+    pg.click("#depth-tech")
+    check(pg.locator("#depth-tech").get_attribute("aria-pressed") == "true", "Technical depth toggle activates")
+    t_tech = ask("Give me the exact numbers.").inner_text()
+    check("Depth: technical." in t_tech, "Technical depth is forwarded to the Research Advisor")
+    pg.click("#depth-plain")
     # a project with no loop running: drafts wait for it
     pg.click(f'button.proj[data-proj="{fresh}"]')
     pg.wait_for_function("() => !document.querySelector('#chat-msgs .cm:not(.empty)')", timeout=10000)
@@ -743,6 +819,44 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.click("#tab-overview")
     card = pg.locator("#reqs .rq").first
     card.wait_for(timeout=20000)
+    # Project Brief (auto-refreshed after checkpoints, clear model badge, Settings model switch, manual Refresh, Ask Advisor)
+    pg.wait_for_selector("#briefing-slot .briefing", timeout=10000)
+    pg.wait_for_function("() => (document.querySelector('#briefing-slot') || {}).textContent?.includes('Recent progress')", timeout=30000)
+    br_txt = pg.locator("#briefing-slot").text_content() or ""
+    check("Project Brief" in br_txt and "Recent progress" in br_txt and "Sticking points" in br_txt
+          and "Coming next" in br_txt and "Claude Code" in br_txt,
+          f"Project Brief auto-refreshes after checkpoints with structured sections and clear model badge ({br_txt[:140]!r})")
+    pg.click("#briefing-slot [data-ask='briefing']")
+    check("About the Project Brief" in pg.locator("#chat-about").inner_text() and pg.locator("#chat").is_visible(),
+          "Ask Advisor on Project Brief attaches the brief to the Advisor")
+    pg.click("#chat-about-x")
+    pg.click("#chat-close")
+    hb_txt = pg.locator("#health-bar").inner_text() if pg.locator("#health-bar").is_visible() else ""
+    check("Dual-reviewed" not in hb_txt and "First-pass OK" not in hb_txt,
+          f"Run Health stays quiet about routine stats ({hb_txt!r})")
+    hb_clean = pg.evaluate("() => { renderHealth({health: {steps_total: 10, dual_reviewed: 10, single_reviewed: 0, checkpoint_waiters: [], long_turns: []}}); return document.querySelector('#health-bar').hidden; }")
+    hb_warn = pg.evaluate("() => { renderHealth({health: {steps_total: 10, dual_reviewed: 9, single_reviewed: 1, checkpoint_waiters: [], long_turns: []}}); const b = document.querySelector('#health-bar'); return !b.hidden && b.innerText.includes('1 single-reviewed'); }")
+    pg.evaluate("() => { if (ST && ST.state) renderHealth(ST.state); }")
+    check(hb_clean and hb_warn, "Run Health strip hides when healthy and surfaces warnings only when there is a problem")
+    # Global Search (Cmd-K / Search button) & Settings dialog (including independent BRIEFING_MODEL selector)
+    pg.click("#search-btn")
+    pg.wait_for_selector("#search-dlg[open]", timeout=5000)
+    pg.fill("#search-q", "baseline")
+    pg.wait_for_selector("#search-res .s-hit", timeout=10000)
+    check(pg.locator("#search-res .s-hit").count() >= 2, "Global Search finds hits across milestones, claims, and slides")
+    pg.locator("#search-res .s-hit").first.click()
+    pg.wait_for_function("() => !document.querySelector('#search-dlg').open", timeout=5000)
+    pg.click("#tab-overview")
+    pg.click("#settings-btn")
+    pg.wait_for_selector("#settings-dlg[open] select[data-setk='BRIEFING_MODEL']", timeout=5000)
+    pg.select_option("#settings-dlg select[data-setk='BRIEFING_MODEL']", "Codex")
+    pg.click("#settings-form button[type='submit']")
+    pg.wait_for_function("() => !document.querySelector('#settings-dlg').open", timeout=5000)
+    pg.click("#briefing-slot [data-brief-refresh]")
+    pg.wait_for_function("() => (document.querySelector('#briefing-slot') || {}).innerText?.includes('synthesized by codex')", timeout=30000)
+    check("Codex" in pg.locator("#briefing-slot .br-meta").inner_text(),
+          "switching Project Brief model in Settings updates manual Refresh to use Codex and shows it clearly")
+    app.post("/api/config", {"values": {"BRIEFING_MODEL": ""}})
     ctx = card.locator(".ctx").inner_text()
     check("team t1" in ctx and "baseline" in ctx and "M1" in ctx and "Do baseline well" in ctx,
           f"a request shows its context: the team, its workstream, milestone and directive ({ctx!r})")
@@ -762,57 +876,80 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     check(pg.locator("#reqs .rq").count() == 1, "the question stays open after a follow-up")
     pg.screenshot(path=str(out / "requests.png"))
 
-    # standing orders: add, edit (a replacement), a milestone order, cancel
-    pg.click("#order-add")
-    pg.fill("#of-when", "the ablation shows a clear drop")
-    pg.select_option("#of-then", "notify")
-    pg.click("#of-save")
-    pg.wait_for_selector("#orders li:has-text('the ablation shows a clear drop')", timeout=10000)
-    first = pg.locator("#orders li").first.locator("strong").inner_text()
-    pg.click(f'[data-oedit="{first}"]')
-    check(pg.input_value("#of-when") == "the ablation shows a clear drop" and pg.input_value("#of-then") == "notify",
-          "editing an order fills the form with it")
-    pg.select_option("#of-then", "pause")
-    pg.click("#of-save")
-    pg.wait_for_selector("#orders li:has-text('then pause')", timeout=10000)
-    hist = pg.locator("#orders-old").text_content()
-    check("replaced by" in hist and pg.locator("#orders li").count() == 1, f"an edit replaces the order ({hist!r})")
-    pg.click("#order-add")
-    pg.select_option("#of-kind", "milestone_done")
-    pg.select_option("#of-ms", "M2")
-    pg.select_option("#of-then", "notify")
-    pg.click("#of-save")
-    pg.wait_for_selector("#orders li:has-text('when M2 is done')", timeout=10000)
-    mid = pg.locator("#orders li:has-text('when M2 is done') strong").inner_text()
-    pg.click(f'[data-cancel="{mid}"]')
-    pg.wait_for_function(f"() => !document.querySelector('[data-cancel=\"{mid}\"]')", timeout=10000)
-    check("cancelled by you" in pg.locator("#orders-old").text_content(), "a cancelled order moves to the earlier orders")
-    pg.click("#order-add")
-    pg.select_option("#of-kind", "step_done")
-    pg.select_option("#of-then", "notify")
-    pg.click("#of-save")
-    pg.wait_for_selector("#orders li:has-text('after the next step')", timeout=10000)
+    # scheduled triggers & watchpoints: custom watchpoint modal, Explorer milestone trigger, Schedule menu preset
+    pg.click("#schedmenu > summary")
+    pg.click("#watch-add")
+    pg.wait_for_selector("#watch-dlg[open]", timeout=5000)
+    pg.fill("#wf-when", "the ablation shows a clear drop")
+    pg.select_option("#wf-then", "pause")
+    pg.click("#watch-form button[type='submit']")
+    pg.wait_for_selector("#triggers-bar:not([hidden]) .trig-pill:has-text('the ablation shows a clear drop')", timeout=10000)
+    first_oid = pg.locator("#triggers-bar .trig-pill").first.get_attribute("data-oid")
+    pg.click(f'#triggers-bar [data-cancel="{first_oid}"]')
+    pg.wait_for_selector("#triggers-bar[hidden]", state="attached", timeout=10000)
+    check(True, "custom watchpoints appear as dismissible pills in the header bar and cancel cleanly")
 
-    # notes: add and remove
-    pg.fill("#note-text", "Report three seeds for every number.")
-    pg.click("#note-form button")
-    pg.wait_for_selector("#notes li:has-text('three seeds')", timeout=10000)
-    check("by you" in pg.locator("#notes li").first.inner_text(), "a note shows who added it")
-    pg.click("[data-note-rm]")
+    # milestone trigger right in Explorer
+    pg.click("#tab-explorer")
+    pg.click('[data-xsel="M2"]')
+    pg.wait_for_selector(".ms-trig > summary", timeout=10000)
+    pg.click(".ms-trig > summary")
+    pg.click('[data-mstrig="M2:notify"]')
+    pg.wait_for_selector(".xh .trig-pill:has-text('Notify when done')", timeout=10000)
+    ms_oid = pg.locator(".xh .trig-pill").first.get_attribute("data-oid")
+    pg.click(f'.xh [data-cancel="{ms_oid}"]')
+    pg.wait_for_selector(".ms-trig", timeout=10000)
+    check(True, "milestone completion triggers can be set and cancelled directly in Explorer")
+    pg.click("#tab-overview")
+
+    # header Schedule menu: Notify after next step (will fire when we answer the coder's question below)
+    pg.click("#schedmenu > summary")
+    pg.click('[data-sched="step_done:notify"]')
+    pg.wait_for_selector("#triggers-bar:not([hidden]) .trig-pill:has-text('Notify after next step')", timeout=10000)
+    check(True, "Schedule menu sets a one-click trigger pill")
+
+    # Standing Rules: paste 2 bullets -> 2 separate cards, edit, pause/resume (hides from NOTES.md), Markdown edit, remove
+    pg.fill("#note-text", "- **Seeds:** Report three seeds for every number.\n- **Split:** Never touch the held-out split during tuning.")
+    pg.click("#note-form button[type='submit']")
+    pg.wait_for_function("() => document.querySelectorAll('#notes .rule-card').length === 2", timeout=10000)
+    check("by you" in pg.locator("#notes .rule-card").first.inner_text()
+          and pg.locator("#notes .rule-card strong", has_text="Seeds").count() == 1,
+          "pasting multiple bullets creates separate Markdown-rendered Standing Rule cards")
+    pg.click('[data-note-edit="1"]')
+    pg.wait_for_selector("#dlg[open]", timeout=5000)
+    pg.fill("#dlg-input", "**Seeds:** Report five seeds for every number.")
+    pg.click("#dlg-ok")
+    pg.wait_for_selector("#notes .rule-card:has-text('five seeds')", timeout=10000)
+    check(True, "individual standing rules can be edited in place")
+    pg.click('[data-note-pause="1"]')
+    pg.wait_for_selector("#notes-paused-box:not([hidden])", timeout=10000)
+    check(pg.locator("#notes .rule-card").count() == 1
+          and "five seeds" not in (toy / ".herdr-loop" / "NOTES.md").read_text(),
+          "pausing a rule hides it from NOTES.md so agents stop seeing it")
+    pg.click("#notes-paused-sum")
+    pg.click('[data-note-resume="1"]')
+    pg.wait_for_function("() => document.querySelectorAll('#notes .rule-card').length === 2", timeout=10000)
+    check("five seeds" in (toy / ".herdr-loop" / "NOTES.md").read_text(), "resuming a paused rule restores it to NOTES.md")
+    pg.click("#notes-md-btn")
+    pg.wait_for_selector("#dlg[open]", timeout=5000)
+    pg.fill("#dlg-input", "# Standing instructions from the human\n\n- **Only rule:** Keep logs tidy.\n")
+    pg.click("#dlg-ok")
+    pg.wait_for_function("() => document.querySelectorAll('#notes .rule-card').length === 1 && document.querySelector('#notes').innerText.includes('Keep logs tidy')", timeout=10000)
+    pg.click('[data-note-rm="1"]')
     pg.click("#dlg-ok")
     pg.wait_for_selector("#notes .none", timeout=10000)
-    check(True, "a note can be removed")
+    check(True, "Edit Markdown and selective removal both work cleanly")
 
-    # a message to the planner shows what it changed; the queued message can be withdrawn
-    pg.select_option("#to", "planner")
+    # Direct the Planner (no agent dropdown): shows what it changed; queued message appears inline and can be withdrawn
+    check(pg.locator("#to").count() == 0, "Direct the Planner targets the planner directly without an agent dropdown")
     pg.fill("#msg", "Please remind the planner to keep the ablation small.")
     pg.click("#send")
     pg.wait_for_selector("#convo .receipt li:has-text('queued a message')", timeout=60000)
     check(True, "the planner's reply lists what it changed")
-    pg.wait_for_selector("#queued-box:not([hidden]) li:has-text('Keep the ablation small')", timeout=10000)
-    pg.click("[data-untell]")
-    pg.wait_for_selector("#queued-box[hidden]", state="attached", timeout=10000)
-    check(True, "a queued message can be withdrawn")
+    pg.wait_for_selector("#planner-queued .qchip-tell:has-text('Keep the ablation small')", timeout=10000)
+    pg.click("#planner-queued [data-untell]")
+    pg.wait_for_function("() => !document.querySelector('#planner-queued .qchip-tell')", timeout=10000)
+    check(True, "a queued message shows inline and can be withdrawn")
     pg.screenshot(path=str(out / "instructions.png"))
 
     # the feed: steps with their milestones, checkpoints, the open question, filters, what's new
@@ -852,6 +989,7 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.screenshot(path=str(out / "fired.png"))
     pg.click("#reqs [data-key^='o:'] [data-ack]")
     pg.wait_for_selector("#reqs [data-key^='o:']", state="detached", timeout=10000)
+    pg.wait_for_selector(".fe:has-text('Standing order')", timeout=10000)
     check(pg.locator(".fe:has-text('Standing order')").count() >= 1, "a fired order is acknowledged, and is in the feed")
 
 
@@ -882,12 +1020,34 @@ def explorer_checks(pg, toy: Path, fresh: Path, out: Path) -> None:
     check("the held-out split is clean" in claim.locator(".cwhy").inner_text(), "a claim says why it's supported")
     claim.locator("summary").click()
     pg.wait_for_timeout(300)
-    check(claim.locator(".badge").count() == 1 and claim.locator(".katex").count() == 1,
-          "a claim shows its badge, and math in its statement")
+    check(claim.locator(".badge").count() == 3 and claim.locator(".katex").count() == 1,
+          "a claim shows its badges (pre-registered, independently reviewed, replicated), and math in its statement")
     items = claim.locator(".evid li").all_inner_texts()
     check(len(items) == 2 and items[0].startswith("Three seeds reach 90% on held-out data")
           and claim.locator(".evid li").first.locator(".src").count() == 2,
           f"evidence says what each source shows; two experiments that show the same thing share a line ({items})")
+    # file source preview inside modal
+    claim.locator(".src", has_text="document").first.click()
+    pg.wait_for_selector("#dlg[open] [data-preview-file]", timeout=5000)
+    pg.click("#dlg [data-preview-file]")
+    pg.wait_for_selector("#dlg.wide .prev-code", timeout=5000)
+    check("work/t1-coder-1.txt" in pg.locator("#dlg-title").inner_text()
+          and pg.locator("#dlg-body .prev-code").inner_text().strip() == "x",
+          "file source opens read-only artifact preview modal")
+    pg.click("#dlg-ok")
+    # universal glossary popover on a term from OBJECTIVE.md ## Terms
+    term_el = pg.locator(".xdetail .term").first
+    term_el.wait_for(timeout=5000)
+    term_el.click()
+    pg.wait_for_selector("#term-pop:not([hidden])", timeout=5000)
+    check("examples kept aside during training" in pg.locator("#term-pop").inner_text(),
+          "universal glossary popover shows the term definition from OBJECTIVE.md")
+    pg.locator(".xdetail h2.xh").click()
+    # collapsible visual argument map (Mermaid)
+    pg.locator("details.argmap > summary").click()
+    pg.wait_for_selector("details.argmap svg[id^='mmd']", timeout=20000)
+    check(True, "visual argument map renders a Mermaid diagram linking claims, findings, and criteria")
+    pg.locator("details.argmap > summary").click()
     claim.locator(".src", has_text="experiment").first.click()
     pg.wait_for_selector("#dlg[open]")
     check("Hypothesis" in pg.locator("#dlg-body").inner_text(), "a source's tag opens it: the experiment and its hypothesis")
@@ -934,6 +1094,19 @@ def explorer_checks(pg, toy: Path, fresh: Path, out: Path) -> None:
           "the scientific objective renders, with math")
     pg.click('[data-xsel="decisions"]')
     check(pg.locator(".decisions li").count() >= 2, "your decisions are listed")
+    pg.click('[data-xsel="experiments"]')
+    pg.wait_for_selector(".exp-card", timeout=5000)
+    exp_txt = pg.locator(".exp-card").first.inner_text().lower()
+    check(pg.locator(".exp-card").count() >= 2 and "predicted" in exp_txt and "observed" in exp_txt,
+          "Explorer Experiments tab lists Predict -> Observe experiment cards")
+    pg.click('[data-expf="prereg"]')
+    check(pg.locator(".exp-card").count() >= 2, "Pre-registered filter shows pre-registered experiments")
+    if pg.locator(".exp-card [data-preview-commit]").count():
+        pg.locator(".exp-card [data-preview-commit]").first.click()
+        pg.wait_for_selector("#dlg.wide .diff-view", timeout=5000)
+        check(True, "clicking an experiment's commit opens a read-only diff preview")
+        pg.click("#dlg-ok")
+    pg.click('[data-expf="all"]')
     pg.click(f'button.proj[data-proj="{fresh}"]')
     pg.wait_for_selector("#explorer h2:text('Set up the scientific objective and milestones')", timeout=10000)
     check(pg.locator("#explorer .choice").count() == 3, "a project without a record offers three ways to set one up")

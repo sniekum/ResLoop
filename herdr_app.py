@@ -181,6 +181,67 @@ def static_file(base: Path, rel: str):
     return f
 
 
+def project_text_preview(repo: Path, rel_path: str, max_bytes: int = 60_000) -> dict:
+    """Read-only preview of a text/code/Markdown/image file inside a project (never escaping repo, never in .git)."""
+    root = repo.resolve()
+    rel_clean = str(rel_path or "").strip().lstrip("/")
+    if not rel_clean:
+        raise FileNotFoundError("empty path")
+    f = (root / rel_clean).resolve()
+    if not str(f).startswith(str(root) + os.sep):
+        raise FileNotFoundError(rel_clean)
+    parts = f.relative_to(root).parts
+    if ".git" in parts or not f.is_file():
+        raise FileNotFoundError(rel_clean)
+    name_low = f.name.lower()
+    if name_low == ".env" or name_low.startswith(".env.") or f.suffix.lower() in (".pem", ".key", ".p12", ".pfx"):
+        raise PermissionError("sensitive file hidden from preview")
+    size = f.stat().st_size
+    if f.suffix.lower() in IMAGE_TYPES:
+        return {"kind": "image", "path": H.rel(f, root), "size": size}
+    with open(f, "rb") as fp:
+        raw = fp.read(max_bytes + 1)
+    truncated = len(raw) > max_bytes
+    raw = raw[:max_bytes]
+    if b"\x00" in raw[:4096]:
+        return {"kind": "binary", "path": H.rel(f, root), "size": size, "content": ""}
+    return {
+        "kind": "file",
+        "path": H.rel(f, root),
+        "ext": f.suffix.lower(),
+        "size": size,
+        "truncated": truncated,
+        "markdown": f.suffix.lower() in (".md", ".markdown"),
+        "content": raw.decode("utf-8", "replace"),
+    }
+
+
+def project_fingerprint(repo: Path) -> dict:
+    """Cheap stat()-only change fingerprint for SSE live ticks (zero subprocesses)."""
+    def sig(p: Path) -> str:
+        try:
+            st = p.stat()
+            return f"{int(st.st_mtime_ns)}:{st.st_size}"
+        except OSError:
+            return "0"
+
+    root = repo / H.LOOP
+    rec = repo / H.RECORD_DIR
+    live = live_info(repo)
+    return {
+        "state": f"{live['pid'] if live else 0}:{sig(root / 'state.json')}:{sig(root / 'NOTES.md')}",
+        "record": ":".join(sig(p) for p in (
+            rec / "MILESTONES.md", rec / "OBJECTIVE.md", rec / "GOALS.md",
+            rec / "claims.jsonl", rec / "findings.jsonl", rec / "decisions.jsonl",
+            rec / "progress.json", root / "record-pending.json", repo / H.RESULTS_FILE,
+        )),
+        "feed": sig(root / "feed.jsonl"),
+        "briefing": f"{sig(root / 'briefing.json')}:{sig(root / 'briefing.busy')}",
+        "slides": f"{sig(root / 'slides' / 'versions.jsonl')}:{sig(root / 'slides' / 'deck.html')}",
+        "chat": sig(chat_file(repo)),
+    }
+
+
 def project_image(repo: Path, rel: str) -> Path:
     """An image inside a project, for the page to show (never outside it, never in .git)."""
     root = repo.resolve()
@@ -291,7 +352,9 @@ def project_summary(repo: Path) -> dict:
         mark_up(repo)
         try:
             s = ask(Path(info["sock"]), "status", [], timeout=3).get("status") or {}
-            d.update(running=True, starting=bool(s.get("starting")), pending=len(s.get("pending") or []),
+            d.update(running=True, starting=bool(s.get("starting")),
+                     pending=len(s.get("pending") or []) + len(s.get("review_errors") or []),
+                     review_errors=len(s.get("review_errors") or []),
                      paused=bool(s.get("paused")), stopping=bool(s.get("stopping")), phase=s.get("phase"),
                      teams=[t["id"] for t in s.get("teams", [])], run=s.get("run"),
                      checkpoint=bool(s.get("checkpoint")))
@@ -449,17 +512,26 @@ CHAT_LOCK = threading.Lock()
 CHAT_RUNS: dict = {}  # "<repo key>/<thread id>" -> {"proc": Popen or None, "stopped": bool}
 CHAT_DRAFT = re.compile(r"^[ \t>*_`-]*(SLIDES|PLANNER):[ \t]*(.+?)[ \t*_`]*$", re.M)
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
-CHAT_INTRO = """# A question about a research project
+CHAT_INTRO = """# Research Advisor (read-only) for a research project
 
-You're helping a researcher keep track of their own research project. AI agents run it with Sloop: a planner sets \
-the plan, and teams (a coder with a bug reviewer and a science reviewer) take steps toward it. At checkpoints the \
-reviewers assess progress and the planner re-plans. Answer the researcher's questions from what's in this folder.
+You're the researcher's **read-only Research Advisor**, helping them understand, critique, and steer an ongoing \
+research project run by AI agents with Sloop. A planner sets the plan, and teams (coder + bug reviewer + science \
+reviewer) take steps toward it. At checkpoints the reviewers assess progress and the planner re-plans. Answer from \
+what's actually in this folder.
 
-**You can read this folder but not change it.** Don't edit, create or delete files, and don't run anything that writes.
+**You can read this folder but not change it — and you do not steer the loop directly.** Don't edit, create or \
+delete files, and don't run anything that writes.
+
+Pedagogical stance:
+- **Ground abstract ideas** in the concrete running examples in `research/OBJECTIVE.md` whenever they exist.
+- **Think critically when asked to red-team or advise on a decision:** name hidden assumptions, confounds, \
+missing controls, pre-mortem failure modes, and the single cheapest experiment that would settle a doubt.
+- **Be honest about uncertainty and reviewer disagreements:** check `.herdr-loop/steps/` and `.herdr-loop/checkpoints/` \
+for dissent or overruled concerns, not just the final summary.
 
 Where things are, when they exist:
 - `research/OBJECTIVE.md` (`research/GOALS.md` in older projects) and `research/MILESTONES.md`: the scientific \
-objective and the milestones.
+objective, running examples, glossary terms, and milestones.
 - `research/CLAIMS.md`: the claims, with their status and evidence (details in `research/claims.jsonl`). \
 `research/decisions.jsonl`: the researcher's decisions.
 - `.herdr-loop/NOTEBOOK.md`: the planner's summary at the last checkpoint. `.herdr-loop/PLAN.md`: the plan. \
@@ -467,12 +539,13 @@ objective and the milestones.
 - `.herdr-loop/feed.jsonl`: what happened, one line per step, checkpoint, question and answer.
 - `.herdr-loop/steps/NNNN/` and `.herdr-loop/checkpoints/cNN/`: reports and reviews (older ones are archived in \
 `.herdr-loop/archive/`).
-- `.herdr-loop/results.jsonl`: the experiment registry.
+- `.herdr-loop/results.jsonl`: the experiment registry (including pre-registered hypotheses and expected outcomes).
 - `.herdr-loop/slides/deck.html`: the slides, which a reporter agent keeps (one `<section>` per slide).
 
-When they ask for a change, don't make it: draft it for them to send, as a line at the very end of your reply.
+When the researcher wants a change to happen in the running loop, don't make it yourself: draft it for them to send \
+with one click, as a line at the very end of your reply:
 - A change to the slides: `SLIDES: <the change, as a request to the reporter>`
-- A change to the scientific objective, the milestones or the direction of the work, or anything else the agents should do: \
+- A change to the scientific objective, milestones, or direction of work: \
 `PLANNER: <a message to the planner, in the researcher's voice>`
 
 One line per draft. They see each draft and decide whether to send it."""
@@ -642,6 +715,12 @@ def chat_prompt(th: dict, first: bool) -> str:
                 f"**{'The researcher' if m['who'] == 'you' else m['who']}:**\n{m['text']}" for m in earlier))
     if q.get("looking"):
         parts.append(f"They're looking at {q['looking']} in the app.")
+    if q.get("depth") == "technical":
+        parts.append("Explanation depth: **Technical** — include exact metrics, equations, statistical checks, file "
+                     "paths, and implementation/method details where relevant.")
+    elif q.get("depth") == "plain":
+        parts.append("Explanation depth: **Plain** — lead with intuition, plain language, and concrete running "
+                     "examples; keep code and file paths minimal unless directly asked.")
     if q.get("about"):  # an item they pressed Ask on, or text they selected
         parts.append(f"They're asking about {q['about']['label']}. What the app shows of it:\n\n"
                      + q["about"]["detail"])
@@ -759,7 +838,11 @@ def chat_post(repo: Path, body: dict) -> dict:
                 return {"ok": False, "msg": "Still waiting for the last reply."}
             now = time.time()
             ed = body.get("editor") if mode == "record" and isinstance(body.get("editor"), dict) else {}
+            depth = str(body.get("depth") or "").lower()
+            if depth not in ("plain", "technical"):
+                depth = ""
             th["msgs"] += [{"who": "you", "text": text, "t": now, "looking": str(body.get("looking") or "")[:300],
+                            **({"depth": depth} if depth else {}),
                             "editor": {k: str(ed.get(k) or "")[:40000] for k in ("goals", "milestones") if ed.get(k)},
                             **({"about": about} if about["label"] else {})},
                            {"who": model, "text": "", "t": now, "busy": True}]
@@ -946,6 +1029,53 @@ def save_conf(c: dict) -> None:
     os.chmod(app_conf_file(), 0o600)
 
 
+BRIEF_LOCK = threading.Lock()
+BRIEF_RUNS: dict = {}  # loop_key -> {"proc": Popen|None, "stopped": bool, "model": str}
+
+
+def briefing_post(repo: Path, body: dict) -> dict:
+    """Start or stop an on-demand read-only Project Brief synthesis."""
+    op = str(body.get("op") or "refresh")
+    key = H.loop_key(repo)
+    if op == "stop":
+        with BRIEF_LOCK:
+            run = BRIEF_RUNS.get(key)
+            if run:
+                run["stopped"] = True
+                p = run.get("proc")
+            else:
+                p = None
+        if p and p.poll() is None:
+            kill_group(p, signal.SIGTERM)
+        return {"ok": True}
+    if op != "refresh":
+        return {"ok": False, "msg": "unknown briefing op"}
+    model_override = str(body.get("model") or "").strip()
+    chosen, _, eff_name, _ = H.resolve_briefing_model(model_override)
+    if not chosen or not chosen.get("ok"):
+        return {"ok": False, "msg": f"Briefing model '{eff_name}' isn't available on PATH."}
+    with BRIEF_LOCK:
+        if key in BRIEF_RUNS or H.is_briefing_busy(repo):
+            return {"ok": True, "busy": True, "model": eff_name}
+        BRIEF_RUNS[key] = {"proc": None, "stopped": False, "model": chosen["name"]}
+
+    def worker() -> None:
+        try:
+            H.generate_briefing(
+                repo, trigger="manual", model_override=model_override, env=child_env(),
+                on_proc=lambda p: BRIEF_RUNS.get(key, {}).update(proc=p),
+                is_stopped=lambda: bool(BRIEF_RUNS.get(key, {}).get("stopped")),
+            )
+        except Exception:
+            log_error(traceback.format_exc())
+        finally:
+            with BRIEF_LOCK:
+                BRIEF_RUNS.pop(key, None)
+
+    threading.Thread(target=worker, daemon=True, name="briefing").start()
+    return {"ok": True, "busy": True, "model": chosen["name"]}
+
+
 def make_handler(conf: dict):
     token = conf["token"]
     page_file = HERE / "web" / "index.html"
@@ -973,7 +1103,8 @@ def make_handler(conf: dict):
 
         def _host_ok(self) -> bool:  # blocks DNS-rebinding tricks
             host = self.headers.get("Host", "")
-            return host in (f"127.0.0.1:{self.server.server_address[1]}", f"localhost:{self.server.server_address[1]}")
+            port = self.server.server_address[1]
+            return host in (f"127.0.0.1:{port}", f"localhost:{port}")
 
         def _origin_ok(self) -> bool:
             o = self.headers.get("Origin")
@@ -1000,6 +1131,11 @@ def make_handler(conf: dict):
                     return self._send(200, html.encode(), "text/html; charset=utf-8")
                 if u.path == "/ws/term":
                     return self.terminal(q)
+                if u.path == "/api/config":  # safe settings editor for herdr_loop_config.py
+                    return self._json(H._config.editable_config())
+                if u.path == "/api/events":  # Server-Sent Events stream of lightweight file fingerprints
+                    repo = known_project(q.get("repo", "")) if q.get("repo") else None
+                    return self.sse_events(repo)
                 if u.path == "/api/ping":
                     return self._json({"ok": True, "pid": os.getpid()})
                 if u.path == "/api/overview":
@@ -1026,6 +1162,46 @@ def make_handler(conf: dict):
                     return self._json(H.record_view(known_project(q.get("repo", ""))))
                 if u.path == "/api/slides":  # the Slides tab (from files)
                     return self._json(H.slides_view(known_project(q.get("repo", "")), int(q.get("v") or 0)))
+                if u.path == "/api/slides/export":  # standalone single-file HTML slide deck download
+                    try:
+                        fname, doc = H.export_slides_html(known_project(q.get("repo", "")), int(q.get("v") or 0))
+                    except FileNotFoundError:
+                        return self._send(404, b"no slides to export", "text/plain")
+                    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", fname) or "slides.html"
+                    body = doc.encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Disposition", f'attachment; filename="{safe_name}"')
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.send_header("Referrer-Policy", "no-referrer")
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if u.path == "/api/briefing":  # independent read-only Project Brief + staleness & model info
+                    repo = known_project(q.get("repo", ""))
+                    res = H.briefing_view(repo, float(q.get("since") or 0))
+                    with BRIEF_LOCK:
+                        run = BRIEF_RUNS.get(H.loop_key(repo))
+                    if run:
+                        res["busy"] = True
+                        res["busy_model"] = run.get("model") or res.get("busy_model") or ""
+                    return self._json(res)
+                if u.path == "/api/search":  # global cross-project search (Cmd-K)
+                    return self._json(H.search_project(known_project(q.get("repo", "")), q.get("q", ""),
+                                                       int(q.get("limit") or 40)))
+                if u.path == "/api/preview":  # read-only artifact file or git commit diff preview
+                    repo = known_project(q.get("repo", ""))
+                    kind, ref = q.get("kind", "file"), q.get("ref", "")
+                    try:
+                        if kind == "commit":
+                            return self._json(H.commit_diff(repo, ref))
+                        return self._json(project_text_preview(repo, ref))
+                    except FileNotFoundError:
+                        return self._send(404, b"not found", "text/plain")
+                    except PermissionError as e:
+                        return self._json({"ok": False, "msg": str(e)}, 403)
                 if u.path == "/api/feed":  # the Research Feed (from files)
                     return self._json(H.feed_view(known_project(q.get("repo", "")), q.get("team", ""),
                                                   q.get("kind", ""), q.get("milestone", ""),
@@ -1056,6 +1232,10 @@ def make_handler(conf: dict):
             path = urlsplit(self.path).path
             try:
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+                if path == "/api/config":
+                    updated = H._config.update_user_config(body.get("values") if isinstance(body.get("values"), dict) else body)
+                    H.reload_config()
+                    return self._json({"ok": True, **updated})
                 if path == "/api/projects/add":
                     repo = add_project(str(body.get("path", "")))
                     return self._json({"ok": True, "path": str(repo)})
@@ -1074,6 +1254,8 @@ def make_handler(conf: dict):
                     return self._json({"ok": True})
                 if path == "/api/chat":
                     return self._json(chat_post(repo, body))
+                if path == "/api/briefing":
+                    return self._json(briefing_post(repo, body))
                 if path == "/api/record/parse":  # the record editor: Markdown -> milestones, and any problem
                     return self._json(H.milestones_parts(str(body.get("text", ""))))
                 if path == "/api/record/save":
@@ -1095,6 +1277,35 @@ def make_handler(conf: dict):
             except Exception as e:
                 log_error(traceback.format_exc())
                 return self._json({"ok": False, "msg": f"error: {e}"}, 500)
+
+        # ── lightweight SSE change stream (replaces noisy fixed polling across tabs) ──
+        def sse_events(self, repo) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "keep-alive")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.close_connection = True
+            prev = None
+            started, last_ping = time.time(), time.time()
+            try:
+                while time.time() - started < 300:
+                    fp = project_fingerprint(repo) if repo else {"projects": len(project_paths())}
+                    if fp != prev:
+                        msg = f"event: tick\ndata: {json.dumps(fp)}\n\n".encode("utf-8")
+                        self.wfile.write(msg)
+                        self.wfile.flush()
+                        prev = fp
+                        last_ping = time.time()
+                    elif time.time() - last_ping >= 15:
+                        self.wfile.write(b": ping\n\n")
+                        self.wfile.flush()
+                        last_ping = time.time()
+                    time.sleep(1.2)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
 
         # ── a live terminal: WebSocket <-> pty running `herdr agent attach` ──
         def terminal(self, q: dict) -> None:
@@ -1212,8 +1423,6 @@ def ping(port: int, token: str) -> bool:
 def start_server(conf: dict) -> AppServer:
     base = int(H.APP_PORT or 8765)
     ports = [base] + [base + i for i in range(1, 20)]
-    if conf.get("port") and conf["port"] not in ports:
-        ports.insert(0, conf["port"])
     srv = None
     for port in ports:
         try:

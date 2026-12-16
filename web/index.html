@@ -29,66 +29,65 @@
     <div class="title"><h1 id="pname"></h1><span id="state" class="state"></span><span id="sub" class="sub"></span></div>
     <div class="controls" id="controls">
      <button id="pause">Pause</button>
-     <button id="replan" title="Run a checkpoint after the teams' current steps">Re-plan now</button>
+     <details class="menu" id="schedmenu"><summary>Schedule</summary><div>
+      <button type="button" id="replan" title="Merge teams, apply pending record changes, re-plan, and update slides after the current steps">Run checkpoint after current steps</button>
+      <hr class="menu-sep">
+      <button type="button" data-sched="next_checkpoint:pause">Pause after next checkpoint</button>
+      <button type="button" data-sched="next_checkpoint:stop">Stop after next checkpoint</button>
+      <button type="button" data-sched="step_done:pause">Pause after next step</button>
+      <button type="button" data-sched="step_done:notify">Notify after next step</button>
+      <hr class="menu-sep">
+      <button type="button" id="watch-add">Custom watchpoint…</button></div></details>
      <details class="menu" id="stopmenu"><summary>Stop</summary><div>
       <button id="stop">Stop after the current turns</button>
       <button id="stopnow" class="danger">Stop now</button></div></details>
     </div>
-    <div class="controls" id="controls-off"><button class="quiet" id="reveal">Show in Finder</button></div>
+    <div class="controls" id="controls-off">
+     <button class="quiet" id="search-btn" title="Search milestones, claims, experiments, feed and slides (⌘K)">Search</button>
+     <button class="quiet" id="settings-btn" title="Edit Sloop settings (herdr_loop_config.py)">Settings</button>
+     <button class="quiet" id="reveal">Show in Finder</button>
+    </div>
    </header>
    <nav class="tabs" role="tablist">
-    <button role="tab" id="tab-overview" aria-selected="true">Overview</button>
+    <button role="tab" id="tab-overview" aria-selected="true">Command Center</button>
     <button role="tab" id="tab-explorer" aria-selected="false">Explorer</button>
     <button role="tab" id="tab-slides" aria-selected="false">Slides</button>
     <button role="tab" id="tab-agents" aria-selected="false">Agents</button>
-    <button id="chat-toggle" class="chat-toggle" aria-pressed="false" title="Ask a model about this project">Chat</button>
+    <button id="chat-toggle" class="chat-toggle" aria-pressed="false" title="Open the read-only Research Advisor">Advisor</button>
    </nav>
    <div class="pbody">
    <div id="v-overview" class="view">
     <div id="banners"></div>
+    <div id="briefing-slot"></div>
     <div id="dash" hidden>
-     <section id="requests" class="requests"><h2>Requests <span id="req-count" class="hint"></span></h2><div id="reqs"></div></section>
+     <section id="requests" class="requests" hidden><h2>Requests <span id="req-count" class="hint"></span></h2><div id="reqs"></div></section>
+     <div id="health-bar" class="health-bar" hidden></div>
+     <div id="triggers-bar" class="triggers-bar" hidden></div>
      <div class="cols">
       <div>
-       <section><h2>Teams</h2><div id="planner" class="planner"></div><div id="teams"></div></section>
-       <section><h2>Checkpoints</h2><div id="cps"></div></section>
+       <section><h2>Teams</h2><div id="planner" class="planner"></div><div id="planner-queued"></div><div id="teams"></div></section>
+       <section><details id="cps-box"><summary><strong>Checkpoints</strong></summary><div id="cps"></div></details></section>
        <section><details><summary><strong>Activity log</strong></summary><div id="events" class="events"></div></details></section>
       </div>
-      <div>
-       <section id="instr"><h2>Instructions</h2>
-        <p class="hint">What you've told the loop, and what it did about it.</p>
-        <h3>Messages</h3>
-        <div id="convo" class="convo"></div>
+      <div class="rcol">
+       <section id="instr"><h2>Direct the Planner</h2>
+        <p class="hint">Redirect the plan, reprioritize workstreams, or send guidance to a team.</p>
         <form id="composer">
-         <div class="row"><label for="to">To</label><select id="to"></select></div>
-         <textarea id="msg" rows="3" placeholder="Ask or instruct in plain words, e.g. “stop once the new model beats the baseline”"></textarea>
-         <div class="row end"><span id="busy" class="busy">The planner can act on requests; other agents just reply.</span>
+         <textarea id="msg" rows="2" placeholder="Tell the planner what to change, e.g. “focus on the baseline” or “try approach B in parallel”"></textarea>
+         <div class="row end"><span id="busy" class="busy"></span>
           <button type="submit" class="primary" id="send">Send</button></div>
         </form>
-        <h3>Standing orders <button type="button" class="quiet" id="order-add">Add an order…</button></h3>
-        <div class="hint">Conditions the loop acts on when they come true. Each one fires once.</div>
-        <div id="orders"></div>
-        <form id="order-form" class="subform" hidden>
-         <div class="row"><label for="of-kind">When</label><select id="of-kind">
-          <option value="when">a condition is true (the agents check it at every step)</option>
-          <option value="next_checkpoint">at the next checkpoint</option>
-          <option value="step_done">after the next step</option>
-          <option value="directive_done">when a team next finishes its directive</option>
-          <option value="milestone_done">when a milestone is done</option></select></div>
-         <input type="text" id="of-when" placeholder="e.g. the new model beats the baseline on the held-out set">
-         <div class="row" id="of-ms-row" hidden><label for="of-ms">Milestone</label><select id="of-ms"></select></div>
-         <div class="row"><label for="of-then">Then</label><select id="of-then">
-          <option value="pause">pause the loop</option><option value="notify">notify me</option>
-          <option value="stop">stop the loop</option><option value="checkpoint">re-plan (run a checkpoint)</option></select></div>
-         <div class="row end"><span class="busy" id="of-busy"></span><button type="button" id="of-cancel">Cancel</button><button type="submit" class="primary" id="of-save">Add order</button></div>
-        </form>
-        <details id="orders-old-box" hidden><summary>Earlier orders</summary><div id="orders-old"></div></details>
-        <h3>Notes for every agent</h3>
-        <div class="hint">Standing instructions every agent re-reads with its next task.</div>
+        <div id="convo" class="convo"></div>
+       </section>
+       <section id="rules-sec">
+        <div class="sec-head"><h2>Standing Rules</h2><button type="button" class="quiet" id="notes-md-btn">Edit Markdown</button></div>
+        <p class="hint">Persistent rules every agent follows on every task.</p>
         <div id="notes"></div>
-        <form id="note-form" class="row"><input type="text" id="note-text" placeholder="e.g. Always report three seeds" style="flex:1;min-width:200px"><button type="submit">Add note</button></form>
-        <div id="queued-box" hidden><h3>Waiting to be delivered</h3>
-         <div class="hint">One-off messages each agent gets with its next task.</div><div id="queued"></div></div>
+        <details id="notes-paused-box" class="paused-rules" hidden><summary id="notes-paused-sum">Paused rules</summary><div id="notes-paused"></div></details>
+        <form id="note-form" class="note-add">
+         <textarea id="note-text" rows="2" placeholder="Add a rule (e.g. **Seeds:** Always report 3 seeds). Paste multiple `- ` bullets to add separately."></textarea>
+         <div class="row end"><span class="hint">⌘↵ to add</span><button type="submit">Add rule</button></div>
+        </form>
        </section>
       </div>
      </div>
@@ -110,7 +109,7 @@
     <div class="agentsview">
      <div class="alist" id="alist"></div>
      <div class="tpane">
-      <div class="thead2"><h2 id="tname">Choose an agent</h2><span class="sub" id="tact"></span><span class="thint" id="thint"></span></div>
+      <div class="thead2"><h2 id="tname">Choose an agent</h2><span class="sub" id="tact"></span><span class="tag-acts" id="tag-acts"></span><span class="thint" id="thint"></span></div>
       <div class="holdbar" id="holdbar"></div>
       <div class="tframe" id="tframe">
        <div class="detached" id="detached" hidden><div class="box">
@@ -121,16 +120,24 @@
      </div>
     </div>
    </div>
-   <aside id="chat" class="chat" hidden aria-label="Chat about this project">
-    <div class="chat-head"><strong>Ask about this project</strong>
-     <button class="quiet" id="chat-new">New conversation</button><button class="quiet" id="chat-close" aria-label="Close the chat">✕</button></div>
+   <aside id="chat" class="chat" hidden aria-label="Research Advisor (read-only)">
+    <div class="chat-head"><strong>Research Advisor</strong><span class="hint">read-only</span>
+     <button class="quiet" id="chat-new">New</button><button class="quiet" id="chat-close" aria-label="Close the advisor">✕</button></div>
     <select id="chat-thread" aria-label="Conversation"></select>
     <div id="chat-msgs" class="chat-msgs"></div>
     <form id="chat-form">
      <div id="chat-about" class="chat-about" hidden></div>
-     <textarea id="chat-text" rows="3" placeholder="Ask anything about the project, or for a change to the slides"></textarea>
-     <div class="row"><select id="chat-model" aria-label="Model"></select><span id="chat-busy" class="busy"></span>
-      <button type="submit" class="primary" id="chat-send">Ask</button></div>
+     <div id="chat-chips" class="chat-chips"></div>
+     <textarea id="chat-text" rows="3" placeholder="Ask anything about the project, red-team a claim, or draft a change"></textarea>
+     <div class="row chat-ctrl">
+      <select id="chat-model" aria-label="Model"></select>
+      <div class="depth-toggle" role="group" aria-label="Explanation depth">
+       <button type="button" id="depth-plain" data-depth="plain" aria-pressed="true" title="Intuitive, conceptual explanations">Plain</button>
+       <button type="button" id="depth-tech" data-depth="technical" aria-pressed="false" title="Exact equations, metrics, and code details">Technical</button>
+      </div>
+      <span id="chat-busy" class="busy"></span>
+      <button type="submit" class="primary" id="chat-send">Ask</button>
+     </div>
     </form>
    </aside>
    </div>
@@ -138,10 +145,32 @@
  </div>
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
+<div class="term-pop" id="term-pop" hidden role="tooltip"></div>
 <dialog id="dlg"><form method="dialog">
  <h3 id="dlg-title"></h3><div class="body prose" id="dlg-body"></div>
  <div id="dlg-input-wrap" hidden><textarea id="dlg-input" rows="3"></textarea></div>
  <div class="row"><button value="cancel" id="dlg-cancel">Cancel</button><button value="ok" class="primary" id="dlg-ok">OK</button></div>
+</form></dialog>
+<dialog id="watch-dlg" aria-labelledby="watch-title"><form method="dialog" id="watch-form">
+ <h3 id="watch-title">Add a watchpoint</h3>
+ <p class="hint">Agents check this condition at every step and trigger the action once it becomes true.</p>
+ <div class="field"><label for="wf-when">When this becomes true</label><input type="text" id="wf-when" placeholder="e.g. the new model beats the baseline on held-out data"></div>
+ <div class="field"><label for="wf-then">Then</label><select id="wf-then">
+  <option value="pause">Pause the loop</option><option value="notify">Notify me</option>
+  <option value="stop">Stop the loop</option><option value="checkpoint">Re-plan (run a checkpoint)</option></select></div>
+ <div class="row end"><span class="busy" id="wf-busy"></span><button type="button" id="wf-cancel">Cancel</button><button type="submit" class="primary">Add watchpoint</button></div>
+</form></dialog>
+<dialog id="search-dlg" aria-labelledby="search-title"><form method="dialog">
+ <div class="search-head"><h3 id="search-title">Search project</h3><span class="hint">⌘K · Esc to close</span></div>
+ <input type="search" id="search-q" placeholder="Milestones, findings, claims, experiments, feed, slides…" autocomplete="off">
+ <div id="search-res" class="search-res"></div>
+ <div class="row"><button value="close">Close</button></div>
+</form></dialog>
+<dialog id="settings-dlg" aria-labelledby="settings-title"><form method="dialog" id="settings-form">
+ <h3 id="settings-title">Sloop Settings</h3>
+ <p class="hint" id="settings-path">Saved to <code>herdr_loop_config.py</code>. Most settings apply to new runs or after a restart.</p>
+ <div id="settings-body" class="settings-body"></div>
+ <div class="row"><span class="busy" id="settings-busy"></span><button type="button" id="settings-cancel">Cancel</button><button type="submit" class="primary" id="settings-save">Save settings</button></div>
 </form></dialog>
 <script>const TOKEN = "__TOKEN__";</script>
 <script src="/vendor/xterm.js"></script>

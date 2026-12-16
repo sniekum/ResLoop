@@ -154,17 +154,34 @@ if cmd == ["workspace", "create"]:
 if cmd == ["pane", "split"]:
     S["n"] += 1; pid = f"p{S['n']}"; S["panes"][pid] = dict(S["panes"][args[2]]); store(S)
     out({"result": {"pane": {"pane_id": pid}}})
+if cmd == ["pane", "close"]:
+    pid = args[2]
+    S["panes"].pop(pid, None)
+    for k, v in list(S["alive"].items()):
+        if v.get("pane") == pid:
+            S["alive"].pop(k, None)
+    store(S); out({"ok": True})
 if cmd == ["agent", "start"]:
     name = args[2]
     if name in S["alive"]:
         err("agent_name_taken")
     S["alive"][name] = {"cwd": S["panes"][opt("--pane")]["cwd"], "ws": S["panes"][opt("--pane")]["ws"],
+                        "pane": opt("--pane"),
                         "kind": opt("--kind"), "extra": args[args.index("--") + 1:] if "--" in args else []}
     store(S); out(agent())
 if cmd in (["agent", "read"], ["agent", "wait"]):
     if args[2] not in S["alive"]:
         err("agent_not_found")
-    out({"result": {"text": "pane text"}} if cmd[1] == "read" else agent())
+    if cmd[1] == "read":   # like herdr: the screen as plain text, not JSON
+        scr = fd / f"screen-{args[2]}.log"
+        lines = [f"{args[2]} is ready"]
+        if scr.exists() and scr.read_text().strip():
+            lines.extend(scr.read_text().splitlines()[-24:])
+        else:
+            lines.append("> waiting for a prompt")
+        print("\n".join(lines))
+        sys.exit(0)
+    out(agent())
 if cmd != ["agent", "prompt"]:
     err("unknown_command")
 
@@ -335,8 +352,25 @@ if m:
         body += "## Question for the human\n### Context\n- We're mid-way.\n### Question\n- " + rule.split(":", 1)[1] + "\n"
     if om_part:
         body += f"ORDER_MET: {om_part.split(':', 1)[1]}: the evidence says so\n"
+    if rule == "CRASH" or (rule == "CRASH_ONCE" and n == 1):
+        with open(fd / f"screen-{name}.log", "a") as _f:
+            _f.write("Error: 429 rate limit exceeded (simulated CLI outage)\n")
+        S["crash_active"] = dict(S.get("crash_active") or {}, **{name: rule == "CRASH" or n == 1})
+        store(S)
+        logcall({"event": "crash", "who": who, "key": rk, "call": n})
+        out(agent())
+    if rule == "CRASH_ONCE" and n > 1:
+        S.setdefault("crash_active", {})[name] = False
+        store(S)
     if rule == "MALFORMED":
         write(outrel, body + "no marker\n")
+    elif rule.startswith("OPTIONS_Q:"):
+        qtxt = rule.split(":", 1)[1].strip()
+        body += (f"## Question for the human\n### The Crux\n{qtxt}\n\n### Options\n"
+                 "1. **Run full 3-seed sweep** — Higher confidence, costs 2 hours.\n"
+                 "2. **Use fast 1-seed check** — Faster feedback, noisier estimate.\n\n"
+                 "### Recommendation\nOption 1 gives cleaner evidence for M1.\n")
+        write(outrel, body + f"{key}: NEEDS_HUMAN: {qtxt}\n")
     elif rule.startswith("WAITING:"):
         write(outrel, body + f"WAIT_FOR: file {rule.split(':', 1)[1]}\nSTATUS: WAITING\n")
     elif rule and rule != "CONFLICT":
@@ -347,6 +381,10 @@ if m:
 
 m = re.search(r"Your file `([^`]+)` is missing", text)
 if m:
+    if (S.get("crash_active") or {}).get(name):
+        with open(fd / f"screen-{name}.log", "a") as _f:
+            _f.write("Error: 429 rate limit exceeded on fix retry\n")
+        logcall({"event": "crash_fix_failed", "who": who}); out(agent())
     key = re.search(r"one of: (\w+):", text).group(1)
     write(m.group(1), f"fixed\n{key}: {DEFAULT[key]}\n"); logcall({"event": "fix", "who": who}); out(agent())
 m = re.search(r"rewrite `([^`]+)`", text)

@@ -27,6 +27,11 @@ AGENT_ARGS = {
 # REPORTER = {"kind": "agy", "args": []}
 # SLIDES_AFTER_CHECKPOINT = True   # also update the slides after every checkpoint, not only when you ask
 
+# The Project Brief on Command Center: synthesized read-only summary of recent progress, sticking points,
+# overruled reviewer concerns, and what's coming next (uses one of CHAT_MODELS; also configurable in Settings).
+# BRIEFING_AFTER_CHECKPOINT = True
+# BRIEFING_MODEL = ""              # empty = first installed tool in CHAT_MODELS, or e.g. "Antigravity", "Claude Code", "Codex"
+
 # The app's chat (ask about a project): which command-line agents its drop-down offers. Each one runs on your own
 # subscription, in the project's folder, and can read the project but not change it. "args" can pick a model.
 # CHAT_MODELS = [
@@ -39,8 +44,25 @@ AGENT_ARGS = {
 MAX_TEAMS = 3            # most workstreams the planner may run in parallel (1 turns parallelism off)
 CHECKPOINT_EVERY = 5     # steps per team between scheduled checkpoints
 
-# Untracked folders (datasets, virtualenvs) that parallel teams' clones link to instead of copying.
-SHARE_INTO_TEAMS = ["data", "datasets", ".venv", "venv"]
+# Early-checkpoint trigger when a single reviewer asks for CHANGES this many steps in a row (even if the other
+# reviewer says OK — prevents one reviewer from spinning silently without hitting the dual-reviewer trigger).
+# TRIGGER_SINGLE_REVIEWER_CHANGES = 3
+
+# Parallel teams use git worktrees under .herdr-loop/teams/tN/ (falling back to clones). Top-level untracked folders
+# or globs listed here are symlinked into each team worktree instead of copied.
+SHARE_INTO_TEAMS = ["data", "datasets", ".venv*", "venv*", "models"]
+
+# Set True to give team t1 its own worktree too (keeps your main checkout untouched while a run is active; merges
+# land in your main checkout at checkpoints). Applies to new runs.
+# ISOLATE_LEAD_TEAM = False
+
+# Replan a team locally when it finishes its directive while another team is in a long wait/turn, rather than
+# blocking every team for a global checkpoint.
+# TEAM_LOCAL_REPLAN = True
+
+# Opt-in: run step and checkpoint reviewers via stateless headless CLI calls (codex exec / claude -p / agy -p)
+# instead of persistent herdr terminal panes.
+# HEADLESS_REVIEWERS = False
 
 # An agent you type to in the app gets no loop tasks until this many seconds after your last key.
 TYPING_HOLD_SEC = 60
@@ -53,4 +75,5 @@ APP_PORT = 8765
 # RULES_DIR = "~/my-sloop-rules"
 
 # More settings (early-checkpoint triggers, context resets, background-job waits, notifications, archiving)
-# are listed with their defaults at the top of herdr_loop.py; any of them can be set here too.
+# are listed with their defaults in sloop/config.py; any of them can be set here too (or edited in the app's
+# Settings dialog on the Mac).

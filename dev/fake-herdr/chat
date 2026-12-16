@@ -28,9 +28,35 @@ elif kind == "codex":
     prompt, session = args[-1], (args[-2] if "resume" in args else "")   # ... [resume ... SESSION] PROMPT
 else:
     prompt, session = opt("-p"), opt("--conversation")
+if "# Project Brief" in prompt:
+    with open(fd / "briefing-calls.jsonl", "a") as f:
+        f.write(json.dumps({"kind": kind, "cwd": os.getcwd()}) + "\n")
+    reply = (
+        f"Baseline accuracy cleared its target on held-out data, though [M1](#M1) still awaits final replication "
+        f"(synthesized by {kind}).\n\n"
+        f"### Recent progress\n"
+        f"- **Baseline validated ([M1](#M1)):** Held-out accuracy reached 90% across runs on the baseline workstream.\n"
+        f"- **Parallel ablation launched:** Team t2 started ablations toward [M2](#M2).\n\n"
+        f"### Sticking points & tensions\n"
+        f"- **Open benchmark question:** Team t1 is waiting on your benchmark choice before finalizing the evaluation.\n\n"
+        f"### Coming next\n"
+        f"- Complete the held-out benchmark evaluation and fold t2's ablation results into the next checkpoint."
+    )
+    sid = str(uuid.uuid4())
+    if kind == "claude":
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": reply, "session_id": sid}))
+    elif kind == "codex":
+        for e in ({"type": "thread.started", "thread_id": sid}, {"type": "turn.started"},
+                  {"type": "item.completed", "item": {"id": "item_1", "type": "agent_message", "text": reply, "phase": "final_answer"}},
+                  {"type": "turn.completed"}):
+            print(json.dumps(e))
+    else:
+        print(json.dumps({"conversation_id": sid, "status": "SUCCESS", "response": reply}))
+    sys.exit(0)
 with open(fd / "chat-calls.jsonl", "a") as f:
     f.write(json.dumps({"kind": kind, "args": args[:-1] if kind == "codex" else [a for a in args if a != prompt],
-                        "session": session, "cwd": os.getcwd(), "first": "# A question about a research project" in prompt}) + "\n")
+                        "session": session, "cwd": os.getcwd(),
+                        "first": ("# A question about a research project" in prompt or "# Research Advisor" in prompt)}) + "\n")
 sd = fd / "chat"
 sd.mkdir(exist_ok=True)
 sid = session or str(uuid.uuid4())
@@ -51,6 +77,10 @@ if "## The conversation so far" in prompt:
     lines.append("I can see the conversation so far.")
 if looking:
     lines.append(f"You're looking at {looking.group(1)}.")
+if "Explanation depth: **Technical**" in prompt:
+    lines.append("Depth: technical.")
+elif "Explanation depth: **Plain**" in prompt:
+    lines.append("Depth: plain.")
 if "write a file" in q:
     try:
         Path("wrote.txt").write_text("hi\n")

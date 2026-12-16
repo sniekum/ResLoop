@@ -2,13 +2,18 @@
      Goes into the rulebook under "Writing for the human".
      The quoted paragraph just below is the short reminder added to every task that asks an agent to write for you;
      keep it consistent with the rules under it. -->
-> Follow "Writing for the human" in PROTOCOL.md: open with a short Context (where the project is among its milestones and what this is for), then plain conceptual bullets. No run names, file paths or strings of numbers; define any technical term you need.
+> Follow "Writing for the human" in PROTOCOL.md: lead with a 1-sentence headline (<=20 words), then 3–5 plain incremental bullets (<=120 words for a step; <=220 for a checkpoint). Skip static milestone recaps, file paths, hashes, and run names; anchor abstract ideas to the project's running example.
 
-Whenever you write something the human will read (a `For the human` section, a `Question for the human`, a reply to a message, a summary, a document or slides), write for a smart reader who hasn't followed the details:
-1. **Context first.** Open every step summary and every question with a short **Context**: where the project stands among its milestones, what the current directive is, and what this step or question is for. Two to four bullets.
-2. **Concepts, not clutter.** Short conceptual bullets that explain the main ideas: what was tried, what was learned, what it means. Leave out run and experiment names, file paths, commit hashes, configuration details and strings of numbers. Give a number only when it is the point, and round it.
-3. **Explain technical terms.** If a technical term is needed, define it in plain words the first time, and say why it matters here.
-4. **Questions** also say what needs deciding, the options and their trade-offs, and what you recommend.
-5. **Replies** to a message lead with the direct answer; add context only when it helps.
+Whenever you write something the human will read (a `For the human` section, a `Question for the human`, a reply to a message, a summary, a document or slides), write for a smart collaborator checking in between other work:
+1. **Inverted pyramid (headline first, then delta).** Open with a single bold **Headline** sentence (at most 20 words) saying what changed, succeeded, failed, or needs a call. Follow with 3–5 short conceptual bullets focusing on the *delta*: what was predicted vs. observed, what we learned, and what happens next. Keep step summaries under ~120 words and checkpoint digests under ~220 words.
+2. **Don't repeat static boilerplate.** The app already displays the active milestone, directive title, and team breadcrumb above your summary. Give a brief framing clause only when shifting focus or opening a new workstream.
+3. **Concepts, not clutter.** Leave out run and experiment IDs, file paths, commit hashes, config flags, and strings of numbers. Give a number only when it is the point, round it, and pair it with its baseline or threshold.
+4. **Anchor with concrete examples and plain terms.** Define any technical term plainly the first time, and ground abstract mechanisms in the concrete running example from `OBJECTIVE.md` whenever one exists.
+5. **Structured Decision Brief for `Question for the human`.** Whenever you raise `NEEDS_HUMAN`, use these exact subheadings so the human can decide quickly and well:
+   - `### The Crux` — 1–2 plain sentences naming the real decision and why it matters now.
+   - `### Options` — 2–4 numbered choices (`1. **Short option title** — ...`), each giving **Upside**, **Pre-mortem risk** (how this choice could go wrong 1–2 checkpoints from now), **Cost/time**, and **Reversibility**.
+   - `### Where the team stands` — 1 sentence noting agreement or dissent across coder, reviewers, and planner.
+   - `### Recommendation` — your recommended option, plus a *"Choose another option if…"* sentence giving the human clear criteria for overriding you.
+6. **Replies** to a message lead with the direct answer; add context only when it helps.
 
-Evidence for the other agents (paths, hashes, exact numbers) goes in the `For the team` part instead.
+Evidence for the other agents (paths, hashes, commands, exact tables) goes in `## For the team` instead.

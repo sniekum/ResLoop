@@ -1,0 +1,421 @@
+"""Task card builders for Loop (coder, reviewers, checkpoint, planner, local replan, reporter, messages)."""
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+from . import config as cfg
+from .prompts import marker_lines, rules_dir
+from .record import placed_claims
+from .util import Agent, clip_words, mtime, objective_file
+
+
+class CardsMixin:
+    """Task card generators mixed into Loop."""
+
+    ACTIONS_HELP = [
+        '{"do": "pause"} · {"do": "resume"} · {"do": "stop"}: pause/resume/stop the whole loop (after the current turns)',
+        '{"do": "checkpoint", "reason": "..."}: re-plan after the teams\' current steps (use this for anything that '
+        'needs a new plan, e.g. starting a parallel workstream; put the human\'s intent in the reason)',
+        '{"do": "tell", "to": "<agent or group>", "text": "..."}: one-off guidance delivered with their next task',
+        '{"do": "note", "text": "..."}: a persistent standing rule for everyone (appended to NOTES.md — keep each '
+        'note to ONE short, focused rule like "**Title:** concise instruction", never a multi-topic paragraph)',
+        '{"do": "order", "when": "<condition in plain words>", "then": "stop|pause|notify|checkpoint"}: the agents '
+        'check the condition at every step and report when it is met',
+        '{"do": "order", "event": "next_checkpoint|directive_done|step_done", "then": "stop|pause|notify"}',
+        '{"do": "order", "event": "milestone_done", "milestone": "M2", "then": "stop|pause|notify"}: when a checkpoint '
+        'marks that milestone done (projects with a project record)',
+        'Orders add up: a new one never replaces an old one by itself. If the human changes an existing order, add the '
+        'new one with "replaces": "O2"; if they drop one, cancel it.',
+        '{"do": "cancel_order", "id": "O2"} · {"do": "set", "checkpoint_every": 8} · {"do": "restart", "agent": "..."}',
+    ]
+
+    def header(self, a: Agent, title: str, fresh: bool) -> list:
+        ld = self.loop_dir(a.team)
+        lines = [f"# {title}", "",
+                 f"_Task card from herdr_loop.py, {time.strftime('%Y-%m-%d %H:%M')}. You are the "
+                 f"**{cfg.ROLE_TITLE[a.role]}**" + (f" of team {a.team}" if a.team else "") + " in an automated "
+                 "research loop._", ""]
+        notes_m = mtime(self.p.notes)
+        if fresh:
+            lines += ["**Fresh context.** This is your first task in this loop, or your context was just reset. "
+                      "Before anything else, read:",
+                      f"- `{self.R(a, ld / 'PROTOCOL.md')}`: how the loop works and your role"]
+            rd = a.cwd / cfg.RECORD_DIR
+            for path, what in ((objective_file(rd), "the project's scientific objective"),
+                               (rd / "MILESTONES.md", "the milestones and their status"),
+                               (rd / "CLAIMS.md", "the claims so far, with their evidence"),
+                               (ld / "NOTEBOOK.md", "the objective and progress so far" if not self.record_on() else
+                                "progress so far"),
+                               (ld / ("PLAN.md" if a.role == "planner" else "DIRECTIVE.md"),
+                                "the current plan" if a.role == "planner" else "your team's directive"),
+                               (ld / "NOTES.md", "standing instructions from the human (they override the protocol)")):
+                if path.exists() and (self.record_on() or path.parent != rd):
+                    lines.append(f"- `{self.R(a, path)}`: {what}")
+            lines.append("")
+        elif notes_m > self.st["notes_seen"].get(a.id, 0.0):
+            lines += [f"**The human updated `{self.R(a, ld / 'NOTES.md')}`.** Re-read it; it overrides the protocol "
+                      "where the two conflict.", ""]
+        self.st["notes_seen"][a.id] = notes_m
+        proto_m, seen = mtime(self.p.protocol), self.st.setdefault("protocol_seen", {})
+        if not fresh and a.id in seen and proto_m > seen[a.id]:
+            lines += [f"**The loop's rules changed.** Re-read `{self.R(a, ld / 'PROTOCOL.md')}` before you start.", ""]
+        seen[a.id] = proto_m
+        tells = self.st["tells"].pop(a.id, [])
+        if tells:
+            lines += ["**Message from the human:**"] + [f"> {t}" for t in tells] + [""]
+        return lines
+
+    def write_block(self, a: Agent, out: Path, key: str, parts: list) -> list:
+        return (["## Write", f"- `{self.R(a, out)}`" + (", with:" if parts else ".")] + [f"  - {p}" for p in parts]
+                + ["  Its LAST line must be exactly one of:"] + marker_lines(key)
+                + ["", "Then stop and wait for your next task card."])
+
+    def directive_label(self, tid: str) -> str:
+        t = self.team(tid)
+        return f"{t.get('directive') or 'no directive yet'}, workstream `{t.get('workstream') or '-'}`"
+
+    def last_tag(self):
+        for c in reversed(self.st["checkpoints"]):
+            if c.get("tag"):
+                return c["tag"]
+        return None
+
+    def record_lines(self, a: Agent) -> list:
+        """Task-card context about the project record, if there is one."""
+        if not self.record_on():
+            return []
+        rd = a.cwd / cfg.RECORD_DIR
+        mid = self.team(a.team).get("milestone") if a.team else None
+        title = next((m["title"] for m in self.milestones() if m["id"] == mid), "")
+        return ([f"- Your team's milestone: **{mid}: {title}** (in `{self.R(a, rd / 'MILESTONES.md')}`)"] if mid else []) \
+            + [f"- The project record: `{self.R(a, objective_file(rd))}`, `{self.R(a, rd / 'MILESTONES.md')}`, "
+               f"`{self.R(a, rd / 'CLAIMS.md')}` (read-only; you change it with record lines, see \"The project "
+               "record\" in PROTOCOL.md)"]
+
+    def record_part(self) -> list:
+        """The `## Record` item of a task card's Write block, if there's a project record."""
+        return (["`## Record`: record lines for the claims this touches (only if it touches any; see \"The project "
+                 "record\" in PROTOCOL.md for the formats and who may write what)"] if self.record_on() else [])
+
+    def goal_lines(self, a: Agent) -> list:
+        lines = ["- Goal files: " + (", ".join(f"`{g}`" for g in self.st["goal_files"]) or "none")]
+        if self.p.kickoff.exists():
+            lines.append(f"- The human's kickoff prompt: `{self.R(a, self.loop_dir(a.team) / 'KICKOFF.md')}`")
+        return lines
+
+    def coder_card(self, tid: str, n: int, fresh: bool) -> str:
+        a, t = self.agent_of(tid, "coder"), self.team(tid)
+        ld = self.loop_dir(tid)
+        L = self.header(a, f"Task card: CODER (team {tid}), step {n}", fresh)
+        if t.get("new_directive"):
+            L += [f"**New directive {t['directive']}** for your team (workstream `{t['workstream']}`): read "
+                  f"`{self.R(a, ld / 'DIRECTIVE.md')}` before you start.", ""]
+            t["new_directive"] = False
+        for other in t.get("integrate") or []:
+            other_branch = self.team(other).get("branch") if other in self.st["teams"] else None
+            if other_branch and self.is_isolated(other):
+                L += [f"**First, integrate team {other}'s work**, which conflicted with yours: run `git merge "
+                      f"{other_branch}` (or `git fetch {cfg.LOOP}/teams/{other} HEAD && git merge FETCH_HEAD`), "
+                      "resolve the conflicts so both teams' changes keep working, run the tests, and commit the "
+                      "merge. Mention it in your report.", ""]
+            else:
+                L += [f"**First, integrate team {other}'s work**, which conflicted with yours: run `git fetch "
+                      f"{cfg.LOOP}/teams/{other} HEAD && git merge FETCH_HEAD`, resolve the conflicts so both teams' "
+                      "changes keep working, run the tests, and commit the merge. Mention it in your report.", ""]
+        t["integrate"] = []
+        wr = t.get("wait_result")
+        if wr:
+            what = {"finished": "has finished",
+                    "timeout": f"has NOT finished after {cfg.WAIT_MAX_HOURS} h; investigate (logs, process) and decide",
+                    "woken": "may not be finished: the human ended the wait early; check its status"}[wr["result"]]
+            L += [f"**Your background job** (`WAIT_FOR: {wr['kind']} {wr['target']}`) {what}.", ""]
+            t["wait_result"] = None
+        L += ["## Context", f"- Your directive: `{self.R(a, ld / 'DIRECTIVE.md')}` ({self.directive_label(tid)})",
+              f"- Project notebook: `{self.R(a, ld / 'NOTEBOOK.md')}`"] + self.record_lines(a)
+        if t.get("last_step"):
+            prev = self.step_dir(tid, t["last_step"])
+            reviews = sorted(r for r in prev.glob("review-*.md") if not r.name.endswith(".task.md"))
+            if reviews:
+                L.append("- Reviews of your previous step (handle every MUST FIX, or explain why not):")
+                L += [f"  - `{self.R(a, r)}`" for r in reviews]
+            if (prev / "coder.md").exists():
+                L.append(f"- Your previous report: `{self.R(a, prev / 'coder.md')}`")
+        L += ["", "## Do",
+              f"Step {n}: do ONE step toward your directive, following the CODER rules in "
+              f"`{self.R(a, ld / 'PROTOCOL.md')}`: commit your work, pre-register experiments, log results to "
+              f"`{cfg.RESULTS_FILE}`, and don't block on long jobs.", ""]
+        L += self.orders_block()
+        L += self.write_block(a, self.step_dir(tid, n) / "coder.md", "STATUS", [
+            f"`## For the human`: a short incremental summary (headline + 3-5 bullets, <=120 words). {self.reminder}",
+            "`## For the team`: Did · Commits · Ran · Pre-registration / Results · Decisions · Next",
+            *self.record_part(),
+            "only if you critically need the human: `## Question for the human` (The Crux, numbered Options with "
+            "Upside / Pre-mortem Risk / Cost / Reversibility, Where the team stands, Recommendation + 'Choose another "
+            "option if…'), and end with NEEDS_HUMAN",
+            "WAITING needs a `WAIT_FOR: file <path>` line just above the STATUS line (and optional `WAIT_LOG: <path>`)"
+            + (" (or `WAIT_FOR: cmd <command>`)" if cfg.ALLOW_WAIT_COMMANDS else "")])
+        return "\n".join(L) + "\n"
+
+    def review_card(self, tid: str, role: str, n: int, fresh: bool) -> str:
+        a, t = self.agent_of(tid, role), self.team(tid)
+        ld, d = self.loop_dir(tid), self.step_dir(tid, n)
+        L = self.header(a, f"Task card: {cfg.ROLE_TITLE[role]} (team {tid}), step {n}", fresh)
+        L += [f"## Review step {n}",
+              f"- The coder's report: `{self.R(a, d / 'coder.md')}`. Review the commits and results it lists "
+              f"(`git show`, `git diff`), and check its claims against `{cfg.RESULTS_FILE}` and the artifacts.",
+              f"- The team's directive: `{self.R(a, ld / 'DIRECTIVE.md')}` ({self.directive_label(tid)}).",
+              *self.record_lines(a), *self.rule_lines(role)]
+        if t.get("last_step"):
+            prev = self.step_dir(tid, t["last_step"]) / f"review-{role}.md"
+            if prev.exists():
+                L.append(f"- Your previous review: `{self.R(a, prev)}`. Check that its MUST FIX items were handled.")
+        L += ["- Review independently (don't read the other reviewer's review of this step). Don't edit code or commit.",
+              ""]
+        L += self.orders_block()
+        L += self.write_block(a, d / f"review-{role}.md", "VERDICT", [
+            "MUST FIX (blocking correctness and validity only) · SHOULD FIX (non-blocking polish) · Notes · optionally Suggested next",
+            f"`## For the human` only if something here changes the big picture for the human. {self.reminder}",
+            *self.record_part()])
+        return "\n".join(L) + "\n"
+
+    def cp_review_card(self, tid: str, role: str, k: int, fresh: bool) -> str:
+        a, t = self.agent_of(tid, role), self.team(tid)
+        ld = self.loop_dir(tid)
+        L = self.header(a, f"Task card: {cfg.ROLE_TITLE[role]} (team {tid}), checkpoint c{k:02d}", fresh)
+        if k == 0:
+            L += ["## Starting assessment (checkpoint c00)",
+                  "A new loop run is starting. The project may be brand new or already partway done. Assess the "
+                  "repository against its objective:"] + self.goal_lines(a) + self.record_lines(a)
+            L += ["- The code, `git log`, tests, and any existing results or outputs"]
+            for pm in self.st.get("prior", []):
+                L.append(f"- Material from earlier loop runs: `{pm}` (its NOTEBOOK.md, if present, summarizes it)")
+            L += ["", "Report what already exists and works (with evidence: files, commits, test runs), what's "
+                      "missing, risks or doubtful results, and what you'd do first. Look through your lens:",
+                  *self.rule_lines(role), ""]
+        else:
+            steps = ", ".join(f"`{self.R(a, self.step_dir(tid, n))}`" for n in t.get("cp_steps") or []) or "none"
+            tag = self.last_tag()
+            L += [f"## Checkpoint c{k:02d}: progress review of your team's workstream",
+                  f"Why now: {self.st['checkpoint']['reason']}.", "Inputs:",
+                  f"- `{self.R(a, ld / 'NOTEBOOK.md')}`; your directive `{self.R(a, ld / 'DIRECTIVE.md')}` "
+                  f"({self.directive_label(tid)})"] + self.goal_lines(a)
+            L += self.record_lines(a)
+            L += [f"- Your team's steps since the last checkpoint: {steps}",
+                  f"- `{cfg.RESULTS_FILE}`; `git log{(' ' + tag + '..HEAD') if tag and not self.is_isolated(tid) else ''}`", ""]
+            L += (["Answer as the bug reviewer: is the code healthy enough to build on? Tests, reproducibility, fragile "
+                   "results, and technical debt that's slowing the team."] if role == "bugs" else
+                  ["Answer as the science reviewer: what has actually been learned (with evidence)? Is the workstream "
+                   "on track for the milestones and the scientific objective? Any rabbit holes, unproductive loops or "
+                   "shaky results? What should the priority be now?"])
+            L += ["The planner owns direction and may weigh things differently; give it your evidence and your "
+                  "honest read.", ""]
+        L += self.orders_block()
+        L += self.write_block(a, self.cp_dir(tid, k) / f"review-{role}.md", "ASSESSMENT", [
+            f"optionally `## For the human` with anything the human should know. {self.reminder}",
+            *self.record_part()])
+        return "\n".join(L) + "\n"
+
+    def planner_card(self, k: int, fresh: bool) -> str:
+        a = self.agents["planner"]
+        cp = self.st["checkpoint"]
+        L = self.header(a, f"Task card: PLANNER, checkpoint c{k:02d}", fresh)
+        nxt = f"P{k + 1:03d}"
+        cap = (f"You can run up to {self.max_teams()} workstreams in parallel." if self.max_teams() > 1 else
+               "Parallel workstreams aren't available here (they need a git repository with at least one commit on "
+               "a branch), so write exactly one workstream.")
+        teams = [tid for tid in self.active_teams()]
+        L += [f"## Checkpoint c{k:02d}: " + ("starting plan" if k == 0 else "re-plan"),
+              f"Why now: {cp['reason']}.", "", "### The teams"]
+        for tid in teams:
+            t = self.team(tid)
+            reviews = ", ".join(f"`{self.R(a, self.cp_dir(tid, k) / f'review-{r}.md')}`" for r in cfg.REVIEW_ROLES)
+            steps = ", ".join(f"`{self.R(a, self.step_dir(tid, n))}`" for n in t.get("cp_steps") or []) or "none"
+            h = t["health"]
+            mal = ", ".join(f"{r} {c}" for r, c in h["malformed_since_cp"].items() if c) or "none"
+            chg = ", ".join(f"{r} {c}" for r, c in (h.get("changes_streak") or {}).items() if c) or "none"
+            L.append(f"- **{tid}** ({self.directive_label(tid)}): reviewer assessments {reviews}; steps since the last "
+                     f"checkpoint: {steps}. Health: unusable outputs {mal}; steps without a commit in a row "
+                     f"{h['no_commit_streak']}; consecutive CHANGES streaks ({chg}); both-CHANGES streak "
+                     f"{h['both_changes_streak']}.")
+        for note in cp.get("merge_notes") or []:
+            L.append(f"- Merge: {note}")
+        L += ["", "### Inputs"] + self.goal_lines(a)
+        L += [f"- `{self.R(a, self.p.notebook)}`" + (" (create it)" if not self.p.notebook.exists() else ""),
+              f"- The current plan: `{self.R(a, self.p.plan)}`" if self.p.plan.exists() else "- No plan yet.",
+              f"- `{cfg.RESULTS_FILE}`; `git log`", f"- `{self.R(a, self.p.notes)}`" if self.p.notes.exists() else ""]
+        for pm in (self.st.get("prior", []) if k == 0 else []):
+            L.append(f"- Material from earlier loop runs: `{pm}`")
+        rec = self.record_on()
+        if rec:
+            L += self.record_lines(a) + [f"- The human's decisions so far: `{self.R(a, self.p.decisions)}`"
+                                         if self.p.decisions.exists() else None]
+            held = self.pending_record()
+            claims, findings = self.load_claims(), self.load_findings()
+            placed = placed_claims(findings.values())
+            loose = [c for c in claims.values() if c["id"] not in placed and c["status"] != "retracted"] + [
+                {"id": c["claim"], "milestone": c.get("milestone"), "status": "new", "statement": c.get("text", "")}
+                for c in held if c.get("do") == "claim_new"]
+            if findings:
+                L.append(f"- The findings so far are in `{self.R(a, self.p.claims_md)}`, above each milestone's claims.")
+            if loose:
+                L.append("- Claims not under a finding yet: place each under a finding with FINDING_CLAIMS (a new "
+                         "finding if none fits), or ask the science reviewer to merge or withdraw it if it repeats "
+                         "another:")
+                L += [f"  - `{c['id']}` ({c['milestone']}, {c['status']}): {clip_words(c['statement'], 200)}"
+                      for c in loose[:40]]
+            if held:
+                L.append("- Record changes from the agents and the human since the last checkpoint (the loop applies "
+                         "them when this checkpoint finishes):")
+                L += [f"  - {c.get('by', 'human')}: `{c['line']}`" if c.get("line") else
+                      f"  - {c.get('by', 'human')}: {c['do'].replace('_', ' ')} {c.get('proposal', '')}".rstrip()
+                      for c in held[-40:]]
+        L += ["", "### How to plan",
+              "- You own direction (see PLANNER in PROTOCOL.md). Weigh the reviewers' assessments as evidence; take "
+              "correctness and validity problems seriously, but don't adopt their caution on direction by default. "
+              "Be ambitious, and steer the teams away from minutiae.",
+              f"- {cap} The first workstream goes to team t1 (the main checkout). Keep a workstream's name to let its "
+              "team continue; drop it to end it. Parallelize only genuinely independent, substantial work.", ""]
+        L += self.orders_block()
+        notebook = ("Progress with evidence, Decisions, Open questions; the objective, milestones, findings and claims "
+                    f"are in `{cfg.RECORD_DIR}/`, so refer to them by id instead of copying them" if rec else
+                    "Objective, Milestone status, Progress with evidence, Findings, Decisions, Open questions")
+        L += ["## Do, in order",
+              f"1. {'Create' if not self.p.notebook.exists() else 'Update'} `{self.R(a, self.p.notebook)}` (sections: "
+              f"{notebook}; under ~200 lines, condensing older history).",
+              f"2. Write plan **{nxt}** to `{self.R(a, self.p.plan)}` in the format in PROTOCOL.md: one "
+              "`## Workstream: <short-name>` section per team" + (", each with the `### Milestone` it advances."
+                                                                    if rec else "."),
+              "3. Write your report (below)." + (" If a milestone's status changed, add a MILESTONE_STATUS line for it."
+                                                  if rec else ""), ""]
+        if rec:
+            L += [f"If the milestones themselves should change (a new one, a split, different \"done when\" criteria, "
+                  f"one to drop), don't edit `{cfg.RECORD_DIR}/MILESTONES.md`. Write the complete proposed file to "
+                  f"`{self.R(a, self.p.cp(k) / 'milestones-proposed.md')}` and explain the change and your reasons in a "
+                  "`## Milestone proposal` section of your report. The human approves or rejects it; until then, plan "
+                  "within the current milestones.", ""]
+        L += self.write_block(a, self.p.cp(k) / "planner.md", "PLAN", [
+            f"`## For the human`: concise checkpoint digest (headline, what we learned, what changed in the plan, "
+            f"**Key tension / Overruled concern** whenever you overruled a reviewer, and **### Looming decisions** "
+            f"for forks likely coming in the next 1-2 checkpoints). {self.reminder}",
+            "`## For the team`: your detailed reasoning, including reviewer trade-offs",
+            *(["`## Record`: a MILESTONE_NOTE line, and MILESTONE_CHECK lines for criteria whose progress changed, for "
+               "the active milestone; MILESTONE_STATUS lines for milestones whose status changed; FINDING_SET, "
+               "FINDING_WHY, FINDING_CLAIMS and FINDING_DROP lines so that every live claim sits under a finding that "
+               "still says what the project has learned; and any claims you propose or retract",
+               "`## Milestone proposal`: only if you propose new milestones"]
+              if rec else [])])
+        return "\n".join([x for x in L if x is not None]) + "\n"
+
+    def local_replan_card(self, tid: str, out: Path, directive_out: Path, fresh: bool) -> str:
+        """Fast single-team replan card when `tid` finished its directive while another team is mid-long-turn."""
+        a, t = self.agents["planner"], self.team(tid)
+        L = self.header(a, f"Task card: PLANNER, local next directive for team {tid}", fresh)
+        others = [o for o in self.active_teams() if o != tid]
+        other_desc = ", ".join(f"{o} (`{self.team(o).get('workstream')}`, {self.team(o).get('phase')})" for o in others)
+        rec = self.record_on()
+        L += [
+            f"Team **{tid}** just finished its directive (`{self.directive_label(tid)}`, step {t.get('last_step')}), "
+            f"while {other_desc} is still running a long job or long turn. To keep team {tid} productive without "
+            "blocking on a global merge checkpoint, assign team {tid} its next independent directive now — OR request "
+            "a full checkpoint if it genuinely needs the other team's commits merged first.",
+            "",
+            "## Inputs",
+            f"- Team {tid}'s last step: `{self.R(a, self.step_dir(tid, t.get('last_step') or 1))}`",
+            f"- `{self.R(a, self.p.notebook)}` and `{self.R(a, self.p.plan)}`",
+            *self.record_lines(a),
+            "",
+            "## Do",
+            f"1. If team {tid} can do independent useful work right now (without conflicting with {other_desc}), write "
+            f"a single `## Workstream: <short-name>` section (in PLAN.md format"
+            + (", including `### Milestone`" if rec else "") + f") to `{self.R(a, directive_out)}`.",
+            f"2. Write a short note in `{self.R(a, out)}` with `## For the human` explaining what team {tid} is "
+            "taking on next (or why it should wait for the full checkpoint).",
+            "3. End the report with `PLAN: CONTINUE` (if you wrote a new directive) or `PLAN: NEEDS_HUMAN: <reason>` "
+            "or leave the directive file empty if it should wait for a global checkpoint.",
+            "",
+            "Then stop and wait for your next task card.",
+        ]
+        return "\n".join(L) + "\n"
+
+    def reporter_card(self, a: Agent, fresh: bool, requests: list, out: Path) -> str:
+        R = lambda p: self.R(a, p)
+        rd = self.repo / cfg.RECORD_DIR
+        L = ["# Update the slides", "",
+             f"_Task card from herdr_loop.py, {time.strftime('%Y-%m-%d %H:%M')}. You are the **REPORTER** of an "
+             "automated research loop: you keep the slide deck that shows the human where the project stands._", ""]
+        if fresh:
+            L += ["**Fresh context.** This is your first task, or your context was just reset.", ""]
+        L += ["## Your rules", self.rules["reporter"], "", "## Writing for the human", self.rules["writing"], "",
+              "## Read", f"- `{R(objective_file(rd))}`: the project's scientific objective",
+              f"- `{R(rd / 'MILESTONES.md')}`: the milestones and their status",
+              f"- `{R(rd / 'CLAIMS.md')}`: the claims and their evidence (`{R(rd / 'claims.jsonl')}` has each one's "
+              "history)",
+              f"- `{R(self.p.results)}`: the experiment registry, for the numbers behind the evidence",
+              f"- `{R(self.p.slides / 'changes.md')}`: what happened since the last version of the deck",
+              f"- `{R(self.p.deck)}`: the deck so far" + ("" if self.p.deck.exists() else " (it doesn't exist yet)"), ""]
+        if requests:
+            L += ["## The human asked for these changes"] + ["> " + r.replace("\n", "\n> ") + "\n" for r in requests]
+        kit = rules_dir() / "slides-kit.html"
+        L += ["## The deck's format",
+              f"- One HTML file: `{R(self.p.deck)}`. Write it in place. It holds only `<section class=\"slide\">` "
+              "elements, one per slide, not a whole page: no `<html>`, `<head>` or `<style>`.",
+              f"- `{R(kit)}` shows every building block, with examples: cards, boxes, flows of steps, callouts, "
+              "takeaway notes, big numbers, bars against a target, tables, claim status chips, Predict->Observe->Explain "
+              "(`.poe`, `.surprise`), research trajectory timelines (`.traj`), and drawings. Read it "
+              "before you write, and use its classes only: the app drops any other class, every `style` except the "
+              "kit's `--v` and `--t` values, and anything active (scripts, event handlers, forms, frames).",
+              "- Each slide has an `<h2>` title, unique in the deck (the app tracks what changed by title), and "
+              "usually a `<p class=\"sub\">` subtitle under it. The first slide is the cover, `<section "
+              "class=\"slide cover\">`, titled by its `<h1>`. The app adds the footer and slide numbers.",
+              "- A slide is a fixed 1280×720 page and nothing scrolls. If a slide is too full, the app shrinks its "
+              "text, and past a point it shows a warning: split it or cut it rather than cram it.",
+              "- Math: `$...$` inline and `$$...$$` for a displayed equation, in LaTeX. Write `&lt;`, `&gt;` and "
+              "`&amp;` for <, > and & in text and math.",
+              "- Drawings: inline `<svg>` with a `viewBox`, using the palette's colors. Give markers ids unique to "
+              "their slide. Figures: `<img src=\"/path/in/the/repository.png\">` for an image already in the "
+              "repository, by its path from the repository root; images from the web aren't shown.",
+              "- Link a milestone as `<a href=\"#M2\">M2</a>` and a claim as `<a href=\"#claim-base-acc\">…</a>`: "
+              "in the app they open the Explorer.",
+              "- Change nothing else: not the record, not the code, and don't commit.", ""]
+        if self.p.deck_md.exists() and mtime(self.p.deck_md) > mtime(self.p.deck):
+            L += [f"**The deck was Markdown until now** (`{R(self.p.deck_md)}`). Build the HTML deck from the record "
+                  "and that deck's content, in this format. Leave the Markdown file as it is.", ""]
+        L += self.write_block(a, out, "DECK", ["`## For the human`: a few plain bullets on what you changed in the "
+                                               "deck and why, or why nothing needed changing."])
+        return "\n".join(L) + "\n"
+
+    def message_card(self, a: Agent, mid: str, text: str, reply: Path, actions, fresh: bool, q=None) -> str:
+        if q:  # a follow-up on the agent's own open question
+            L = self.header(a, "Message from the human: a follow-up on your question", fresh)
+            return "\n".join(L + [
+                f"You asked the human a question ({q['id']}, in `{self.R(a, self.repo / q['file'])}`) and you're "
+                "waiting for their answer. Before they answer, they ask:", "",
+                "> " + text.replace("\n", "\n> "), "",
+                "Reply so they can answer well: what you need and why, and what each option would mean. This isn't "
+                "their answer yet, so don't go on with your task, and don't change your report or its last line.", "",
+                f"Write your reply to `{self.R(a, reply)}`. {self.reminder} Lead with the direct answer. Then stop."]) + "\n"
+        L = self.header(a, "Message from the human", fresh)
+        L += ["The human wrote:", "", "> " + text.replace("\n", "\n> "), ""]
+        if a.role == "planner":
+            groups = ", ".join(x.label for x in self.agents.values() if x.team and self.team(x.team).get("active"))
+            orders = [f"{o['id']} ({self.order_text(o)})" for o in self.st["orders"] if o["active"]]
+            L += ["You're the human's point of contact for the whole loop. The current state of the loop is in "
+                  f"`{self.R(a, self.p.status_md)}`; the notebook, plan and reports are where they always are.", "",
+                  "Do this:",
+                  f"1. Reply briefly in `{self.R(a, reply)}` (2–4 concise lines: lead directly with what you'll do "
+                  "and any key caveat; skip boilerplate Context headings unless answering an open-ended question). "
+                  f"{self.reminder}",
+                  f"2. If they asked for something to change, write the actions to `{self.R(a, actions)}` as "
+                  '`{"actions": [...]}`, using only these:'] + [f"   - {h}" for h in self.ACTIONS_HELP]
+            L += [f"   Agents: planner, {groups}. Groups: all, coders, reviewers, bugs, science, or a team id like t2.",
+                  "   If nothing should change, write `{\"actions\": []}`.",
+                  "   Current standing orders: " + (", ".join(orders) or "none") + ".",
+                  "3. Then stop. Don't change the plan or the code for this; if it needs a new plan, use the "
+                  "checkpoint action and handle it at the checkpoint."]
+        else:
+            L += ["This is a side conversation, not a loop task: don't commit, and don't touch your task cards or "
+                  "reports. If it's a question, answer it. If it's an instruction, follow it from your next task on.",
+                  "", f"Write your reply to `{self.R(a, reply)}`. {self.reminder} Lead with the direct answer. "
+                  "Then stop."]
+        return "\n".join(L) + "\n"
