@@ -318,6 +318,82 @@ def unit(code: Path) -> None:
     check(len(parsed_q["options"]) == 2 and parsed_q["options"][0]["recommended"]
           and not parsed_q["options"][1]["recommended"] and "speed vs rigor" in parsed_q["crux"],
           "parse_question_options extracts crux, numbered options, and recommended flag")
+    # glossary backend: brief extraction, priority merge (OBJECTIVE > explain > brief > core), and on-demand explain
+    raw_br = ("Lead sentence.\n\n### Recent progress\n- Did MLP freezing.\n\n```glossary\n"
+              '[{"term": "MLP freezing", "definition": "Holding feed-forward layers fixed during a swap."}]\n```\n')
+    clean_br, br_terms = H.extract_briefing_terms(raw_br)
+    check("```glossary" not in clean_br and len(br_terms) == 1 and br_terms[0]["term"] == "MLP freezing",
+          "extract_briefing_terms strips the glossary fence from displayed brief text and parses terms")
+    with tempfile.TemporaryDirectory() as gtd:
+        gr = Path(gtd)
+        (gr / "research").mkdir()
+        (gr / "research" / "OBJECTIVE.md").write_text(
+            "# Scientific objective\n## Terms\n- **Ablation**: Project-specific ablation definition.\n"
+        )
+        H.merge_glossary_terms(gr, [
+            {"term": "ablation", "definition": "Brief ablation def should lose to OBJECTIVE."},
+            {"term": "logit lens", "definition": "Brief logit lens definition."},
+        ], source="brief")
+        H.merge_glossary_terms(gr, [
+            {"term": "logit lens", "definition": "User-explained logit lens definition."},
+        ], source="explain")
+        H.merge_glossary_terms(gr, [
+            {"term": "logit lens", "definition": "Later brief must not overwrite explain."},
+        ], source="brief")
+        gv = H.glossary_view(gr)["terms"]
+        by_t = {x["term"].lower(): x for x in gv}
+        check(by_t.get("ablation", {}).get("source") == "objective"
+              and "Project-specific" in by_t.get("ablation", {}).get("definition", ""),
+              "glossary_view prioritizes OBJECTIVE.md ## Terms over brief and core definitions")
+        check(by_t.get("logit lens", {}).get("source") == "explain"
+              and "User-explained" in by_t.get("logit lens", {}).get("definition", ""),
+              "glossary_view keeps user-explained definitions above passive brief harvesting")
+        check("overfitting" in by_t and by_t["overfitting"]["source"] == "core",
+              "glossary_view includes core ML/research fallback definitions")
+        ex_cached = H.explain_term(gr, "ablation")
+        check(ex_cached.get("ok") and ex_cached.get("cached") and "Project-specific" in ex_cached.get("definition", ""),
+              "explain_term returns cached glossary definitions instantly without invoking a CLI model")
+    # Regression: options list without a Recommendation section must not match every "Option X" in src,
+    # and a Recommendation mentioning "Choose Option 2 if..." or "recommend a ..." must only tag the recommended one
+    opt_inline = (
+        "Pick how to proceed:\n"
+        "- **Option A**: Keep current gate (Recommended) — preserves comparability.\n"
+        "- **Option B**: Lower gate to 75% — fast, not recommended.\n"
+        "- **Option C**: Pause and redesign — slowest.\n"
+    )
+    pq_inline = H.parse_question_options(opt_inline)
+    check([o["recommended"] for o in pq_inline["options"]] == [True, False, False]
+          and "(Recommended)" not in pq_inline["options"][0]["title"],
+          "parse_question_options tags only the single inline (Recommended) option when no Recommendation heading exists")
+    opt_cond = (
+        "### Options\n"
+        "- **Option A**: Keep current setup — baseline.\n"
+        "- **Option B**: Switch to 4x fitting pairs — cleaner transfer.\n"
+        "- **Option C**: Add task-specific year tokens — ad hoc.\n"
+        "### Recommendation\n"
+        "I recommend a staged rollout with Option B rather than Option A. Choose Option C if you want custom tokens.\n"
+    )
+    pq_cond = H.parse_question_options(opt_cond)
+    check([o["recommended"] for o in pq_cond["options"]] == [False, True, False],
+          "parse_question_options ignores 'Choose Option X if...' and 'recommend a ...' when identifying the recommended option")
+    opt_choose_if = (
+        "### Options\n"
+        "1. **Keep gate unchanged** — preserves comparability.\n"
+        "2. **Revise gate to 75%** — loosens threshold.\n"
+        "### Recommendation\n"
+        "Option 1 keeps results comparable. Choose Option 2 if you think the 85% bar is too strict.\n"
+    )
+    pq_ci = H.parse_question_options(opt_choose_if)
+    check([o["recommended"] for o in pq_ci["options"]] == [True, False],
+          "parse_question_options tags only Option 1 when Recommendation includes 'Choose Option 2 if...'")
+    opt_none = (
+        "### Options\n"
+        "- **Option A**: Path A — tradeoff one.\n"
+        "- **Option B**: Path B — tradeoff two.\n"
+    )
+    pq_none = H.parse_question_options(opt_none)
+    check([o["recommended"] for o in pq_none["options"]] == [False, False],
+          "parse_question_options tags zero options when none is recommended")
 
     # glob SHARE_INTO_TEAMS resolution
     stmp = Path(tempfile.mkdtemp(prefix="rl-share-"))
@@ -562,6 +638,208 @@ def unit(code: Path) -> None:
               and not f.st["teams"]["t1"]["integrate"] and not (repo / ".git" / "MERGE_HEAD").exists(),
               "a merge that would overwrite an untracked file is skipped, not sent to t1 as a conflict")
 
+    # deterministic guards: MILESTONE_STATUS: done, PLAN: COMPLETE, and DIRECTIVE_DONE review gate
+    with tempfile.TemporaryDirectory() as td:
+        repo = Path(td)
+        (repo / "research").mkdir()
+        (repo / "research" / "MILESTONES.md").write_text(MILESTONES)
+        (repo / ".herdr-loop" / "steps").mkdir(parents=True)
+        (repo / ".herdr-loop" / "checkpoints").mkdir(parents=True)
+
+        class FakeGuardLoop:
+            def __init__(self, r: Path):
+                self.repo = r
+                self.p = H.Paths(r)
+                self.lock = threading.RLock()
+                self.events, self.feed, self.cp_reqs, self.fired_events = [], [], [], []
+                self.followups, self.human_replies = [], []
+                self.stop_req = threading.Event()
+                self.N = 5
+                self.rules = H.load_rules()
+                self.reminder = "Write plainly."
+                self.st = {
+                    "run_id": "r1", "prefix": "x", "plan_no": 1, "next_step": 1, "paused": False,
+                    "checkpoint": None, "checkpoints": [], "orders": [], "goal_files": [], "prior": [],
+                    "notes_seen": {}, "tells": {},
+                    "teams": {
+                        "t1": {
+                            "id": "t1", "active": True, "workstream": "ws", "title": "Work", "directive": "D001",
+                            "milestone": "M1", "workdir": ".", "branch": "main", "phase": "review",
+                            "phase_started": time.time(), "phase_head": None, "step": 1, "last_step": None,
+                            "steps_since_cp": 0, "cp_steps": [], "health": H.new_health(), "wait": None,
+                            "wait_result": None, "coder_status": "DIRECTIVE_DONE", "new_directive": False,
+                            "directive_held_back": False, "integrate": [], "results_offset": 0, "error": None,
+                        }
+                    },
+                    "agents": {
+                        "planner": {"name": "x-planner", "kind": "claude", "role": "planner", "team": None, "fresh": False, "turns": 0, "pane": None},
+                        "t1.coder": {"name": "x-t1-coder", "kind": "claude", "role": "coder", "team": "t1", "fresh": False, "turns": 0, "pane": None},
+                        "t1.bugs": {"name": "x-t1-bugs", "kind": "claude", "role": "bugs", "team": "t1", "fresh": False, "turns": 0, "pane": None},
+                        "t1.science": {"name": "x-t1-science", "kind": "claude", "role": "science", "team": "t1", "fresh": False, "turns": 0, "pane": None},
+                    },
+                }
+                self.agents = {}
+                H.Loop.rebuild_agents(self)
+
+            def save(self):
+                H.save_json(self.p.state, self.st)
+
+            def ev(self, msg):
+                self.events.append(msg)
+
+            def feed_add(self, entry):
+                e = dict(entry, t=time.time(), run="r1")
+                self.feed.append(e)
+                with self.p.feed.open("a") as f:
+                    f.write(json.dumps(e) + "\n")
+
+            def request_checkpoint(self, reason, **extra):
+                self.cp_reqs.append(reason)
+
+            def fire_event(self, ev, why=""):
+                self.fired_events.append(ev)
+
+            def parallel(self, jobs):
+                return [fn(*args) for fn, *args in jobs]
+
+            def resolve_human(self, a, card, out, key, v, det, default):
+                return v, det
+
+            def scan_record(self, a, out, where):
+                changes, _ = H.Loop.check_record(self, a, H.read_text(out), H.rel(out, self.repo), where)
+                H.Loop.hold_record(self, H.rel(out, self.repo), changes)
+
+            def check_proposal(self, a, k, started):
+                pass
+
+            def write_status_md(self):
+                pass
+
+            def followup(self, a, text):
+                self.followups.append((a.role, text))
+                if getattr(self, "_on_followup", None):
+                    self._on_followup(a, text)
+
+            def wait_for_human(self, a, reason, out, key):
+                self.human_replies.append(reason)
+                return getattr(self, "_human_reply", "complete")
+
+            def max_teams(self):
+                return 1
+
+        for name in (
+            "record_on", "milestones", "load_claims", "load_findings", "pending_record", "hold_record",
+            "evidence_kind", "record_problem", "projected_record_state", "milestone_done_problem",
+            "unfinished_milestones", "check_record", "team", "team_dir", "is_isolated", "loop_dir", "step_dir",
+            "agent_of",
+            "active_teams", "set_team_phase", "step_feed", "results_since", "R", "header", "directive_label",
+            "record_lines", "record_part", "rule_lines", "orders_block", "write_block", "coder_card",
+            "review_card", "phase_review", "cp_planner", "plan_milestones_problem", "check_plan_milestones",
+        ):
+            setattr(FakeGuardLoop, name, getattr(H.Loop, name))
+
+        g = FakeGuardLoop(repo)
+        planner = g.agents["planner"]
+        # 1) MILESTONE_STATUS: done blocked by unmet criteria + no supported claim
+        ok, probs = g.check_record(planner, "## Record\nMILESTONE_STATUS: M1: done: looks done\n", "cp/p.md", {"checkpoint": 1})
+        check(not ok and len(probs) == 1 and "Done when criteria not met/moot: #1 (open), #2 (open)" in probs[0][1]
+              and "no supported claim on M1" in probs[0][1],
+              "MILESTONE_STATUS: done is blocked when criteria are open and no claim is supported")
+        # 2) non-done statuses remain allowed without met criteria/claims
+        ok, probs = g.check_record(planner, "## Record\nMILESTONE_STATUS: M1: active: starting\nMILESTONE_STATUS: M2: dropped: out of scope\n",
+                                   "cp/p.md", {"checkpoint": 1})
+        check(len(ok) == 2 and not probs, "non-done milestone statuses (active, dropped) are not blocked")
+        # 3) contested claim (via pending_record) blocks done even when all criteria are met
+        (repo / "research" / "claims.jsonl").write_text(
+            json.dumps({"id": "c-ok", "milestone": "M1", "statement": "s", "status": "supported", "evidence": [], "history": []}) + "\n"
+            + json.dumps({"id": "c-bad", "milestone": "M1", "statement": "t", "status": "proposed", "evidence": [], "history": []}) + "\n"
+        )
+        g.hold_record("cp/sci.md", [{"do": "claim_status", "key": "CLAIM_STATUS", "claim": "c-bad", "status": "contested",
+                                     "why": "leakage", "by": "t1-science", "t": 1.0, "eid": "e1"}])
+        ok, probs = g.check_record(
+            planner,
+            "## Record\nMILESTONE_CHECK: M1: 1: met: 3 seeds ran\nMILESTONE_CHECK: M1: 2: met: clean\nMILESTONE_STATUS: M1: done: ready\n",
+            "cp/p.md", {"checkpoint": 1},
+        )
+        check(len(ok) == 2 and len(probs) == 1 and "contested claim(s) on M1: c-bad" in probs[0][1],
+              "a pending contested claim blocks MILESTONE_STATUS: done even when all criteria are marked met")
+        # 4) passes when criteria are met/moot (even listed after MILESTONE_STATUS: done) and a supported claim exists with none contested
+        g.hold_record("cp/sci.md", [{"do": "claim_status", "key": "CLAIM_STATUS", "claim": "c-bad", "status": "supported",
+                                     "why": "verified", "by": "t1-science", "t": 2.0, "eid": "e2"}])
+        ok, probs = g.check_record(
+            planner,
+            "## Record\nMILESTONE_STATUS: M1: done: ready\nMILESTONE_CHECK: M1: 1: met: 3 seeds ran\nMILESTONE_CHECK: M1: 2: moot: covered by #1\n",
+            "cp/p.md", {"checkpoint": 1},
+        )
+        check(len(ok) == 3 and not probs,
+              "MILESTONE_STATUS: done passes when all criteria are met/moot in the same report (any order) and supported claims exist with none contested")
+
+        # 5) unfinished_milestones and PLAN: COMPLETE guard
+        g.hold_record("cp/sci.md", [])
+        check([m["id"] for m in g.unfinished_milestones()] == ["M1", "M2"], "unfinished_milestones lists open milestones")
+        cp_dir = repo / ".herdr-loop" / "checkpoints" / "c01"
+        cp_dir.mkdir(parents=True, exist_ok=True)
+        out_p = cp_dir / "planner.md"
+        g.st["checkpoint"] = {"id": 1, "reason": "test", "stage": "planner", "stage_started": time.time()}
+        def fake_marker_complete(a, card, make_card, out, key, default, label):
+            out.write_text("## For the human\nAll done.\nPLAN: COMPLETE\n")
+            return "COMPLETE", "", False
+        g.marker_turn = fake_marker_complete
+        def fix_to_continue(a, txt):
+            (repo / ".herdr-loop" / "PLAN.md").write_text("# Plan P002\n## Workstream: ws\n### Milestone\nM1\n### Objective\nFinish.\n")
+            out_p.write_text("## For the human\nContinuing.\nPLAN: CONTINUE\n")
+        g._on_followup = fix_to_continue
+        v_cont = g.cp_planner(1)
+        check(v_cont == "CONTINUE" and any("M1 (planned), M2 (planned)" in t for _, t in g.followups) and not g.human_replies,
+              "PLAN: COMPLETE with unfinished milestones prompts planner and accepts switch to CONTINUE")
+        # If planner persists with COMPLETE despite open milestones, human is asked
+        g.followups.clear()
+        g._on_followup = None
+        g._human_reply = "complete"
+        v_hum = g.cp_planner(1)
+        check(v_hum == "COMPLETE" and len(g.followups) == 1 and len(g.human_replies) == 1
+              and "still open: M1 (planned), M2 (planned)" in g.human_replies[0],
+              "persisting with PLAN: COMPLETE while milestones are open asks the human before ending the loop")
+
+        # 6) DIRECTIVE_DONE review card checklist + CHANGES holdback vs OK acceptance
+        (repo / ".herdr-loop" / "DIRECTIVE.md").write_text("# Directive D001\n### Objective\nDo it.\n### Done when\nTests pass.\n")
+        (repo / ".herdr-loop" / "directives").mkdir(parents=True, exist_ok=True)
+        (repo / ".herdr-loop" / "directives" / "D001-t1.md").write_text("### Objective\nDo it.\n### Done when\nTests pass.\n")
+        g.st["teams"]["t1"]["coder_status"] = "STEP_DONE"
+        rc_step = g.review_card("t1", "bugs", 1, False)
+        g.st["teams"]["t1"]["coder_status"] = "DIRECTIVE_DONE"
+        rc_done = g.review_card("t1", "bugs", 1, False)
+        check("declared `STATUS: DIRECTIVE_DONE`" not in rc_step and "declared `STATUS: DIRECTIVE_DONE`" in rc_done,
+              "review_card includes the 'Done when' checklist only when coder declared DIRECTIVE_DONE")
+        sd1 = repo / ".herdr-loop" / "steps" / "0001"
+        sd1.mkdir(parents=True, exist_ok=True)
+        (sd1 / "coder.md").write_text("## For the human\nDone.\nSTATUS: DIRECTIVE_DONE\n")
+        g.review_turn = lambda a, *args: ("CHANGES", "", False) if a.role == "bugs" else ("OK", "", False)
+        g.phase_review("t1")
+        t1 = g.st["teams"]["t1"]
+        check(not g.cp_reqs and "directive_done" not in g.fired_events and "step_done" in g.fired_events
+              and t1.get("directive_held_back") is True and g.feed[-1].get("directive_held_back") is True,
+              "DIRECTIVE_DONE with CHANGES holds back checkpoint & directive_done order and flags directive_held_back")
+        rv_held = H.record_view(repo)
+        check(rv_held["subgoals"].get("D001-t1", {}).get("status") != "done",
+              "Explorer does not mark a held-back DIRECTIVE_DONE sub-goal as done")
+        cc = g.coder_card("t1", 2, False)
+        check("DIRECTIVE_DONE` was held back" in cc and not t1.get("directive_held_back"),
+              "next coder_card informs coder that DIRECTIVE_DONE was held back and clears the flag")
+        # Now both reviewers pass OK -> directive is accepted
+        g.st["teams"]["t1"].update(step=2, phase="review", coder_status="DIRECTIVE_DONE")
+        sd2 = repo / ".herdr-loop" / "steps" / "0002"
+        sd2.mkdir(parents=True, exist_ok=True)
+        (sd2 / "coder.md").write_text("## For the human\nFixed.\nSTATUS: DIRECTIVE_DONE\n")
+        g.review_turn = lambda a, *args: ("OK", "", False)
+        g.phase_review("t1")
+        check(any("reports its directive is done" in r for r in g.cp_reqs)
+              and "directive_done" in g.fired_events and not g.st["teams"]["t1"].get("directive_held_back"),
+              "DIRECTIVE_DONE with OK from both reviewers requests checkpoint and fires directive_done")
+        rv_ok = H.record_view(repo)
+        check(rv_ok["subgoals"].get("D001-t1", {}).get("status") == "done",
+              "Explorer marks the sub-goal done once DIRECTIVE_DONE passes review")
+
 
 # ─────────────────────────────── runs with the stand-in herdr ───────────────────────────────
 class Run:
@@ -684,8 +962,12 @@ def run_with_record(tmp: Path, code: Path, py: str) -> None:
         "t2-coder:*": "CLAIM_NEW: M2: abl-{step}: Removing the attention layer drops accuracy"
                       "|CLAIM_EVIDENCE: abl-{step}: work/t2-coder-{step}.txt: the ablation's log",
         "t2-bugs:*": "CLAIM_STATUS: abl-{step}: contested: the split leaks test data",
-        "t1-science:c2": "CLAIM_STATUS: base-acc: contested: only one seed so far",
-        "planner:c2": "PLAN:baseline=none,ablation=M2|MILESTONE_STATUS: M1: done: the baseline is reported",
+        "planner:c2": "PLAN:baseline=none,ablation=M2"
+                      "|MILESTONE_CHECK: M1: 1: met: All three seeds reached 90% held-out accuracy."
+                      "|MILESTONE_CHECK: M1: 2: met: The split was audited and has zero overlap."
+                      "|MILESTONE_STATUS: M1: done: the baseline is reported",
+        "t1-science:c3": "CLAIM_STATUS: base-acc: contested: late replication check raised a doubt",
+        "planner:c3": "PLAN:baseline=none,ablation=M2|MILESTONE_STATUS: M2: done: premature closure while contested",
     }
     r = Run(tmp, code, "a", py, rules, record=True)
     r.start()
@@ -732,7 +1014,7 @@ def run_with_record(tmp: Path, code: Path, py: str) -> None:
     b = claims.get("base-acc", {})
     check(b.get("milestone") == "M1" and [h["status"] for h in b.get("history", [])] ==
           ["proposed", "supported", "contested"], "base-acc: proposed, then supported, then contested")
-    check(b.get("status") == "contested" and b["history"][-1].get("checkpoint") == 2,
+    check(b.get("status") == "contested" and b["history"][-1].get("checkpoint") == 3,
           "the checkpoint review's contest is applied")
     check(sorted(e["ref"] for e in b.get("evidence", [])) == ["work/t1-coder-1.txt", "work/t1-coder-2.txt"]
           and all(e["kind"] == "file" for e in b.get("evidence", [])), "base-acc's evidence: two files")
@@ -762,8 +1044,12 @@ def run_with_record(tmp: Path, code: Path, py: str) -> None:
           "the deck is HTML, with its versions, and it's committed with the record")
     check(any(e.get("kind") == "slides" for e in jsonl(p / ".herdr-loop" / "feed.jsonl")), "the feed has the slides")
     fixes = [c for c in r.calls() if c.get("event") == "record_fix"]
-    check(len(fixes) == 1 and len(fixes[0]["removed"]) == 4 and fixes[0]["who"] == "t1-coder",
+    coder_fixes = [c for c in fixes if c["who"] == "t1-coder"]
+    planner_fixes = [c for c in fixes if c["who"] == "planner"]
+    check(len(coder_fixes) == 1 and len(coder_fixes[0]["removed"]) == 4,
           "the coder got one fix request for its four wrong lines")
+    check(len(planner_fixes) == 1 and any("MILESTONE_STATUS: M2: done" in x for x in planner_fixes[0]["removed"]),
+          "the planner got a fix request blocking premature MILESTONE_STATUS: M2: done while M2 is contested/unmet")
     log = text(r.log)
     check("dropped a record line" not in log, "no record line had to be dropped after the fix")
     cmd = text(rd / "CLAIMS.md")
@@ -791,7 +1077,8 @@ def run_with_record(tmp: Path, code: Path, py: str) -> None:
           "the planner's note on where M1 stands is in MILESTONES.md")
     pr = json.loads(text(rd / "progress.json") or "{}").get("M1", {})
     ck = (pr.get("checks") or {}).get("held-out accuracy is reported with three seeds") or {}
-    check(ck.get("state") == "partly" and ck.get("why") == "One of the three seeds has run." and pr.get("stands", {}).get("by") == "planner",
+    check(ck.get("state") == "met" and ck.get("why") == "All three seeds reached 90% held-out accuracy."
+          and pr.get("stands", {}).get("by") == "planner",
           "its mark on M1's first criterion is in progress.json, with who said where M1 stands")
     check(re.search(r"standing order O\d+ \(when M1 is done → notify\) fired: M1 was marked done at checkpoint c02",
                     log) is not None, "the order fired when checkpoint c02 marked M1 done")

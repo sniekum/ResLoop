@@ -161,6 +161,14 @@ from sloop.codeview import (  # noqa: E402, F401
     code_file,
     code_tree,
 )
+from sloop.glossary import (  # noqa: E402, F401
+    CORE_GLOSSARY,
+    explain_term,
+    extract_briefing_terms,
+    glossary_file,
+    glossary_view,
+    merge_glossary_terms,
+)
 from sloop.viz import (  # noqa: E402, F401
     create_viz_job,
     delete_viz,
@@ -204,6 +212,7 @@ __all__ = [
     "slugify", "sock_alive", "sock_path", "split_note_input", "split_slides", "state_dir", "step_gist",
     "strip_ansi", "strip_markers", "tail_file", "team_of", "wizard", "write_record",
     "available_chat_models", "resolve_model_setting", "code_commit", "code_context", "code_file", "code_tree",
+    "CORE_GLOSSARY", "explain_term", "extract_briefing_terms", "glossary_file", "glossary_view", "merge_glossary_terms",
     "create_viz_job", "delete_viz", "inspect_reference",
     "parse_viz_response", "peek_file_schema", "render_viz_frame_html", "rerun_viz_data", "run_extract_script",
     "run_viz_job", "sources_stale", "starter_suggestions", "viz_dir", "viz_index_file", "viz_item_view",

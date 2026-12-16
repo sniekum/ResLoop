@@ -592,7 +592,8 @@ def record_view(repo: Path) -> dict:
             s["steps"] += 1
             s["last_t"] = f.get("t")
             s["milestone"] = s["milestone"] or f.get("milestone")
-            if f.get("status") == "DIRECTIVE_DONE":
+            if (f.get("status") == "DIRECTIVE_DONE" and not f.get("directive_held_back")
+                    and not any(v in ("CHANGES", "OFF_TRACK") for v in (f.get("verdicts") or {}).values())):
                 s["status"] = "done"
     teams = st.get("teams") or {}
     current = {f"{t.get('directive')}-{tid}" for tid, t in teams.items() if t.get("active")}

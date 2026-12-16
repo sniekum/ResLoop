@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 from . import config as cfg
+from .glossary import extract_briefing_terms, merge_glossary_terms
 from .prompts import load_rules
 from .record import parse_milestones
 from .slides_feed import briefing_since
@@ -49,9 +50,16 @@ executive-grade briefing. Use this exact structure:
    gates, **any overruled reviewer concerns or planner–reviewer disagreements** you find in recent reviews, and
    multi-round engineering/audit churn. If nothing is blocked or contentious, say so honestly in one short bullet.
 5. `### Coming next` — 1–3 short bullets on what is running/queued next and any human decisions likely coming up soon.
+6. Optionally, if the brief or recent project work uses domain-specific technical terms or jargon that aren't everyday
+   English (skip ordinary words), append a compact fenced ```` ```glossary ```` JSON array at the very end (stripped
+   before display and merged into Sloop's hover glossary):
+   ```glossary
+   [{"term": "MLP freezing", "definition": "Holding later feed-forward layers fixed during a swap to measure how much effect flows through them."}]
+   ```
 
-Write in plain, conceptual language: no raw file paths, commit hashes, or dumps of run IDs. Define technical terms in
-plain words."""
+Write in plain, conceptual language: avoid jargon whenever an everyday phrase is just as accurate, and skip raw file
+paths, commit hashes, or dumps of run IDs. When a technical term is genuinely needed for precision, define it briefly
+in plain words."""
 
 
 def briefing_file(repo: Path) -> Path:
@@ -241,7 +249,12 @@ def generate_briefing(repo: Path, trigger: str = "manual", model_override: str =
         real = os.path.realpath(str(repo))
         for base in {str(repo), real}:
             text = text.replace(f"file://{base}/", "")
-        text = text.strip()
+        text, new_terms = extract_briefing_terms(text.strip())
+        if new_terms:
+            try:
+                merge_glossary_terms(repo, new_terms, source="brief")
+            except OSError:
+                pass
         data = {
             "text": text,
             "headline": _extract_headline(text),

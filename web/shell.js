@@ -320,7 +320,8 @@ function connectEvents(repo) {
       if (fp.state !== ssePrev.state) { refreshProject(); refreshAll(); }
       if (fp.feed !== ssePrev.feed && VIEW === "overview") { loadFeed(); loadBriefing(); }
       if (fp.briefing !== ssePrev.briefing && VIEW === "overview") loadBriefing();
-      if (fp.record !== ssePrev.record) { glossRepo = null; ensureGlossary(SEL); if (VIEW === "explorer") loadExplorer(); if (VIEW === "overview") loadBriefing(); }
+      if (fp.glossary !== ssePrev.glossary) ensureGlossary(SEL, true);
+      if (fp.record !== ssePrev.record) { glossRepo = null; ensureGlossary(SEL, true); if (VIEW === "explorer") loadExplorer(); if (VIEW === "overview") loadBriefing(); }
       if (fp.slides !== ssePrev.slides && VIEW === "slides") loadSlides();
       if (fp.viz !== ssePrev.viz && VIEW === "viz" && typeof loadViz === "function") loadViz(true);
       if ((fp.record !== ssePrev.record || fp.feed !== ssePrev.feed) && VIEW === "code" && typeof loadCodeTree === "function") loadCodeTree(true);
@@ -350,11 +351,11 @@ $("#tab-viz").onclick = () => setView("viz");
 $("#tab-code").onclick = () => setView("code");
 function selectProject(p) {
   if (p === SEL) return;
-  SEL = p; store.set("sel", p); ST = null; startSig = ""; firstLoad = true; seenQ = new Set(); $("#reqs").innerHTML = "";
+  SEL = p; store.set("sel", p); ST = null; startSig = ""; firstLoad = true; seenQ = new Set(); $("#reqs").innerHTML = ""; $("#requests").hidden = true; $("#convo").innerHTML = ""; delete $("#convo").dataset.sig;
   $("#start").innerHTML = ""; $("#start").hidden = true; $("#dash").hidden = true; $("#banners").innerHTML = "";
   $("#state").textContent = ""; $("#sub").textContent = ""; $("#pname").textContent = p.split("/").pop();
   showTerm(null); resetExplorer(); resetFeed(); resetBriefing(); resetSlides(); if (typeof resetViz === "function") resetViz(); if (typeof resetCode === "function") resetCode(); resetChat();
-  glossRepo = null; GLOSSARY = []; ensureGlossary(p); connectEvents(p);
+  glossRepo = null; glossFullRepo = null; GLOSSARY = []; GLOSS_MAP = new Map(); GLOSS_RE = null; ensureGlossary(p, true); connectEvents(p);
   renderSidebar(); refreshProject();
 }
 function renderProject() {
@@ -365,7 +366,7 @@ function renderProject() {
   if (ST.running && ST.state.starting) banners.push(`<div class="banner wait">Starting the agents in herdr. This takes a minute the first time.</div>`);
   $("#banners").innerHTML = banners.join("");
   $("#dash").hidden = !ST.running; $("#start").hidden = ST.running;
-  if (ST.running) { startSig = ""; renderDash(ST.state); } else renderStart(ST.setup);
+  if (ST.running) { startSig = ""; renderDash(ST.state); } else { $("#requests").hidden = true; $("#reqs").innerHTML = ""; renderStart(ST.setup); }
   if (VIEW === "agents") renderAgents();
   if (VIEW === "explorer" && xpRepo !== SEL) loadExplorer(true);
   else if (VIEW === "explorer" && XP && XP.on) syncExplorerTriggers();

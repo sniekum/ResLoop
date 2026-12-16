@@ -296,15 +296,92 @@ def parse_question_options(text: str) -> dict:
                 cur["detail"] = (cur["detail"] + "\n" + line.strip()).strip()
     if len(options) < 2:
         options = []
-    # Mark recommended option if recommendation mentions its key or title
-    rec_low = (rec or src).lower()
+    if not rec:
+        rm = re.search(
+            r"(?im)^(?:\s*[-*]\s*)?(?:\*\*)?Recommendation(?:\*\*)?\s*[:\-–—]\s*(.+?)(?=\n\s*\n|\n\s*#{1,4}\s|\Z)",
+            src,
+            re.S,
+        )
+        if rm:
+            rec = rm.group(1).strip()
+
+    # Mark recommended option(s):
+    # 1) Explicit inline "(Recommended)" / "[Recommended]" / leading "Recommended" on an option itself takes priority.
+    inline_badge_re = re.compile(r"(?:\(\s*recommended\b[^)]*\)|\[\s*recommended\b[^\]]*\])", re.I)
+    inline_text_re = re.compile(
+        r"(?:\(\s*recommended\b[^)]*\)|\[\s*recommended\b[^\]]*\]|\*\*recommended\*\*|(?:^|[—–\-:,]\s*)recommended\b)",
+        re.I,
+    )
+    neg_rec_re = re.compile(r"\b(?:not|never|isn't|is not|aren't|don't)\s+recommended\b", re.I)
+    explicit = []
     for opt in options:
-        if (f"option {opt['key'].lower()}" in rec_low
-                or f"recommend {opt['key'].lower()}" in rec_low
-                or "(recommended)" in opt["title"].lower()
-                or "(recommended)" in opt["detail"].lower()
-                or (len(opt["title"]) >= 8 and opt["title"].lower()[:24] in rec.lower())):
+        first_det = (opt["detail"].splitlines() or [""])[0]
+        rest_det = "\n".join(opt["detail"].splitlines()[1:])
+        head_lines = [opt["title"], first_det]
+        matched = any(inline_text_re.search(ln) and not neg_rec_re.search(ln) for ln in head_lines if ln)
+        if not matched and rest_det:
+            matched = any(inline_badge_re.search(ln) and not neg_rec_re.search(ln) for ln in rest_det.splitlines())
+        if matched:
+            explicit.append(opt)
+    if explicit:
+        for opt in explicit:
             opt["recommended"] = True
+            cleaned = inline_badge_re.sub("", opt["title"]).strip(" :-–—")
+            if cleaned:
+                opt["title"] = cleaned
+    elif rec:
+        # 2) Inspect ONLY the Recommendation text (never the full question/options list).
+        by_key = {opt["key"].upper(): opt for opt in options}
+        chosen = None
+        # 2a) Direct recommendation verb ("recommend Option 2", "recommend going with Option B", "recommend 2")
+        for vm in re.finditer(
+            r"(?i)\b(?:recommend(?:ed|s|ing)?|prefer(?:red)?|favor(?:ed)?|leaning\s+toward)"
+            r"(?:\s+(?:going\s+with|picking|choosing|using))?\s+(?:\*\*)?option\s+([A-F1-9])\b",
+            rec,
+        ):
+            if re.search(r"(?i)\b(?:not|never|don't|do\s+not|wouldn't|would\s+not)\s+$", rec[:vm.start()]):
+                continue
+            if vm.group(1).upper() in by_key:
+                chosen = by_key[vm.group(1).upper()]
+                break
+        if chosen is None:
+            for vm in re.finditer(
+                r"\b(?:[Rr]ecommend(?:ed|s|ing)?|[Pp]refer(?:red)?|[Gg]o\s+with)\s+(?:\*\*)?([1-6]|[A-F])(?:\*\*)?(?=[\s.,:;—–\-)]|$)",
+                rec,
+            ):
+                if re.search(r"(?i)\b(?:not|never|don't|do\s+not|wouldn't|would\s+not)\s+$", rec[:vm.start()]):
+                    continue
+                if vm.group(1).upper() in by_key:
+                    chosen = by_key[vm.group(1).upper()]
+                    break
+        # 2b) Earliest mention before counter-conditional clauses ("Choose Option 2 if...", "rather than Option B")
+        if chosen is None:
+            rec_head = re.split(
+                r"(?i)(?:\b(?:choose|pick|select|use|go\s+with)\s+(?:another|option\s+[a-f1-9]|[a-f1-9]\b)[^.\n]*\bif\b"
+                r"|\b(?:rather\s+than|instead\s+of|as\s+opposed\s+to|over\s+option|unless|otherwise)\b)",
+                rec,
+                maxsplit=1,
+            )[0]
+            best = None  # (priority, pos, opt)
+            for opt in options:
+                key = opt["key"]
+                m = re.search(rf"(?i)\boption\s+{re.escape(key)}\b", rec_head)
+                if m:
+                    cand = (0, m.start(), opt)
+                    if best is None or cand[:2] < best[:2]:
+                        best = cand
+                    continue
+                tlow = opt["title"].lower().strip()
+                if len(tlow) >= 8:
+                    pos = rec_head.lower().find(tlow[:24])
+                    if pos >= 0:
+                        cand = (1, pos, opt)
+                        if best is None or cand[:2] < best[:2]:
+                            best = cand
+            if best is not None:
+                chosen = best[2]
+        if chosen is not None:
+            chosen["recommended"] = True
     return {
         "crux": clip_words(crux, 300) if crux else "",
         "recommendation": clip_words(rec, 320) if rec else "",

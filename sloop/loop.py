@@ -229,7 +229,7 @@ class Loop(CardsMixin):
                 "phase": "coder", "phase_started": time.time(), "phase_head": None, "step": None,
                 "last_step": None, "steps_since_cp": 0, "cp_steps": [], "health": new_health(),
                 "wait": None, "wait_result": None, "coder_status": None, "new_directive": False,
-                "integrate": [], "results_offset": 0, "error": None}
+                "directive_held_back": False, "integrate": [], "results_offset": 0, "error": None}
 
     def add_team(self, tid: str) -> None:
         with self.lock:
@@ -991,6 +991,86 @@ class Loop(CardsMixin):
                 return "evidence must be a result id from the experiment registry, a file path, or a commit"
         return None
 
+    def projected_record_state(self, held: list, extra: list = ()):
+        """Projected (milestones, checks_by_mid, claims_by_id) after applying `held` and `extra` record changes."""
+        ms_text = read_text(self.p.milestones)
+        progress = load_json(self.p.progress, {})
+        checks = {
+            mid: {k: v.get("state", "open") for k, v in (info.get("checks") or {}).items() if isinstance(v, dict)}
+            for mid, info in progress.items() if isinstance(info, dict)
+        }
+        claims = {
+            cid: {"milestone": cl.get("milestone", ""), "status": cl.get("status", "proposed")}
+            for cid, cl in self.load_claims().items()
+        }
+        for c in sorted(held, key=lambda x: x.get("t", 0)) + list(extra):
+            do = c.get("do")
+            if do == "milestones_replace":
+                txt = c.get("text", "")
+                if txt and not milestones_problem(txt):
+                    new_txt, prop = txt, {m["id"]: m for m in parse_milestones(txt)}
+                    base = {m["id"]: m for m in parse_milestones(c.get("base", ""))}
+                    for m in parse_milestones(ms_text):
+                        b, p = base.get(m["id"]), prop.get(m["id"])
+                        if b and p and m["status"] != b["status"] and p["status"] == b["status"]:
+                            new_txt = set_milestone_status(new_txt, m["id"], m["status"])
+                    ms_text = new_txt
+            elif do == "milestone_status":
+                try:
+                    ms_text = set_milestone_status(ms_text, c["milestone"], c["status"])
+                except ValueError:
+                    pass
+            elif do == "milestone_check":
+                m = next((x for x in parse_milestones(ms_text) if x["id"] == c["milestone"]), None)
+                try:
+                    n = int(c["n"])
+                except (TypeError, ValueError):
+                    n = 0
+                if m and 1 <= n <= len(m["done_when"]):
+                    checks.setdefault(c["milestone"], {})[m["done_when"][n - 1]] = c["state"]
+            elif do == "claim_new":
+                claims[c["claim"]] = {"milestone": c["milestone"], "status": "proposed"}
+            elif do == "claim_status":
+                if c["claim"] in claims:
+                    claims[c["claim"]]["status"] = c["status"]
+        return parse_milestones(ms_text), checks, claims
+
+    def milestone_done_problem(self, mid: str, ms_list: list, checks: dict, claims: dict):
+        """Deterministic readiness guard before an agent may mark milestone `mid` done."""
+        m = next((x for x in ms_list if x["id"] == mid), None)
+        if not m:
+            return None
+        blockers = []
+        m_checks = checks.get(mid) or {}
+        unmet = [
+            f"#{idx} ({m_checks.get(text, 'open')})"
+            for idx, text in enumerate(m.get("done_when") or [], 1)
+            if m_checks.get(text, "open") not in ("met", "moot")
+        ]
+        if unmet:
+            blockers.append(
+                f"Done when criteria not met/moot: {', '.join(unmet)} — mark them with MILESTONE_CHECK first"
+            )
+        m_claims = [(cid, cl) for cid, cl in claims.items() if cl.get("milestone") == mid]
+        contested = sorted(cid for cid, cl in m_claims if cl.get("status") == "contested")
+        if contested:
+            blockers.append(f"contested claim(s) on {mid}: {', '.join(contested)}")
+        if not any(cl.get("status") == "supported" for _, cl in m_claims):
+            blockers.append(
+                f"no supported claim on {mid} — the science reviewer must mark supporting claims supported first, "
+                f"or mark {mid} dropped if no longer pursued"
+            )
+        if not blockers:
+            return None
+        return f"cannot mark {mid} done yet: " + "; ".join(blockers)
+
+    def unfinished_milestones(self) -> list:
+        """Milestones whose projected status (including pending changes) is not done or dropped."""
+        if not self.record_on():
+            return []
+        proj_ms, _, _ = self.projected_record_state(self.pending_record())
+        return [m for m in proj_ms if (m.get("status") or "planned") not in ("done", "dropped")]
+
     def check_record(self, a: Agent, text: str, src: str, where: dict):
         """The record lines in a report -> (changes ready to hold, [(line, problem)])."""
         changes, problems = parse_record_lines(text)
@@ -1018,6 +1098,17 @@ class Loop(CardsMixin):
             elif c["do"] == "finding_set":
                 findings.add(c["finding"])
             ok.append(dict(c, by=a.label, role=a.role, src=src, t=time.time(), eid=secrets.token_hex(6), **where))
+        if any(c.get("key") == "MILESTONE_STATUS" and c.get("status") == "done" for c in ok):
+            proj_ms, proj_checks, proj_claims = self.projected_record_state(held, ok)
+            kept = []
+            for c in ok:
+                if c.get("key") == "MILESTONE_STATUS" and c.get("status") == "done":
+                    why = self.milestone_done_problem(c["milestone"], proj_ms, proj_checks, proj_claims)
+                    if why:
+                        problems.append((c["line"], why))
+                        continue
+                kept.append(c)
+            ok = kept
         return ok, problems
 
     def scan_record(self, a: Agent, out: Path, where: dict) -> None:
@@ -1344,7 +1435,7 @@ class Loop(CardsMixin):
                 out.append(str(r["id"]))
         return out
 
-    def step_feed(self, tid: str, n: int, verdicts: dict) -> None:
+    def step_feed(self, tid: str, n: int, verdicts: dict, directive_held_back: bool = False) -> None:
         t, wd, d = self.team(tid), self.team_dir(tid), self.step_dir(tid, n)
         commits = []
         if t.get("phase_head") and is_git(wd):
@@ -1358,6 +1449,7 @@ class Loop(CardsMixin):
                        "milestone": t.get("milestone"), "directive": t.get("directive"),
                        "status": t.get("coder_status"), "verdicts": verdicts,
                        "single_reviewed": single_rev,
+                       **({"directive_held_back": True} if directive_held_back else {}),
                        "summary": strip_markers(section(read_text(d / "coder.md"), "For the human")),
                        "commits": commits, "results": self.results_since(tid, t.get("results_mark") or 0),
                        "record": [c["line"] for c in self.pending_record() if str(c.get("src", "")).startswith(src)]})
@@ -1554,8 +1646,6 @@ class Loop(CardsMixin):
                 same = git_head(self.team_dir(tid)) == t.get("phase_head")
                 h["no_commit_streak"] = h["no_commit_streak"] + 1 if same else 0
             self.set_team_phase(tid, "review", coder_status=v, wait=w)
-        if v == "DIRECTIVE_DONE":
-            self.fire_event("directive_done")
 
     def _other_team_long_busy(self, tid: str) -> bool:
         """True when another active team is waiting on a long background job, blocked, or mid-turn >= 5 min."""
@@ -1604,7 +1694,7 @@ class Loop(CardsMixin):
         (self.p.directives / f"{label}-{tid}.md").write_text(text)
         t = self.team(tid)
         with self.lock:
-            t.update(workstream=slug, title=name, directive=label, new_directive=True,
+            t.update(workstream=slug, title=name, directive=label, new_directive=True, directive_held_back=False,
                      milestone=plan_milestone(body) or t.get("milestone"),
                      steps_since_cp=0, health=new_health(), error=None)
             for role in cfg.TEAM_ROLES:
@@ -1631,8 +1721,13 @@ class Loop(CardsMixin):
                                             "OK")
                 self.scan_record(a, d / f"review-{role}.md", {"team": tid, "step": n})
             verdicts[role] = v
+        directive_done = t.get("coder_status") == "DIRECTIVE_DONE"
+        directive_accepted = directive_done and all(v in ("OK", "SKIPPED") for v in verdicts.values())
+        directive_held_back = directive_done and any(v == "CHANGES" for v in verdicts.values())
         self.ev(f"{tid} step {n}: " + ", ".join(f"{r} {v}" for r, v in verdicts.items()))
-        self.step_feed(tid, n, verdicts)
+        if directive_held_back:
+            self.ev(f"{tid} step {n}: DIRECTIVE_DONE held back (reviewers requested CHANGES); coder continues")
+        self.step_feed(tid, n, verdicts, directive_held_back=directive_held_back)
         local_only_done = False
         with self.lock:
             h = t["health"]
@@ -1644,7 +1739,7 @@ class Loop(CardsMixin):
             t["steps_since_cp"] = t.get("steps_since_cp", 0) + 1
             t.setdefault("cp_steps", []).append(n)
             reasons = []
-            if t.get("coder_status") == "DIRECTIVE_DONE":
+            if directive_accepted:
                 reasons.append("the coder reports its directive is done")
             reasons += [f"the {r} reviewer flagged OFF_TRACK" for r, v in verdicts.items() if v == "OFF_TRACK"]
             if h["no_commit_streak"] >= cfg.TRIGGER_NO_COMMIT_STEPS:
@@ -1668,8 +1763,11 @@ class Loop(CardsMixin):
                 and reasons == ["the coder reports its directive is done"]
                 and self._other_team_long_busy(tid)
             )
-            self.set_team_phase(tid, "wait" if t.get("wait") else "coder", last_step=n, step=None)
-        if local_only_done:
+            self.set_team_phase(tid, "wait" if t.get("wait") else "coder", last_step=n, step=None,
+                                directive_held_back=directive_held_back)
+        if directive_accepted:
+            self.fire_event("directive_done")
+        if local_only_done and not self.stop_req.is_set() and not self.st.get("paused"):
             if self.local_replan_team(tid):
                 reasons = []
         if reasons:
@@ -1890,7 +1988,51 @@ class Loop(CardsMixin):
         self.scan_record(a, out, {"checkpoint": k})
         self.check_proposal(a, k, started)
         if v == "COMPLETE":
-            return v
+            open_ms = self.unfinished_milestones()
+            if open_ms:
+                desc = ", ".join(f"{m['id']} ({m.get('status') or 'planned'})" for m in open_ms)
+                self.ev(f"c{k:02d}: planner returned PLAN: COMPLETE with unfinished milestone(s): {desc}; asking to clarify")
+                self.followup(
+                    a,
+                    f"You ended `{self.R(a, out)}` with `PLAN: COMPLETE`, but these milestones are not done or dropped: "
+                    f"{desc}. Either keep working (write plan P{k + 1:03d} to `{self.R(a, self.p.plan)}` and end "
+                    f"`{self.R(a, out)}` with `PLAN: CONTINUE`), mark any already-satisfied milestone done in `## Record` "
+                    "(once every \"Done when\" criterion is met/moot and supported claims back it), or end with "
+                    "`PLAN: NEEDS_HUMAN: <reason>` if the human should decide to end early. Then stop."
+                )
+                m = read_marker(out, "PLAN")
+                if m:
+                    v, det = m
+                v, det = self.resolve_human(a, card, out, "PLAN", v, det, "CONTINUE")
+                self.scan_record(a, out, {"checkpoint": k})
+                self.check_proposal(a, k, started)
+                open_ms = self.unfinished_milestones()
+                if v == "COMPLETE" and open_ms:
+                    desc = ", ".join(f"{m['id']} ({m.get('status') or 'planned'})" for m in open_ms)
+                    reply = self.wait_for_human(
+                        a,
+                        f"the planner wants to end the loop (PLAN: COMPLETE), but these milestones are still open: "
+                        f"{desc}. Reply 'complete' to end the loop anyway, or give guidance to continue.",
+                        out,
+                        "PLAN",
+                    )
+                    if reply is not None and reply.strip().lower() in ("complete", "done", "ok", "yes", "approve"):
+                        self.ev(f"c{k:02d}: human approved PLAN: COMPLETE despite open milestone(s): {desc}")
+                        return "COMPLETE"
+                    if reply:
+                        self.followup(
+                            a,
+                            f"The human says: {reply} Continue working: write plan P{k + 1:03d} to "
+                            f"`{self.R(a, self.p.plan)}` and end `{self.R(a, out)}` with `PLAN: CONTINUE`."
+                        )
+                    m = read_marker(out, "PLAN")
+                    if m:
+                        v, det = m
+                    self.scan_record(a, out, {"checkpoint": k})
+                    if v == "COMPLETE" and self.unfinished_milestones():
+                        v = "CONTINUE"
+            if v == "COMPLETE":
+                return v
 
         def plan_problem():
             if mtime(self.p.plan) < started - 1:
@@ -1997,7 +2139,7 @@ class Loop(CardsMixin):
                 (self.p.directives / f"{label}-{tid}.md").write_text(text)
             with self.lock:
                 t.update(active=True, workstream=slug, title=name, steps_since_cp=0, cp_steps=[],
-                         health=new_health(), error=None)
+                         directive_held_back=False, health=new_health(), error=None)
                 if body is not None:
                     t.update(directive=label, new_directive=True, milestone=plan_milestone(body))
                 if changed or (cfg.RESET_AT_CHECKPOINT and k > 0):

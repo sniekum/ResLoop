@@ -22,7 +22,8 @@ Default UI should be **calm, typographic, and borderless**. Pills, colored borde
 
 **Rule of thumb:** Only add a badge, pill, color accent, or card when it alerts the user to something **important that would otherwise be obscured**.
 
-- **Hide empty alert regions completely.**
+- **Hide empty alert regions completely, and put active requests first.**
+  - When anything needs the user, place `Requests` at the very top of `Command Center` — **above** `Project Brief`.
   - Hide `Requests` when nothing needs the user (never show an empty card saying *"Nothing needs you right now"*).
   - Hide `Run Health` unless there is an actual problem (`single-reviewed` steps, a team holding up a checkpoint, or a long-running turn ≥ 60m). Do not display routine healthy stats like `Dual-reviewed: 100%` or `First-pass OK: 37%`.
   - Hide the `Scheduled` triggers bar unless at least one trigger is active.
@@ -44,7 +45,7 @@ The interface is for a researcher steering science, not debugging the loop's int
   - Avoid leaking internal words like *directive*, *sub-goal*, *standing orders*, or IDs like `new directive D003` into primary labels.
 - **Cut redundant granularity.** Don't offer overlapping options in menus (e.g., `directive_done` is redundant once `step_done` and `next_checkpoint` exist).
 - **Make routine actions one-click.** Only open a confirmation or input modal when an action is destructive (`Stop now`, `Roll back`, `Restart process`, `Remove rule`) or genuinely requires text (`Custom watchpoint…`). Routine actions like *Schedule → Run checkpoint after current steps* should execute in one click with a toast.
-- **Tuck secondary/rare tools away by default.** `Checkpoints` (rollback), `Activity log`, older planner exchanges, paused rules, and retracted claims start collapsed.
+- **Tuck secondary/rare tools away by default.** `Checkpoints` (rollback), `Activity log`, paused rules, and retracted claims start collapsed.
 
 ---
 
@@ -58,10 +59,9 @@ Never force the user to parse raw logs, flattened text walls, or mechanical coun
   3. **Sticking points & tensions** (bottlenecks, **overruled reviewer concerns**, and multi-round engineering/audit churn — audited independently from recent reviews, not just the planner's narrative)
   4. **Coming next** (immediate next move and looming decisions)
   - Auto-refresh in the background after checkpoints, always display clearly **which model** generated it, and make the model independently configurable in `Settings`.
-- **Keep `Direct the Planner` scannable and top-down.**
-  - Put the input composer **at the top** so history never pushes it down.
-  - Pair each prompt + planner reply into **newest-first exchange cards** with the **action receipt right up front**.
-  - Clamp long replies behind *Show full reply*, show only the latest 2 exchanges directly, and fold older exchanges into `Earlier exchanges (N)`.
+- **Keep `Direct the Planner` stateless and clutter-free (no chat history).**
+  - Show only the input composer + `Send` button when idle (no empty placeholder box, no multi-turn thread, no `Earlier exchanges`, and no `Last conversation` dump on stopped runs).
+  - After sending a directive, show a **single compact, dismissible (`×`) receipt card** for that latest directive (`Waiting for reply…` while in flight, then the action receipt and clamped reply) so you know what landed without accumulating chat history.
   - Instruct the planner to keep routine steering replies brief (2–4 lines, no boilerplate headers).
 - **Keep `Standing Rules` (`NOTES.md`) structured and selectively editable.**
   - Never flatten rules into one paragraph or render raw Markdown syntax (`**`, `` ` ``).
@@ -87,7 +87,7 @@ Keep each surface's role unmistakable:
 
 ## 6. Pedagogy & Epistemic Rigor Without Clutter
 
-- **Ground abstractions in concrete running examples** (`OBJECTIVE.md`) and make project terms effortless to look up (instant glossary popovers on hover/click).
+- **Avoid unnecessary jargon, and make every technical term effortlessly hoverable.** Prefer plain language whenever it is just as accurate; when technical terms are needed, surface instant 0 ms hover popovers (backed by `OBJECTIVE.md` `## Terms` > auto-harvested Project Brief & explained terms in `.herdr-loop/glossary.json` > built-in ML/research core terms) plus an on-demand **Explain** pill when highlighting (or Alt/Option-clicking) any unfamiliar term or phrase, which caches the explanation for instant future hovers.
 - **Make scientific rigor visible where it matters** (in Explorer & Experiments): Predict → Observe → Explain comparisons, meaningful provenance badges (`pre-registered`, `independently reviewed`, `replicated`), read-only artifact/commit previews, and collapsible visual argument maps.
 - **Fail closed on safety & oversight.** Never silently auto-approve crashed/missing reviews; surface diagnostics and require an explicit human choice if proceeding single-reviewed.
 - **Structure human questions for fast, calibrated decisions:** clear crux, concrete options with trade-offs, and an explicit recommendation (rendered as clickable option cards).

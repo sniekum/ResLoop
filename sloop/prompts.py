@@ -83,7 +83,7 @@ To change the record, put record lines in a `## Record` section of your report, 
 - The last part of a CLAIM_EVIDENCE line is for the human, who reads it under the claim with the source a click away: say what this source shows for the claim, in plain words and with the numbers that matter (for example: `Random directions of the same size changed the answer on only 4% of held-out inputs.`). Linking a source again replaces that sentence.
 - Claim statuses: {', '.join(cfg.CLAIM_STATUSES)}. A new claim starts as proposed. Who may set each status: {can_st}. An agent cannot mark `supported` a claim it proposed itself; another agent must review and support it.
 - Who may write each kind: {can}; CLAIM_STATUS as above.
-- Milestone statuses: {', '.join(cfg.MILESTONE_STATUSES)}. MILESTONE_NOTE replaces the milestone's "Where it stands" line; MILESTONE_CHECK marks how one of its "Done when" criteria is going (met, partly met, not yet, or no longer needed), with the reason. The human reads both at the top of the milestone's page.
+- Milestone statuses: {', '.join(cfg.MILESTONE_STATUSES)}. MILESTONE_NOTE replaces the milestone's "Where it stands" line; MILESTONE_CHECK marks how one of its "Done when" criteria is going (met, partly met, not yet, or no longer needed), with the reason. The human reads both at the top of the milestone's page. A milestone can only be marked `done` once every "Done when" criterion is `met` or `moot`, no claim on it is `contested`, and at least one claim on it is `supported`.
 - A finding's status follows from its claims: established when they're all supported, emerging while some are only proposed, in question when one is contested or refuted. Findings are the planner's; the others read them in `CLAIMS.md`.
 - Changes take effect at the next checkpoint. Until then, refer to the claims you created by their ids; the loop checks every line and asks you to fix any that are wrong.
 """ if rec else ""
@@ -149,7 +149,7 @@ You never message the other agents; everything goes through files in `{cfg.LOOP}
   `{{"id": "...", "team": "...", "step": N, "commit": "...", "command": "...", "config": {{...}}, "hypothesis": "...", "expected": "...", "metrics": {{...}}, "artifacts": ["..."], "notes": "..."{res_extra}}}`{res_note}
 - **Long jobs** (more than a few minutes): start them in the background with output logged to a file, make them create a done-marker file when they finish (for example `... > runs/exp7/train.log 2>&1 && touch runs/exp7/DONE`), and end the step with `STATUS: WAITING` plus a `WAIT_FOR: file <path>` line{wait_cmd} (and optionally `WAIT_LOG: <log-path>` so the dashboard can show live progress). Don't sit in a turn waiting; the loop wakes you when the job finishes.
 - Report: `## For the human` (see Writing for the human: Headline, then incremental bullets) · `## For the team` (Did · Commits · Ran · Pre-registration / Results · Decisions · Next) · and only if needed `## Question for the human`.
-- Marker: `STATUS: STEP_DONE | DIRECTIVE_DONE | WAITING | NEEDS_HUMAN: <reason>`.
+- Marker: `STATUS: STEP_DONE | DIRECTIVE_DONE | WAITING | NEEDS_HUMAN: <reason>`. `DIRECTIVE_DONE` only takes effect when both reviewers pass the step (`VERDICT: OK`); if either returns `CHANGES`, you continue on the directive to handle the MUST FIX items.
 
 ## BUG REVIEWER, every step
 {r['bugs']}
@@ -166,7 +166,7 @@ You never message the other agents; everything goes through files in `{cfg.LOOP}
 
 ## Checkpoints (every {L.N} steps per team, or earlier)
 - Each active team's reviewers assess their workstream: the bug reviewer its engineering health, the science reviewer its scientific progress and direction. Marker: `ASSESSMENT: ON_TRACK | DRIFTING | STUCK | NEEDS_HUMAN: <reason>`. The planner owns direction: give it your evidence and your honest read.
-- The **PLANNER** then updates `NOTEBOOK.md`, writes the new `PLAN.md`, and writes its checkpoint report. Marker: `PLAN: CONTINUE | COMPLETE | NEEDS_HUMAN: <reason>`. COMPLETE means the scientific objective is met and ends the loop.
+- The **PLANNER** then updates `NOTEBOOK.md`, writes the new `PLAN.md`, and writes its checkpoint report. Marker: `PLAN: CONTINUE | COMPLETE | NEEDS_HUMAN: <reason>`. COMPLETE means the scientific objective is met and ends the loop{" (every non-dropped milestone must be `done`)." if rec else "."}
 
 ## PLANNER
 {r['planner']}

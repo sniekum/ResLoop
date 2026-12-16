@@ -45,8 +45,29 @@ if "# Project Brief" in prompt:
         f"### Sticking points & tensions\n"
         f"- **Open benchmark question:** Team t1 is waiting on your benchmark choice before finalizing the evaluation.\n\n"
         f"### Coming next\n"
-        f"- Complete the held-out benchmark evaluation and fold t2's ablation results into the next checkpoint."
+        f"- Complete the held-out benchmark evaluation and fold t2's ablation results into the next checkpoint.\n\n"
+        f"```glossary\n"
+        f'[{{"term": "data leakage", "definition": "When test examples accidentally influence training or fitting, inflating accuracy."}}, '
+        f'{{"term": "benchmark choice", "definition": "The agreed test dataset used to compare the baseline against the new loss."}}]\n'
+        f"```"
     )
+    sid = str(uuid.uuid4())
+    if kind == "claude":
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": reply, "session_id": sid}))
+    elif kind == "codex":
+        for e in ({"type": "thread.started", "thread_id": sid}, {"type": "turn.started"},
+                  {"type": "item.completed", "item": {"id": "item_1", "type": "agent_message", "text": reply, "phase": "final_answer"}},
+                  {"type": "turn.completed"}):
+            print(json.dumps(e))
+    else:
+        print(json.dumps({"conversation_id": sid, "status": "SUCCESS", "response": reply}))
+    sys.exit(0)
+if "# Explain term" in prompt:
+    tm = re.search(r'Term to explain:\s*"([^"]+)"', prompt)
+    term = tm.group(1) if tm else "this term"
+    with open(fd / "explain-calls.jsonl", "a") as f:
+        f.write(json.dumps({"kind": kind, "term": term, "cwd": os.getcwd()}) + "\n")
+    reply = f"{term} refers to a specific project concept explained cleanly in plain words ({kind})."
     sid = str(uuid.uuid4())
     if kind == "claude":
         print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": reply, "session_id": sid}))

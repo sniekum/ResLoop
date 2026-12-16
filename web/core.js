@@ -45,70 +45,158 @@ const tell = (title, body, wide = false) => ask({title, body, cancel: null, wide
 // an Ask button: opens the read-only Advisor about one item (aboutItem in chat.js says what it is told)
 const askBtn = (kind, id) => `<button class="askit" data-ask="${kind}" data-askid="${esc(id)}" title="Ask the Research Advisor about this">Ask</button>`;
 
-// ── universal instant glossary popover (fed from OBJECTIVE.md ## Terms) ──
-let GLOSSARY = [], glossRepo = null, glossLoading = false, popHideTimer = null;
+// ── universal instant glossary popover (OBJECTIVE.md + auto-harvested brief terms + core fallback + on-demand Explain) ──
+let GLOSSARY = [], GLOSS_MAP = new Map(), GLOSS_RE = null;
+let glossRepo = null, glossFullRepo = null, glossLoading = false, popHideTimer = null, explainTarget = null;
+
 function parseGlossaryText(goalsText) {
   const out = [], lines = String(goalsText || "").split("\n");
   let on = false;
   for (const line of lines) {
     if (/^#{1,3}\s/.test(line)) { on = /^#{1,3}\s+(Terms|Glossary)\b/i.test(line); continue; }
-    const m = on && /^\s*[-*]\s+\*\*(.+?)\*\*\s*[:—–]?\s*(.+)$/.exec(line);
+    if (!on) continue;
+    let m = /^\s*[-*]\s+\*\*(.+?)\*\*\s*[:—–-]?\s*(.+)$/.exec(line);
+    if (!m) m = /^\s*[-*]\s+([^:]{2,50}?)\s*:\s*(.+)$/.exec(line);
     if (!m) continue;
     const rawName = m[1].replace(/\*|`/g, "").trim();
     const def = m[2].replace(/^[:—–-]\s*/, "").replace(/\*\*|`/g, "").trim();
-    const names = [rawName.replace(/\s*\(.*\)\s*$/, ""), ...(/\(([^)]+)\)/.exec(rawName) || [, ""])[1].split(/[,;/]| or /)]
+    const names = [rawName.replace(/\s*\([^)]*\)\s*$/, ""), ...(/\(([^)]+)\)/.exec(rawName) || [, ""])[1].split(/[,;/]| or /)]
       .map(x => x.trim()).filter(x => x.length >= 2);
-    for (const n of names) out.push({name: n, full: rawName, def});
+    if (names.length && def) out.push({term: rawName, names, definition: def, example: "", source: "objective"});
   }
-  return out.sort((a, b) => b.name.length - a.name.length);
+  return out;
 }
-function setGlossary(repo, goalsText) { glossRepo = repo; GLOSSARY = parseGlossaryText(goalsText); }
-async function ensureGlossary(repo) {
-  if (!repo || glossRepo === repo || glossLoading) return;
+function _compileGlossary(items) {
+  const flat = [], seen = new Set();
+  for (const it of items || []) {
+    const def = it.definition || it.def || "";
+    if (!def) continue;
+    const names = (it.names && it.names.length ? it.names : [it.name || it.term]).filter(x => x && String(x).trim().length >= 2);
+    for (const raw of names) {
+      const n = String(raw).trim(), k = n.toLowerCase();
+      if (n.length < 2 || seen.has(k)) continue;
+      seen.add(k);
+      const caps = n === n.toUpperCase() && /[A-Z]/.test(n);
+      flat.push({name: n, full: it.term || it.full || n, def, example: it.example || "", source: it.source || "", caps});
+    }
+  }
+  flat.sort((a, b) => b.name.length - a.name.length);
+  GLOSSARY = flat;
+  GLOSS_MAP = new Map();
+  const alts = [];
+  for (const t of flat) {
+    GLOSS_MAP.set(t.name.toLowerCase(), t);
+    const escW = t.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const allowPlural = (t.caps && t.name.length >= 2 && !t.name.endsWith("S"))
+      || (!t.caps && t.name.length >= 4 && /[a-rt-z]$/i.test(t.name));
+    alts.push(allowPlural ? `${escW}s?` : escW);
+  }
+  GLOSS_RE = alts.length ? new RegExp(`(^|[^\\w-])(${alts.join("|")})(?![\\w-])`, "gi") : null;
+}
+function setGlossaryList(repo, items, full = true) {
+  glossRepo = repo;
+  if (full) glossFullRepo = repo;
+  _compileGlossary(items);
+  markVisibleTerms();
+}
+function setGlossary(repo, goalsText) {
+  const objItems = parseGlossaryText(goalsText);
+  if (!objItems.length && glossRepo === repo && GLOSSARY.length) return;
+  const rest = glossRepo === repo
+    ? GLOSSARY.filter(t => t.source !== "objective").map(t => ({term: t.full, names: [t.name], definition: t.def, example: t.example, source: t.source}))
+    : [];
+  setGlossaryList(repo, [...objItems, ...rest], glossFullRepo === repo);
+}
+async function ensureGlossary(repo, force = false) {
+  if (!repo || (!force && glossFullRepo === repo) || glossLoading) return;
   glossLoading = true;
   try {
-    const r = await get("/api/record?repo=" + encodeURIComponent(repo));
-    if (r && r.on && repo === SEL) setGlossary(repo, r.goals || "");
+    const r = await get("/api/glossary?repo=" + encodeURIComponent(repo));
+    if (r && Array.isArray(r.terms) && repo === SEL) setGlossaryList(repo, r.terms, true);
   } catch (e) {} finally { glossLoading = false; }
 }
 function markTerms(root) {
-  if (!GLOSSARY.length || !root) return;
-  const skip = "code, pre, button, a, .katex, .term, .pill, .ck, .hint, .mid, .badge, .badge-ro, .badge-live, summary";
-  for (const t of GLOSSARY) {
-    const word = t.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), caps = t.name === t.name.toUpperCase();
-    const re = new RegExp(`(^|[^\\w-])(${word})(?![\\w-])`, caps ? "" : "i");
-    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {acceptNode: n => {
-      const p = n.parentElement;
-      if (!p || p.closest(skip)) return NodeFilter.FILTER_REJECT;
-      const det = p.closest("details");
-      if (det && !det.open) return NodeFilter.FILTER_REJECT;
-      return NodeFilter.FILTER_ACCEPT;
-    }});
-    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
-      const m = re.exec(n.nodeValue); if (!m) continue;
-      const at = m.index + m[1].length, span = document.createElement("span");
-      span.className = "term"; span.tabIndex = 0;
-      span.dataset.term = t.full; span.dataset.def = t.def;
-      span.textContent = m[2];
-      const rest = n.splitText(at); rest.nodeValue = rest.nodeValue.slice(m[2].length);
-      n.parentNode.insertBefore(span, rest);
-      break;
+  if (!GLOSS_RE || !root) return;
+  const skip = "code, pre, button, a, input, textarea, select, h1, h2, .katex, .term, .pill, .spill, .ck, .hint, .mid, .badge, .badge-ro, .badge-live, summary";
+  const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {acceptNode: n => {
+    const p = n.parentElement;
+    if (!p || p.closest(skip)) return NodeFilter.FILTER_REJECT;
+    const det = p.closest("details");
+    if (det && !det.open) return NodeFilter.FILTER_REJECT;
+    return NodeFilter.FILTER_ACCEPT;
+  }});
+  const nodes = [];
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) nodes.push(n);
+  for (const n of nodes) {
+    const txt = n.nodeValue;
+    if (!txt || txt.length < 2) continue;
+    GLOSS_RE.lastIndex = 0;
+    let m; const matches = [];
+    while ((m = GLOSS_RE.exec(txt)) !== null) {
+      const lead = m[1], hit = m[2], at = m.index + lead.length;
+      const low = hit.toLowerCase();
+      let entry = GLOSS_MAP.get(low);
+      if (!entry && low.endsWith("s")) entry = GLOSS_MAP.get(low.slice(0, -1));
+      if (!entry) { GLOSS_RE.lastIndex = at + 1; continue; }
+      if (entry.caps && hit.slice(0, entry.name.length) !== entry.name) {
+        GLOSS_RE.lastIndex = at + hit.length;
+        continue;
+      }
+      matches.push({at, len: hit.length, text: hit, entry});
+      GLOSS_RE.lastIndex = at + hit.length;
     }
+    if (!matches.length) continue;
+    const frag = document.createDocumentFragment();
+    let pos = 0;
+    for (const x of matches) {
+      if (x.at > pos) frag.appendChild(document.createTextNode(txt.slice(pos, x.at)));
+      const span = document.createElement("span");
+      span.className = "term"; span.tabIndex = 0;
+      span.dataset.term = x.entry.full; span.dataset.def = x.entry.def;
+      if (x.entry.example) span.dataset.ex = x.entry.example;
+      span.textContent = x.text;
+      frag.appendChild(span);
+      pos = x.at + x.len;
+    }
+    if (pos < txt.length) frag.appendChild(document.createTextNode(txt.slice(pos)));
+    if (n.parentNode) n.parentNode.replaceChild(frag, n);
   }
 }
-function showTermPop(el) {
-  const pop = $("#term-pop"); if (!pop || !el) return;
+function markVisibleTerms() {
+  if (!GLOSS_RE) return;
+  for (const sel of ["#requests", "#briefing-slot", "#notes", "#convo", "#feed", "#slides .slide", "#viz .vz-cap", "#code .cd-md", "#chat-msgs"]) {
+    const el = $(sel);
+    if (el && !el.hidden) markTerms(el);
+  }
+  const xd = $("#explorer .xdetail");
+  if (xd && !$("#v-explorer").hidden && (typeof xpSel === "undefined" || xpSel !== "goals")) markTerms(xd);
+}
+function positionTermPop(rect) {
+  const pop = $("#term-pop"); if (!pop || !rect) return;
+  const pw = Math.min(350, window.innerWidth - 20);
+  pop.style.maxWidth = pw + "px";
+  const left = Math.max(10, Math.min(window.innerWidth - pw - 10, rect.left));
+  const ph = pop.offsetHeight || 90;
+  const top = (rect.bottom + 8 + ph < window.innerHeight) ? (rect.bottom + 8) : Math.max(10, rect.top - ph - 8);
+  pop.style.left = left + "px"; pop.style.top = top + "px";
+}
+function showTermPopContent(term, def, rect, ex = "", loading = false, isErr = false) {
+  const pop = $("#term-pop"); if (!pop || !rect) return;
   clearTimeout(popHideTimer);
+  const ask = !loading && !isErr && def
+    ? `<button type="button" class="quiet" data-ask-term="${esc(term)}" data-ask-def="${esc(def)}">Ask Advisor</button>`
+    : "";
+  const body = loading ? `<div class="tp-b hint">${esc(def || "Explaining…")}</div>`
+    : `<div class="tp-b${isErr ? " err" : ""}">${esc(def)}</div>${ex ? `<div class="tp-ex">Example: ${esc(ex)}</div>` : ""}`;
+  pop.innerHTML = `<div class="tp-h"><strong>${esc(term)}</strong>${ask}</div>${body}`;
+  pop.hidden = false;
+  positionTermPop(rect);
+}
+function showTermPop(el) {
+  if (!el) return;
   const term = el.dataset.term || el.textContent, def = el.dataset.def || "";
   if (!def) return;
-  pop.innerHTML = `<div class="tp-h"><strong>${esc(term)}</strong><button type="button" class="quiet" data-ask-term="${esc(term)}" data-ask-def="${esc(def)}">Ask Advisor</button></div><div class="tp-b">${esc(def)}</div>`;
-  pop.hidden = false;
-  const r = el.getBoundingClientRect(), pw = Math.min(340, window.innerWidth - 20);
-  pop.style.maxWidth = pw + "px";
-  const left = Math.max(10, Math.min(window.innerWidth - pw - 10, r.left));
-  const ph = pop.offsetHeight || 90;
-  const top = (r.bottom + 8 + ph < window.innerHeight) ? (r.bottom + 8) : Math.max(10, r.top - ph - 8);
-  pop.style.left = left + "px"; pop.style.top = top + "px";
+  showTermPopContent(term, def, el.getBoundingClientRect(), el.dataset.ex || "");
 }
 function hideTermPop(delay = 0) {
   const pop = $("#term-pop"); if (!pop) return;
@@ -116,10 +204,106 @@ function hideTermPop(delay = 0) {
   if (delay) popHideTimer = setTimeout(() => { pop.hidden = true; }, delay);
   else pop.hidden = true;
 }
+function ensureExplainPill() {
+  let el = $("#explain-pill");
+  if (!el) {
+    el = document.createElement("button");
+    el.id = "explain-pill"; el.type = "button"; el.className = "explain-pill"; el.hidden = true;
+    el.addEventListener("mousedown", e => e.preventDefault());
+    document.body.appendChild(el);
+  }
+  return el;
+}
+function hideExplainPill() {
+  explainTarget = null;
+  const el = $("#explain-pill"); if (el) el.hidden = true;
+}
+function selectionContext(node, term) {
+  const host = (node && node.nodeType === 3 ? node.parentElement : node)?.closest?.("p, li, td, .prose, .oc-d, .ctx, .br-lead, .br-preview");
+  const raw = ((host && host.textContent) || "").replace(/\s+/g, " ").trim();
+  if (!raw) return "";
+  if (raw.length <= 300) return raw;
+  const idx = raw.toLowerCase().indexOf(term.toLowerCase());
+  if (idx < 0) return raw.slice(0, 300);
+  return raw.slice(Math.max(0, idx - 120), Math.min(raw.length, idx + term.length + 140));
+}
+function showExplainPillForSelection() {
+  if (!SEL) { hideExplainPill(); return; }
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || sel.rangeCount === 0) { hideExplainPill(); return; }
+  const range = sel.getRangeAt(0), anc = range.commonAncestorContainer;
+  const el = anc.nodeType === 3 ? anc.parentElement : anc;
+  if (!el || el.closest("input, textarea, select, code, pre, #term-pop, #explain-pill, dialog, .side")) { hideExplainPill(); return; }
+  if (!el.closest("#v-overview, #v-explorer, #v-slides, #v-viz, #v-code, #chat-msgs")) { hideExplainPill(); return; }
+  const raw = sel.toString().trim();
+  const termEl = el.closest(".term");
+  if (termEl && raw.toLowerCase() === termEl.textContent.trim().toLowerCase()) { hideExplainPill(); return; }
+  if (!raw || raw.includes("\n") || raw.length < 2 || raw.length > 60) { hideExplainPill(); return; }
+  if (raw.split(/\s+/).length > 5 || !/[a-zA-Z]/.test(raw)) { hideExplainPill(); return; }
+  const rect = range.getBoundingClientRect();
+  if (!rect || (!rect.width && !rect.height)) { hideExplainPill(); return; }
+  const pill = ensureExplainPill();
+  explainTarget = {term: raw, context: selectionContext(anc, raw), rect: {left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom}};
+  pill.textContent = `Explain “${raw.length > 26 ? raw.slice(0, 25) + "…" : raw}”`;
+  pill.hidden = false;
+  const pw = pill.offsetWidth || 110, ph = pill.offsetHeight || 28;
+  const left = Math.max(10, Math.min(window.innerWidth - pw - 10, rect.left + (rect.width - pw) / 2));
+  const top = rect.top - ph - 8 > 8 ? rect.top - ph - 8 : rect.bottom + 8;
+  pill.style.left = left + "px"; pill.style.top = top + "px";
+}
+async function explainTermAt(term, context, rect) {
+  if (!SEL || !term) return;
+  hideExplainPill();
+  const repo = SEL;
+  showTermPopContent(term, "Explaining in project context…", rect, "", true);
+  try {
+    const r = await post("/api/glossary/explain", {repo, term, context: context || ""});
+    if (repo !== SEL) return;
+    if (r && r.ok && r.definition) {
+      showTermPopContent(r.term || term, r.definition, rect, r.example || "");
+      if (Array.isArray(r.terms)) setGlossaryList(repo, r.terms);
+    } else {
+      showTermPopContent(term, (r && r.msg) || "Couldn't explain this term right now.", rect, "", false, true);
+    }
+  } catch (e) {
+    showTermPopContent(term, "Couldn't reach Sloop to explain this term.", rect, "", false, true);
+  }
+}
+function wordAtPoint(x, y) {
+  let range = null;
+  if (document.caretRangeFromPoint) range = document.caretRangeFromPoint(x, y);
+  else if (document.caretPositionFromPoint) {
+    const pos = document.caretPositionFromPoint(x, y);
+    if (pos) { range = document.createRange(); range.setStart(pos.offsetNode, pos.offset); range.collapse(true); }
+  }
+  if (!range || range.startContainer.nodeType !== 3) return null;
+  const node = range.startContainer, txt = node.nodeValue || "";
+  let i = range.startOffset, j = i;
+  while (i > 0 && /[\w-]/.test(txt[i - 1])) i--;
+  while (j < txt.length && /[\w-]/.test(txt[j])) j++;
+  const word = txt.slice(i, j).replace(/^-+|-+$/g, "");
+  if (word.length < 2 || !/[a-zA-Z]/.test(word)) return null;
+  const wr = document.createRange(); wr.setStart(node, i); wr.setEnd(node, j);
+  return {term: word, context: selectionContext(node, word), rect: wr.getBoundingClientRect()};
+}
 document.addEventListener("mouseover", e => { const t = e.target.closest(".term"); if (t) showTermPop(t); });
 document.addEventListener("mouseout", e => { if (e.target.closest(".term") && !e.relatedTarget?.closest?.("#term-pop")) hideTermPop(180); });
 document.addEventListener("focusin", e => { const t = e.target.closest(".term"); if (t) showTermPop(t); });
+document.addEventListener("mouseup", e => {
+  if (e.target.closest("#explain-pill, #term-pop")) return;
+  setTimeout(showExplainPillForSelection, 0);
+});
+document.addEventListener("keyup", e => {
+  if (e.key === "Escape") { hideExplainPill(); hideTermPop(0); return; }
+  if (e.shiftKey) showExplainPillForSelection();
+});
 document.addEventListener("click", e => {
+  if (e.target.closest("#explain-pill")) {
+    e.preventDefault(); e.stopPropagation();
+    const tgt = explainTarget;
+    if (tgt) explainTermAt(tgt.term, tgt.context, tgt.rect);
+    return;
+  }
   const askT = e.target.closest("[data-ask-term]");
   if (askT) {
     hideTermPop(0);
@@ -128,9 +312,15 @@ document.addEventListener("click", e => {
   }
   const t = e.target.closest(".term");
   if (t) { showTermPop(t); return; }
+  if (e.altKey && !e.target.closest("a, button, input, textarea, select, code, pre, #term-pop, .side")
+      && e.target.closest("#v-overview, #v-explorer, #v-slides, #v-viz, #v-code, #chat-msgs")) {
+    const hit = wordAtPoint(e.clientX, e.clientY);
+    if (hit) { e.preventDefault(); explainTermAt(hit.term, hit.context, hit.rect); return; }
+  }
+  hideExplainPill();
   if (!e.target.closest("#term-pop")) hideTermPop(0);
 });
-document.addEventListener("scroll", () => hideTermPop(0), true);
+document.addEventListener("scroll", () => { hideTermPop(0); hideExplainPill(); }, true);
 $("#term-pop")?.addEventListener("mouseenter", () => clearTimeout(popHideTimer));
 $("#term-pop")?.addEventListener("mouseleave", () => hideTermPop(120));
 

@@ -1011,10 +1011,48 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     # Project Brief (auto-refreshed after checkpoints, clear model badge, Settings model switch, manual Refresh, Ask Advisor)
     pg.wait_for_selector("#briefing-slot .briefing", timeout=10000)
     pg.wait_for_function("() => (document.querySelector('#briefing-slot') || {}).textContent?.includes('Recent progress')", timeout=30000)
+    req_box = pg.locator("#requests").bounding_box()
+    brief_box = pg.locator("#briefing-slot").bounding_box()
+    check(req_box and brief_box and req_box["y"] < brief_box["y"],
+          f"Requests panel appears above Project Brief (req y={req_box and req_box['y']}, brief y={brief_box and brief_box['y']})")
     br_txt = pg.locator("#briefing-slot").text_content() or ""
     check("Project Brief" in br_txt and "Recent progress" in br_txt and "Sticking points" in br_txt
-          and "Coming next" in br_txt and "Claude Code" in br_txt,
-          f"Project Brief auto-refreshes after checkpoints with structured sections and clear model badge ({br_txt[:140]!r})")
+          and "Coming next" in br_txt and "Claude Code" in br_txt and "```glossary" not in br_txt,
+          f"Project Brief auto-refreshes after checkpoints with structured sections, clear model badge, and stripped glossary fence ({br_txt[:140]!r})")
+    # Hover glossary: terms auto-harvested from Project Brief + core terms work immediately without reload race
+    pg.wait_for_selector("#briefing-slot .term", timeout=10000)
+    term_el = pg.locator("#briefing-slot .term").first
+    term_el.hover()
+    pg.wait_for_selector("#term-pop:not([hidden])", timeout=5000)
+    pop_txt = pg.locator("#term-pop").inner_text()
+    check(bool(pop_txt.strip()) and "Ask Advisor" in pop_txt,
+          f"hovering a technical term in Project Brief shows instant glossary popover ({pop_txt[:90]!r})")
+    pg.mouse.move(0, 0)
+    pg.keyboard.press("Escape")
+    # On-demand Explain: selecting an un-underlined phrase shows floating Explain pill, explains, and caches to glossary
+    sel_ok = pg.evaluate("""() => {
+      const root = document.querySelector('#briefing-slot .br-lead');
+      if (!root) return false;
+      const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+        if (n.parentElement && n.parentElement.closest('.term')) continue;
+        const i = n.nodeValue.indexOf('accuracy');
+        if (i >= 0) {
+          const r = document.createRange(); r.setStart(n, i); r.setEnd(n, i + 'accuracy'.length);
+          const s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
+          root.dispatchEvent(new MouseEvent('mouseup', {bubbles: true}));
+          return true;
+        }
+      }
+      return false;
+    }""")
+    check(sel_ok, "selected an un-underlined phrase in Project Brief")
+    pg.wait_for_selector("#explain-pill:not([hidden])", timeout=5000)
+    pg.click("#explain-pill")
+    pg.wait_for_function("() => { const p = document.querySelector('#term-pop'); return p && !p.hidden && p.innerText.includes('plain words'); }", timeout=20000)
+    check("accuracy" in pg.locator("#term-pop").inner_text().lower(),
+          "clicking floating Explain explains the selected phrase in project context and caches it")
+    pg.keyboard.press("Escape")
     check(pg.locator("#br-ctx").count() == 1 and pg.locator("#br-ctx").get_attribute("open") is None,
           "Project Brief Big picture context starts collapsed cleanly")
     pg.click("#br-ctx > summary")
@@ -1138,12 +1176,16 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.wait_for_selector("#notes .none", timeout=10000)
     check(True, "Edit Markdown and selective removal both work cleanly")
 
-    # Direct the Planner (no agent dropdown): shows what it changed; queued message appears inline and can be withdrawn
+    # Direct the Planner (no agent dropdown, no chat history): shows single dismissible receipt; queued message appears inline
     check(pg.locator("#to").count() == 0, "Direct the Planner targets the planner directly without an agent dropdown")
     pg.fill("#msg", "Please remind the planner to keep the ablation small.")
     pg.click("#send")
     pg.wait_for_selector("#convo .receipt li:has-text('queued a message')", timeout=60000)
-    check(True, "the planner's reply lists what it changed")
+    check(pg.locator("#convo .exch").count() == 1 and pg.locator("#convo .exch-old").count() == 0,
+          "Direct the Planner shows only the single latest receipt (no chat history or Earlier exchanges)")
+    pg.click("#convo [data-convo-dismiss]")
+    pg.wait_for_function("() => document.querySelectorAll('#convo .exch').length === 0", timeout=5000)
+    check(True, "dismissing the planner receipt clears #convo cleanly")
     pg.wait_for_selector("#planner-queued .qchip-tell:has-text('Keep the ablation small')", timeout=10000)
     pg.click("#planner-queued [data-untell]")
     pg.wait_for_function("() => !document.querySelector('#planner-queued .qchip-tell')", timeout=10000)
@@ -1256,8 +1298,8 @@ def explorer_checks(pg, toy: Path, fresh: Path, out: Path) -> None:
     pg.click("#tab-explorer")
     pg.wait_for_selector(".xp .finding", timeout=10000)
     claim = pg.locator('.claim[data-claim="base-acc"]')
-    # universal glossary popover on a term from OBJECTIVE.md ## Terms
-    term_el = pg.locator(".xdetail .term").first
+    # universal glossary popover on a term from OBJECTIVE.md ## Terms (must beat CORE_GLOSSARY's 'held-out')
+    term_el = pg.locator(".xdetail .term", has_text="held-out data").first
     term_el.wait_for(timeout=5000)
     term_el.click()
     pg.wait_for_selector("#term-pop:not([hidden])", timeout=5000)

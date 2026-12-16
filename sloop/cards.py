@@ -131,6 +131,11 @@ class CardsMixin:
                     "woken": "may not be finished: the human ended the wait early; check its status"}[wr["result"]]
             L += [f"**Your background job** (`WAIT_FOR: {wr['kind']} {wr['target']}`) {what}.", ""]
             t["wait_result"] = None
+        if t.get("directive_held_back"):
+            L += ["**Your previous `STATUS: DIRECTIVE_DONE` was held back** because a reviewer returned "
+                  "`VERDICT: CHANGES`. Handle every MUST FIX item and any unmet \"Done when\" criterion before "
+                  "declaring `DIRECTIVE_DONE` again.", ""]
+            t["directive_held_back"] = False
         L += ["## Context", f"- Your directive: `{self.R(a, ld / 'DIRECTIVE.md')}` ({self.directive_label(tid)})",
               f"- Project notebook: `{self.R(a, ld / 'NOTEBOOK.md')}`"] + self.record_lines(a)
         if t.get("last_step"):
@@ -165,6 +170,11 @@ class CardsMixin:
               f"- The coder's report: `{self.R(a, d / 'coder.md')}`. Review the commits and results it lists "
               f"(`git show`, `git diff`), and check its claims against `{cfg.RESULTS_FILE}` and the artifacts.",
               f"- The team's directive: `{self.R(a, ld / 'DIRECTIVE.md')}` ({self.directive_label(tid)}).",
+              *(["- **The coder declared `STATUS: DIRECTIVE_DONE`.** Verify every \"Done when\" criterion in "
+                 "`DIRECTIVE.md` (through your lens) against the commits, results, and artifacts. If any criterion "
+                 "is unmet or unverified, list it under **MUST FIX** and return `VERDICT: CHANGES` (this holds back "
+                 "the directive handoff so the coder finishes it)."]
+                if t.get("coder_status") == "DIRECTIVE_DONE" else []),
               *self.record_lines(a), *self.rule_lines(role)]
         if t.get("last_step"):
             prev = self.step_dir(tid, t["last_step"]) / f"review-{role}.md"

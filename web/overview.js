@@ -8,23 +8,27 @@ const sigOf = (v) => JSON.stringify(v);
 function setHtml(el, html) { if (el.dataset.sig !== html) { el.dataset.sig = html; el.innerHTML = html; return true; } return false; }
 
 // ── Independent Project Brief (synthesized progress, sticking points, overruled concerns, coming next) ──
-let BR = null, brSig = "", brRepo = null, brLoading = false, brPoll = null;
+let BR = null, brSig = "", brRepo = null, brLastT = 0, brLoading = false, brPoll = null;
 async function loadBriefing(force = false) {
   if (!SEL || brLoading) return;
   brLoading = true;
   clearTimeout(brPoll);
   try {
     const want = SEL;
-    if (brRepo !== SEL) { brRepo = SEL; brSig = ""; force = true; }
+    if (brRepo !== SEL) { brRepo = SEL; brSig = ""; brLastT = 0; force = true; }
     const r = await get(`/api/briefing?repo=${encodeURIComponent(SEL)}`);
     if (want !== SEL || !r) return;
+    const bt = (r.brief && r.brief.t) || 0;
+    const briefUpdated = bt && bt !== brLastT;
+    if (briefUpdated) brLastT = bt;
     const sig = JSON.stringify(r);
     if (force || sig !== brSig) { brSig = sig; BR = r; renderBriefing(); }
+    if (briefUpdated) ensureGlossary(SEL, true);
     if (r.busy && VIEW === "overview") brPoll = setTimeout(() => loadBriefing(false), 1500);
   } catch (e) {} finally { brLoading = false; }
 }
 function resetBriefing() {
-  clearTimeout(brPoll); BR = null; brSig = ""; brRepo = null;
+  clearTimeout(brPoll); BR = null; brSig = ""; brRepo = null; brLastT = 0;
   const el = $("#briefing-slot"); if (el) el.innerHTML = "";
 }
 function splitBriefText(text) {
@@ -315,9 +319,10 @@ function buildQuestion(el, q) {
 function updateQuestion(el, q) {
   el.querySelector(".since").textContent = "waiting " + ago(q.since);
   const ms = q.milestone ? ` toward <button class="link" data-xms="${esc(q.milestone)}">${esc(q.milestone)}${q.milestone_title ? " " + esc(q.milestone_title) : ""}</button>` : "";
-  setHtml(el.querySelector(".ctx"), q.team ? `<strong>Context:</strong> team ${esc(q.team)} is working on <strong>${esc(q.workstream || "its directive")}</strong>${ms}${q.step ? `, step ${esc(q.step)}` : ""}.
+  const ctxEl = el.querySelector(".ctx");
+  if (setHtml(ctxEl, q.team ? `<strong>Context:</strong> team ${esc(q.team)} is working on <strong>${esc(q.workstream || "its directive")}</strong>${ms}${q.step ? `, step ${esc(q.step)}` : ""}.
       ${q.objective ? `<div class="hint">Its directive: ${mdInline(q.objective)}</div>` : ""}${q.reason && q.reason !== q.question ? `<div class="hint">Why it's asking: ${esc(q.reason)}</div>` : ""}`
-    : `<strong>Context:</strong> the planner is asking, at a checkpoint.${q.reason ? ` <span class="hint">${esc(q.reason)}</span>` : ""}`);
+    : `<strong>Context:</strong> the planner is asking, at a checkpoint.${q.reason ? ` <span class="hint">${esc(q.reason)}</span>` : ""}`)) markTerms(ctxEl);
   // Structured clickable option cards when parsed from the question
   const optBox = el.querySelector(".opt-cards"), opts = (q.parsed && q.parsed.options) || [];
   optBox.hidden = !opts.length;
@@ -331,14 +336,14 @@ function updateQuestion(el, q) {
         <div class="oc-a"><span class="hint">Click to select</span><button type="button" class="quiet" data-optsend="1">Choose &amp; send</button></div>
       </div>`;
     }).join("");
-    setHtml(optBox, crux + `<div class="opt-grid">${cards}</div>`);
+    if (setHtml(optBox, crux + `<div class="opt-grid">${cards}</div>`)) markTerms(optBox);
   }
   if (setHtml(el.querySelector(".qtext"), md(q.question))) markTerms(el.querySelector(".qtext"));
   const repBox = el.querySelector(".rep-box"); repBox.hidden = !q.report || q.report.trim() === q.question.trim();
-  setHtml(el.querySelector(".rep"), md(q.report || "", {repo: SEL, base: (q.file || "").replace(/[^/]*$/, "")}));
+  if (setHtml(el.querySelector(".rep"), md(q.report || "", {repo: SEL, base: (q.file || "").replace(/[^/]*$/, "")}))) markTerms(el.querySelector(".rep"));
   const last = el.querySelector(".last-box"); last.hidden = !q.last_summary;
   last.querySelector("summary").textContent = `What the team did last (step ${q.last_step || "?"})`;
-  setHtml(el.querySelector(".last"), md(q.last_summary || ""));
+  if (setHtml(el.querySelector(".last"), md(q.last_summary || ""))) markTerms(el.querySelector(".last"));
   const th = q.thread || [], waiting = th.length && th[th.length - 1].who === "you";
   setHtml(el.querySelector(".thread"), th.map(m => `<div class="m ${m.who === "you" ? "me" : ""}"><div class="who"><strong>${m.who === "you" ? "You" : esc(whoIs(m.who))}</strong> at ${esc(clock(m.t))}</div><div class="prose">${md(m.text)}</div></div>`).join("")
     + (waiting ? `<div class="hint">Waiting for ${esc(whoIs(q.agent))} to reply…</div>` : ""));
@@ -362,9 +367,14 @@ function pairExchanges(msgs) {
   return out.reverse();   // newest first
 }
 
-function exchangeHtml(ex, idx) {
+function exchangeKey(ex) {
+  if (!ex) return "";
   const y = ex.you, r = ex.reply;
-  const key = "ex:" + (y ? y.t + ":" + y.text.slice(0, 32) : r ? r.t + ":" + r.text.slice(0, 32) : idx);
+  return y ? `ex:${y.t || ""}:${(y.text || "").slice(0, 80)}` : r ? `ex:${r.t || ""}:${(r.text || "").slice(0, 80)}` : "";
+}
+
+function exchangeHtml(ex, key) {
+  const y = ex.you, r = ex.reply;
   const whenStr = (r && r.t) || (y && y.t) || "";
   const youText = y ? (y.reply !== undefined ? y.reply : y.text) : "";
   const repText = r ? (r.reply !== undefined ? r.reply : r.text) : "";
@@ -378,9 +388,12 @@ function exchangeHtml(ex, idx) {
       <div class="prose exch-prose${long && !expanded ? " exch-clamp" : ""}">${md(repText)}</div>
       ${long ? `<button type="button" class="quiet exch-more" data-cmore="${esc(key)}">${expanded ? "Show less" : "Show full reply"}</button>` : ""}
     </div>` : `<div class="hint">Waiting for reply…</div>`;
+  const dismiss = r ? `<button type="button" class="quiet exch-x" data-convo-dismiss="${esc(key)}" title="Dismiss receipt" aria-label="Dismiss receipt">×</button>` : "";
   return `<div class="exch m">
-    ${y ? `<div class="exch-h"><span class="exch-q">${esc(youText)}</span><span class="hint exch-t">${esc(whenStr)}</span></div>`
-      : `<div class="exch-h"><span class="hint">${esc(whenStr)}</span></div>`}
+    <div class="exch-h">
+      ${y ? `<span class="exch-q">${esc(youText)}</span>` : `<span class="exch-q">Planner update</span>`}
+      <span class="exch-meta"><span class="hint exch-t">${esc(whenStr)}</span>${dismiss}</span>
+    </div>
     ${receipt}${replyBlock}
   </div>`;
 }
@@ -404,23 +417,12 @@ function ruleCardHtml(n, paused = false) {
 function renderInstructions(s) {
   const msgs = s.convo.filter(m => m.kind ? m.kind === "msg" : m.who !== "loop" && !/^(Question q\d+|Answer to q\d+)/.test(m.text));
   const box = $("#convo");
-  const exchanges = pairExchanges(msgs);
-  const recent = exchanges.slice(0, 2), older = exchanges.slice(2);
-  let html;
-  if (!exchanges.length) {
-    html = `<div class="hint empty">No planner directives yet. Your latest exchanges and action receipts appear here.</div>`;
-  } else {
-    html = recent.map((ex, i) => exchangeHtml(ex, i)).join("")
-      + (older.length ? `<details class="exch-old" data-copen="old"${convoOpen.has("old") ? " open" : ""}>
-          <summary>Earlier exchanges (${older.length})</summary>
-          <div class="exch-old-list">${older.map((ex, i) => exchangeHtml(ex, i + 2)).join("")}</div>
-        </details>` : "");
-  }
-  if (setHtml(box, html)) {
-    markTerms(box);
-    const oldDet = box.querySelector("details[data-copen='old']");
-    if (oldDet) oldDet.ontoggle = () => oldDet.open ? convoOpen.add("old") : convoOpen.delete("old");
-  }
+  const latest = pairExchanges(msgs)[0] || null;
+  const key = exchangeKey(latest);
+  const dismissed = store.get("convoDismiss:" + SEL, "");
+  const show = latest && (!latest.reply || dismissed !== key);
+  const html = show ? exchangeHtml(latest, key) : "";
+  if (setHtml(box, html) && html) markTerms(box);
 
   const activeNotes = s.notes || [], pausedNotes = s.paused_notes || [];
   const nEl = $("#notes");
@@ -478,11 +480,16 @@ $("#notes-md-btn")?.addEventListener("click", async () => {
 });
 
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-cmore],[data-sched],[data-ack],[data-note-edit],[data-note-pause],[data-note-resume],[data-note-rm],[data-note-rm-paused],[data-untell],[data-xms],[data-xclaim],[data-xopen],[data-resume],[data-brief-refresh],[data-brief-stop]"); if (!b) return;
+  const b = e.target.closest("[data-cmore],[data-convo-dismiss],[data-sched],[data-ack],[data-note-edit],[data-note-pause],[data-note-resume],[data-note-rm],[data-note-rm-paused],[data-untell],[data-xms],[data-xclaim],[data-xopen],[data-resume],[data-brief-refresh],[data-brief-stop]"); if (!b) return;
   const d = b.dataset;
   if (d.cmore) {
     convoOpen.has(d.cmore) ? convoOpen.delete(d.cmore) : convoOpen.add(d.cmore);
     if (ST && ST.running) { $("#convo").dataset.sig = ""; renderInstructions(ST.state); }
+    return;
+  }
+  if (d.convoDismiss) {
+    store.set("convoDismiss:" + SEL, d.convoDismiss);
+    if (ST && ST.running) { delete $("#convo").dataset.sig; renderInstructions(ST.state); }
     return;
   }
   if (d.briefRefresh) {
@@ -578,8 +585,6 @@ function renderStart(u) {
       ${sw ? `<li>It works on the branch <code>${esc(r.branch)}</code>; you're on <code>${esc(u.branch)}</code>, so resuming switches back to it.</li>` : ""}
       ${r.version < 3 ? "<li>It was made by an older version; resuming upgrades it (team t1 takes over your coder and reviewers).</li>" : ""}
       </ul><div class="row"><button class="primary" id="resume-btn">Resume run</button><span class="busy" id="resume-busy"></span></div></section>`;
-    if (r.convo && r.convo.length) html += `<section><h2>Last conversation</h2>${r.convo.map(m => `<div class="m ${m.who === "you" ? "me" : ""}">
-      <div class="who"><strong>${esc(m.who === "you" ? "You" : m.who)}</strong> on ${esc(m.t)}</div><div class="prose">${md(m.text)}</div></div>`).join("")}</section>`;
   }
   const goals = u.goal_files.map(g => `<li><label><input type="checkbox" class="goal" value="${esc(g)}" checked> <code>${esc(g)}</code></label></li>`).join("");
   const form = (u.record ? `<div class="field hint">The agents work toward the project's scientific objective and milestones (see the Explorer).</div>`

@@ -237,6 +237,7 @@ def project_fingerprint(repo: Path) -> dict:
         )),
         "feed": sig(root / "feed.jsonl"),
         "briefing": f"{sig(root / 'briefing.json')}:{sig(root / 'briefing.busy')}",
+        "glossary": sig(root / "glossary.json"),
         "slides": f"{sig(root / 'slides' / 'versions.jsonl')}:{sig(root / 'slides' / 'deck.html')}",
         "chat": sig(chat_file(repo)),
         "viz": sig(H.viz_index_file(repo)),
@@ -1294,6 +1295,8 @@ def make_handler(conf: dict):
                     return self._json(setup_info(known_project(q.get("repo", ""))))
                 if u.path == "/api/record":  # the Explorer: objective, milestones, claims, sub-goals (from files)
                     return self._json(H.record_view(known_project(q.get("repo", ""))))
+                if u.path == "/api/glossary":  # merged project + core glossary for instant hover tooltips
+                    return self._json(H.glossary_view(known_project(q.get("repo", ""))))
                 if u.path == "/api/slides":  # the Slides tab (from files)
                     return self._json(H.slides_view(known_project(q.get("repo", "")), int(q.get("v") or 0)))
                 if u.path == "/api/slides/export":  # standalone single-file HTML slide deck download
@@ -1452,6 +1455,10 @@ def make_handler(conf: dict):
                     return self._json(viz_post(repo, body))
                 if path == "/api/briefing":
                     return self._json(briefing_post(repo, body))
+                if path == "/api/glossary/explain":
+                    return self._json(H.explain_term(
+                        repo, str(body.get("term", "")), str(body.get("context", "")), env=child_env()
+                    ))
                 if path == "/api/record/parse":  # the record editor: Markdown -> milestones, and any problem
                     return self._json(H.milestones_parts(str(body.get("text", ""))))
                 if path == "/api/record/save":
