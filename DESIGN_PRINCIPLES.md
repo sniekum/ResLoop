@@ -83,6 +83,8 @@ Keep each surface's role unmistakable:
 | **Direct the Planner** (`Command Center`) | Steer priorities, redirect workstreams, send durable team guidance (with action receipts) | **Yes** (via planner `actions.json`) |
 | **Agents** (tab) | Live terminal inspection, direct typing intervention, `Reset context`, `Restart process` | **Yes** (direct PTY) |
 
+- **The tabs go deeper from left to right.** Each tab to the right is a deeper level of abstraction: `Command Center` → `Slides` → `Explorer` → `DataViz` → `Code` → `Agents`, ending with the code and finally the raw agents. Put a new tab where its level puts it, not at the end.
+
 ---
 
 ## 6. Pedagogy & Epistemic Rigor Without Clutter
