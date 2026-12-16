@@ -60,10 +60,11 @@ function renderRecordEditor() {
   $("#record-ed").innerHTML = `<div class="re${conv ? "" : " solo"}">
     ${conv ? `<section class="re-conv">
       <div class="chat-head"><strong>${RE.task === "import" ? "Importing, with a model" : RE.task === "edit" ? "Changing them, with a model" : "Drafting, with a model"}</strong>
+       <span id="re-model-lbl" class="hint"></span>
        <button class="quiet" id="re-new">New conversation</button></div>
       <div id="re-msgs" class="chat-msgs"></div>
       <form id="re-form"><textarea id="re-text" rows="3" placeholder="Answer its questions, or ask for changes to the drafts"></textarea>
-       <div class="row"><select id="re-model" aria-label="Model"></select><span id="re-busy" class="busy"></span><button type="submit" class="primary" id="re-send">Send</button></div></form>
+       <div class="row end"><span id="re-busy" class="busy"></span><button type="submit" class="primary" id="re-send">Send</button></div></form>
      </section>` : ""}
     <section class="re-edit">
      <div class="re-head"><h2>${esc(RE_TITLE[RE.task])}</h2><span class="grow"></span>
@@ -136,21 +137,16 @@ async function loadRecordChat() {
   if (r.thread && r.thread.msgs.some(m => m.busy)) rcPoll = setTimeout(loadRecordChat, 1500);
 }
 async function reAsk(text, files = []) {
-  const model = $("#re-model").value || store.get("chatModel", "") || (RC && (RC.models.find(m => m.ok) || {}).name) || "Claude Code";
   $("#re-send").disabled = true;
   const r = await post("/api/chat", {repo: RE.repo, op: "ask", mode: "record", task: RE.task === "write" ? "setup" : RE.task, files,
-    thread: (RC && RC.current) || "", model, text, editor: {goals: RE.goals, milestones: RE.ms.length || RE.raw ? msText() : ""}});
+    thread: (RC && RC.current) || "", text, editor: {goals: RE.goals, milestones: RE.ms.length || RE.raw ? msText() : ""}});
   if (r.ok) { $("#re-text").value = ""; delete $("#re-msgs").dataset.seen; } else { $("#re-busy").textContent = r.msg; $("#re-send").disabled = false; }
   loadRecordChat();
 }
 function renderRecordChat() {
   if (!RC || !$("#re-msgs")) return;
-  const sel = $("#re-model"), names = RC.models.map(m => m.name + (m.ok ? "" : "!")).join("|");
-  if (sel.dataset.sig !== names) {
-    sel.dataset.sig = names;
-    sel.innerHTML = RC.models.map(m => `<option value="${esc(m.name)}" ${m.ok ? "" : "disabled"}>${esc(m.name)}${m.ok ? "" : " (not installed)"}</option>`).join("");
-    const want = store.get("chatModel", ""), ok = RC.models.filter(m => m.ok).map(m => m.name); sel.value = ok.includes(want) ? want : ok[0] || "";
-  }
+  const lbl = $("#re-model-lbl");
+  if (lbl) lbl.textContent = RC.model_effective || "";
   const msgs = RC.thread ? RC.thread.msgs : [], busy = msgs.some(m => m.busy), last = msgs.length - 1;
   // a fresh draft goes straight into the editor, unless you've changed the editor since the last one
   if (!busy && last >= 0 && !RE.touched) (msgs[last].drafts || []).forEach((d, j) => { if (!d.sent) putDraft(last, j, true); });
@@ -168,7 +164,7 @@ function renderRecordChat() {
   const box = $("#re-msgs");
   if (rcSig !== html) { const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60; rcSig = html; box.innerHTML = html;
     if (atBottom || !box.dataset.seen) box.scrollTop = box.scrollHeight; box.dataset.seen = "1"; }
-  $("#re-send").disabled = busy;
+  $("#re-send").disabled = busy || !RC.model_ok;
 }
 async function putDraft(i, j, auto = false) {
   const d = RC.thread.msgs[i].drafts[j];
@@ -231,8 +227,7 @@ document.addEventListener("input", (e) => {
   RE.touched = true; reCheck();
 });
 document.addEventListener("change", (e) => {
-  if (e.target.id === "re-model") store.set("chatModel", e.target.value);
-  else if (RE && e.target.dataset.f === "status" && e.target.closest("#record-ed")) { RE.ms[+e.target.closest(".mse").dataset.i].status = e.target.value; RE.touched = true; reCheck(); }
+  if (RE && e.target.dataset.f === "status" && e.target.closest("#record-ed")) { RE.ms[+e.target.closest(".mse").dataset.i].status = e.target.value; RE.touched = true; reCheck(); }
 });
 document.addEventListener("submit", (e) => {
   if (e.target.id !== "re-form") return; e.preventDefault();

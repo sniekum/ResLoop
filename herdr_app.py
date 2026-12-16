@@ -239,6 +239,7 @@ def project_fingerprint(repo: Path) -> dict:
         "briefing": f"{sig(root / 'briefing.json')}:{sig(root / 'briefing.busy')}",
         "slides": f"{sig(root / 'slides' / 'versions.jsonl')}:{sig(root / 'slides' / 'deck.html')}",
         "chat": sig(chat_file(repo)),
+        "viz": sig(H.viz_index_file(repo)),
     }
 
 
@@ -510,7 +511,7 @@ def run_job(sock: Path, cmd: str, args: list) -> str:
 CHAT_KINDS = ("claude", "codex", "agy")
 CHAT_LOCK = threading.Lock()
 CHAT_RUNS: dict = {}  # "<repo key>/<thread id>" -> {"proc": Popen or None, "stopped": bool}
-CHAT_DRAFT = re.compile(r"^[ \t>*_`-]*(SLIDES|PLANNER):[ \t]*(.+?)[ \t*_`]*$", re.M)
+CHAT_DRAFT = re.compile(r"^[ \t>*_`-]*(SLIDES|PLANNER|VIZ|ANSWER(?:\s*\(?#?q\d+\)?)?):[ \t]*(.+?)[ \t*_`]*$", re.M)
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 CHAT_INTRO = """# Research Advisor (read-only) for a research project
 
@@ -544,11 +545,16 @@ objective, running examples, glossary terms, and milestones.
 
 When the researcher wants a change to happen in the running loop, don't make it yourself: draft it for them to send \
 with one click, as a line at the very end of your reply:
+- An answer to an open question waiting on the researcher (e.g. `q6`): \
+`ANSWER q6: <the answer, in the researcher's voice>` (ALWAYS use `ANSWER <qid>:` rather than `PLANNER:` when \
+drafting an answer to an open waiting question, so sending it clears the blockage and unblocks the waiting agent)
 - A change to the slides: `SLIDES: <the change, as a request to the reporter>`
-- A change to the scientific objective, milestones, or direction of work: \
+- A change to the scientific objective, milestones, or direction of work (not answering a specific open question): \
 `PLANNER: <a message to the planner, in the researcher's voice>`
+- A data visualization or visual explainer to build in the DataViz tab: \
+`VIZ: <what to plot or visually explain>`
 
-One line per draft. They see each draft and decide whether to send it."""
+One line per draft. They see each draft and decide whether to open or send it."""
 RECORD_INTRO = """# The scientific objective and milestones of a research project
 
 You're helping a researcher {task}. AI agents work on the project with Sloop, and this record is what they work \
@@ -646,7 +652,9 @@ def chat_command(kind: str, args: list, prompt: str, session: str, repo: Path) -
             return (["codex", "exec", "resume", "--json", "--skip-git-repo-check"] + args
                     + ["-c", 'sandbox_mode="read-only"', session, prompt])
         return ["codex", "exec", "--json", "--skip-git-repo-check", "-C", str(repo)] + args + ["-s", "read-only", prompt]
-    return ["agy", "-p", prompt, "--output-format", "json"] + (["--conversation", session] if session else []) + args
+    has_mode = any(a == "--mode" or a.startswith("--mode=") for a in args)
+    extra = ["--mode=auto"] if (not has_mode and chat_guard()) else []
+    return ["agy", "-p", prompt, "--output-format", "json"] + (["--conversation", session] if session else []) + extra + args
 
 
 def chat_parse(kind: str, out: str) -> tuple:
@@ -684,18 +692,57 @@ def chat_parse(kind: str, out: str) -> tuple:
         ("" if ok else str(d.get("error") or d.get("status")))
 
 
-def chat_drafts(text: str, mode: str = "chat") -> tuple:
-    """The reply without its drafts, and the drafts: SLIDES:/PLANNER: lines in the chat, the whole objective and
-    milestones in fenced blocks in the record editor (an objective draft keeps its old kind, "goals")."""
+def _thread_request_qid(th: dict) -> str:
+    """Return the most recent request question ID (e.g. 'q6') attached in this thread, if any."""
+    if not th:
+        return ""
+    for m in reversed(th.get("msgs") or []):
+        ab = m.get("about")
+        if not isinstance(ab, dict):
+            continue
+        if ab.get("kind") == "request" and ab.get("id"):
+            return str(ab["id"]).lower()
+        found = re.search(r"\bquestion\s+(q\d+)\b", str(ab.get("label") or ""), re.I)
+        if found:
+            return found.group(1).lower()
+    return ""
+
+
+def _open_questions_hint(repo: Path) -> str:
+    """One-line summary of open waiting questions from state.json so Advisor uses ANSWER <qid>:."""
+    if not repo:
+        return ""
+    st = H.load_json(repo / H.LOOP / "state.json", None)
+    pend = (st or {}).get("pending") if isinstance(st, dict) else None
+    if not pend:
+        return ""
+    bits = [f"{q.get('id')} (from {q.get('agent') or 'an agent'})" for q in pend if q.get("id")]
+    if not bits:
+        return ""
+    return ("Open waiting question(s) in Command Center: " + ", ".join(bits)
+            + ". When drafting an answer to one of them, use `ANSWER <qid>: <reply>` — NOT `PLANNER:`.")
+
+
+def chat_drafts(text: str, mode: str = "chat", default_qid: str = "") -> tuple:
+    """The reply without its drafts, and the drafts: ANSWER/SLIDES/PLANNER/VIZ lines in the chat, or the whole
+    objective and milestones in fenced blocks in the record editor (an objective draft keeps its old kind, "goals")."""
     if mode == "record":
         drafts = [{"kind": "goals" if k == "objective" else k, "text": v.strip() + "\n", "sent": 0}
                   for k, v in RECORD_BLOCK.findall(text)]
         return RECORD_BLOCK.sub("", text).strip(), drafts
-    drafts = [{"kind": k.lower(), "text": v.strip(), "sent": 0} for k, v in CHAT_DRAFT.findall(text)]
+    drafts = []
+    for k, v in CHAT_DRAFT.findall(text):
+        ku = k.upper()
+        if ku.startswith("ANSWER"):
+            qm = re.search(r"(q\d+)", ku, re.I)
+            qid = qm.group(1).lower() if qm else str(default_qid or "").lower()
+            drafts.append({"kind": "answer", "qid": qid, "text": v.strip(), "sent": 0})
+        else:
+            drafts.append({"kind": k.lower(), "text": v.strip(), "sent": 0})
     return CHAT_DRAFT.sub("", text).strip(), drafts
 
 
-def chat_prompt(th: dict, first: bool) -> str:
+def chat_prompt(th: dict, first: bool, repo: Path = None) -> str:
     q = th["msgs"][-2]  # the question; the last message is the reply being written
     parts = []
     if first and th.get("mode") == "record":
@@ -724,6 +771,15 @@ def chat_prompt(th: dict, first: bool) -> str:
     if q.get("about"):  # an item they pressed Ask on, or text they selected
         parts.append(f"They're asking about {q['about']['label']}. What the app shows of it:\n\n"
                      + q["about"]["detail"])
+    if th.get("mode", "chat") == "chat":
+        req_qid = _thread_request_qid(th)
+        if req_qid:
+            parts.append(f"This conversation concerns open question `{req_qid}`. If you draft a reply to it, "
+                         f"use `ANSWER {req_qid}: <the answer>` (not `PLANNER:`) so sending it clears `{req_qid}`.")
+        elif repo:
+            oh = _open_questions_hint(repo)
+            if oh:
+                parts.append(oh)
     if q.get("editor"):  # the record editor's text, which may have changes the files don't
         parts.append("What their editor has now (maybe not saved yet):\n\n" + "\n\n".join(
             f"```{'objective' if k == 'goals' else k}\n{v.strip()}\n```" for k, v in q["editor"].items() if v.strip()))
@@ -772,9 +828,9 @@ def chat_reply(repo: Path, tid: str, model: str) -> None:
         with CHAT_LOCK:
             th = chat_thread(chat_load(repo), tid)
         session = th["sessions"].get(model, "")
-        text, sid, err = chat_call(repo, key, m, chat_prompt(th, not session), session)
+        text, sid, err = chat_call(repo, key, m, chat_prompt(th, not session, repo), session)
         if session and not text and err != "Stopped.":  # the tool may have cleaned the session up: start a new one
-            text, sid, err = chat_call(repo, key, m, chat_prompt(th, True), "")
+            text, sid, err = chat_call(repo, key, m, chat_prompt(th, True, repo), "")
     except Exception as e:
         log_error(traceback.format_exc())
         err = f"error: {e}"
@@ -784,7 +840,7 @@ def chat_reply(repo: Path, tid: str, model: str) -> None:
     with CHAT_LOCK:
         d = chat_load(repo)
         th = chat_thread(d, tid)
-        body, drafts = chat_drafts(text, th.get("mode", "chat") if th else "chat")
+        body, drafts = chat_drafts(text, th.get("mode", "chat") if th else "chat", default_qid=_thread_request_qid(th))
         if th:
             th["msgs"][-1].update(text=body, drafts=drafts, busy=False, error="" if text else err, t=time.time())
             if sid:
@@ -803,7 +859,9 @@ def chat_view(repo: Path, mode: str = "chat") -> dict:
         if lost:
             chat_save(repo, d)
     th = chat_thread(d, d["current_record" if mode == "record" else "current"])
+    chosen, configured, eff_name, _ = H.resolve_model_setting("ADVISOR_MODEL")
     return {"models": chat_models(), "guard": chat_guard(), "current": th["id"] if th else "", "thread": th,
+            "model_configured": configured, "model_effective": eff_name, "model_ok": bool(chosen and chosen.get("ok")),
             "threads": [{"id": t["id"], "title": t["title"], "t": t["t"]} for t in reversed(d["threads"])
                         if t.get("mode", "chat") == mode]}
 
@@ -814,17 +872,24 @@ def chat_post(repo: Path, body: dict) -> dict:
     mode = "record" if body.get("mode") == "record" else "chat"
     cur = "current_record" if mode == "record" else "current"
     if op == "ask":
-        text, model = str(body.get("text", "")).strip(), str(body.get("model", ""))
-        m = next((x for x in chat_models() if x["name"] == model), None)
+        text = str(body.get("text", "")).strip()
+        model_req = str(body.get("model") or "").strip()
+        chosen, _, eff_name, _ = H.resolve_model_setting("ADVISOR_MODEL", model_req)
         if not text:
             return {"ok": False, "msg": "Write a question first."}
-        if not m or not m["ok"]:
-            return {"ok": False, "msg": f"{model or 'That model'} isn't available: its command wasn't found."}
+        if not chosen or not chosen.get("ok"):
+            return {"ok": False, "msg": f"{eff_name or 'That model'} isn't available: its command wasn't found (check Settings)."}
+        model = chosen["name"]
         with CHAT_LOCK:
             d = chat_load(repo)
             th = chat_thread(d, tid) if tid else None
             ab = body.get("about") if mode == "chat" and isinstance(body.get("about"), dict) else {}
-            about = {"label": str(ab.get("label") or "")[:200], "detail": str(ab.get("detail") or "")[:8000]}
+            about = {
+                "label": str(ab.get("label") or "")[:200],
+                "detail": str(ab.get("detail") or "")[:8000],
+                **({"kind": str(ab.get("kind"))[:40]} if ab.get("kind") else {}),
+                **({"id": str(ab.get("id"))[:120]} if ab.get("id") else {}),
+            }
             if th is None:
                 title = f"About {about['label']}: {text}" if about["label"] else text
                 th = {"id": f"c{int(time.time() * 1000)}", "t": time.time(), "title": title[:80], "sessions": {},
@@ -873,6 +938,8 @@ def chat_post(repo: Path, body: dict) -> dict:
             except (TypeError, IndexError, KeyError, ValueError):
                 return {"ok": False, "msg": "That draft is gone."}
             dr.update(sent=time.time(), text=str(body.get("text") or dr["text"]))
+            if body.get("answered_qid"):
+                dr["answered_qid"] = str(body["answered_qid"])[:40]
         else:
             return {"ok": False, "msg": f"unknown chat request: {op}"}
         chat_save(repo, d)
@@ -1076,6 +1143,73 @@ def briefing_post(repo: Path, body: dict) -> dict:
     return {"ok": True, "busy": True, "model": chosen["name"]}
 
 
+VIZ_RUNS_LOCK = threading.Lock()
+VIZ_RUNS: dict = {}  # f"{loop_key}/{vid}" -> {"proc": Popen|None, "stopped": bool}
+
+
+def active_viz_ids(repo: Path) -> set:
+    prefix = H.loop_key(repo) + "/"
+    with VIZ_RUNS_LOCK:
+        return {k[len(prefix):] for k in VIZ_RUNS if k.startswith(prefix)}
+
+
+def viz_post(repo: Path, body: dict) -> dict:
+    """Create, refine, re-run, stop, or delete a DataViz item."""
+    op = str(body.get("op") or "").strip()
+    vid = str(body.get("id") or "").strip()
+    key_prefix = H.loop_key(repo) + "/"
+    if op == "delete":
+        with VIZ_RUNS_LOCK:
+            run = VIZ_RUNS.get(key_prefix + vid)
+            if run:
+                run["stopped"] = True
+                p = run.get("proc")
+            else:
+                p = None
+        if p and p.poll() is None:
+            kill_group(p, signal.SIGTERM)
+        return H.delete_viz(repo, vid)
+    if op == "stop":
+        with VIZ_RUNS_LOCK:
+            run = VIZ_RUNS.get(key_prefix + vid)
+            if run:
+                run["stopped"] = True
+                p = run.get("proc")
+            else:
+                p = None
+        if p and p.poll() is None:
+            kill_group(p, signal.SIGTERM)
+        return {"ok": True}
+    if op == "rerun":
+        return H.rerun_viz_data(repo, vid, int(body.get("v") or 0))
+    if op in ("create", "refine"):
+        prompt = str(body.get("prompt") or "").strip()
+        ref = body.get("ref") if isinstance(body.get("ref"), dict) else None
+        item, chosen, err = H.create_viz_job(repo, prompt, ref=ref, vid=vid, mode=op)
+        if err or not item:
+            return {"ok": False, "msg": err or "Couldn't start visualization."}
+        rkey = key_prefix + item["id"]
+        with VIZ_RUNS_LOCK:
+            VIZ_RUNS[rkey] = {"proc": None, "stopped": False}
+
+        def worker() -> None:
+            try:
+                H.run_viz_job(
+                    repo, item["id"], prompt, chosen, is_refine=(op == "refine"), env=child_env(),
+                    on_proc=lambda p: VIZ_RUNS.get(rkey, {}).update(proc=p),
+                    is_stopped=lambda: bool(VIZ_RUNS.get(rkey, {}).get("stopped")),
+                )
+            except Exception:
+                log_error(traceback.format_exc())
+            finally:
+                with VIZ_RUNS_LOCK:
+                    VIZ_RUNS.pop(rkey, None)
+
+        threading.Thread(target=worker, daemon=True, name="dataviz").start()
+        return {"ok": True, "id": item["id"], "model": chosen["name"]}
+    return {"ok": False, "msg": f"unknown viz op: {op}"}
+
+
 def make_handler(conf: dict):
     token = conf["token"]
     page_file = HERE / "web" / "index.html"
@@ -1214,6 +1348,66 @@ def make_handler(conf: dict):
                     return self._send(200, f.read_bytes(), IMAGE_TYPES[f.suffix.lower()], sandbox=True)
                 if u.path == "/api/chat":  # the chat about a project, or the record editor's (see chat_view)
                     return self._json(chat_view(known_project(q.get("repo", "")), q.get("mode", "chat")))
+                if u.path == "/api/viz":  # DataViz library list + staleness + starters
+                    repo = known_project(q.get("repo", ""))
+                    return self._json(H.viz_list_view(repo, active_viz_ids(repo)))
+                if u.path == "/api/code/tree":  # Code tab file list + claim/experiment backlinks
+                    return self._json(H.code_tree(known_project(q.get("repo", ""))))
+                if u.path == "/api/code/file":  # Code tab read-only file viewer
+                    repo = known_project(q.get("repo", ""))
+                    try:
+                        return self._json(H.code_file(repo, q.get("path", "")))
+                    except FileNotFoundError:
+                        return self._send(404, b"not found", "text/plain")
+                    except PermissionError as e:
+                        return self._json({"ok": False, "msg": str(e)}, 403)
+                if u.path == "/api/code/commit":  # Code tab commit diff + changed line ranges
+                    repo = known_project(q.get("repo", ""))
+                    try:
+                        return self._json(H.code_commit(repo, q.get("sha", "")))
+                    except FileNotFoundError:
+                        return self._send(404, b"not found", "text/plain")
+                if u.path == "/api/code/context":  # Code tab claim/experiment/finding/milestone/step tracer
+                    repo = known_project(q.get("repo", ""))
+                    return self._json(H.code_context(repo, q.get("kind", ""), q.get("id", "")))
+                if u.path == "/api/viz/item":  # Single DataViz item details & provenance
+                    repo = known_project(q.get("repo", ""))
+                    try:
+                        return self._json(H.viz_item_view(repo, q.get("id", ""), int(q.get("v") or 0), active_viz_ids(repo)))
+                    except FileNotFoundError:
+                        return self._send(404, b"not found", "text/plain")
+                if u.path == "/api/viz/frame":  # HTML payload fetched by host page into sandboxed iframe srcdoc
+                    repo = known_project(q.get("repo", ""))
+                    host = self.headers.get("Host", "")
+                    try:
+                        _, doc = H.render_viz_frame_html(
+                            repo, q.get("id", ""), int(q.get("v") or 0),
+                            theme=q.get("theme", "light"), host_base=f"http://{host}", standalone=False,
+                        )
+                    except FileNotFoundError:
+                        return self._send(404, b"not found", "text/plain")
+                    return self._send(200, doc.encode("utf-8"), "text/html; charset=utf-8")
+                if u.path == "/api/viz/export":  # Standalone single-file offline HTML visualization download
+                    repo = known_project(q.get("repo", ""))
+                    try:
+                        fname, doc = H.render_viz_frame_html(
+                            repo, q.get("id", ""), int(q.get("v") or 0),
+                            theme=q.get("theme", "light"), standalone=True,
+                        )
+                    except FileNotFoundError:
+                        return self._send(404, b"not found", "text/plain")
+                    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", fname) or "viz.html"
+                    body = doc.encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Disposition", f'attachment; filename="{safe_name}"')
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.send_header("Referrer-Policy", "no-referrer")
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
                 if u.path == "/api/job":
                     j = JOBS.get(q.get("id", ""))
                     return self._json(j or {"done": True, "responses": [{"ok": False, "msg": "unknown job"}]})
@@ -1254,6 +1448,8 @@ def make_handler(conf: dict):
                     return self._json({"ok": True})
                 if path == "/api/chat":
                     return self._json(chat_post(repo, body))
+                if path == "/api/viz":
+                    return self._json(viz_post(repo, body))
                 if path == "/api/briefing":
                     return self._json(briefing_post(repo, body))
                 if path == "/api/record/parse":  # the record editor: Markdown -> milestones, and any problem

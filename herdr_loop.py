@@ -15,6 +15,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 from sloop import config as _config  # noqa: E402
+from sloop.config import available_chat_models, resolve_model_setting  # noqa: E402, F401
 from sloop.briefing import (  # noqa: E402, F401
     briefing_busy_file,
     briefing_file,
@@ -154,6 +155,29 @@ from sloop.util import (  # noqa: E402, F401
     tail_file,
     team_of,
 )
+from sloop.codeview import (  # noqa: E402, F401
+    code_commit,
+    code_context,
+    code_file,
+    code_tree,
+)
+from sloop.viz import (  # noqa: E402, F401
+    create_viz_job,
+    delete_viz,
+    inspect_reference,
+    parse_viz_response,
+    peek_file_schema,
+    render_viz_frame_html,
+    rerun_viz_data,
+    run_extract_script,
+    run_viz_job,
+    sources_stale,
+    starter_suggestions,
+    viz_dir,
+    viz_index_file,
+    viz_item_view,
+    viz_list_view,
+)
 
 __doc__ = CLI_DOC
 
@@ -179,6 +203,11 @@ __all__ = [
     "set_milestone_field", "set_milestone_status", "setup_logging", "shared_entries", "slides_diff", "slides_view",
     "slugify", "sock_alive", "sock_path", "split_note_input", "split_slides", "state_dir", "step_gist",
     "strip_ansi", "strip_markers", "tail_file", "team_of", "wizard", "write_record",
+    "available_chat_models", "resolve_model_setting", "code_commit", "code_context", "code_file", "code_tree",
+    "create_viz_job", "delete_viz", "inspect_reference",
+    "parse_viz_response", "peek_file_schema", "render_viz_frame_html", "rerun_viz_data", "run_extract_script",
+    "run_viz_job", "sources_stale", "starter_suggestions", "viz_dir", "viz_index_file", "viz_item_view",
+    "viz_list_view",
 ]
 
 for _k in dir(_config):

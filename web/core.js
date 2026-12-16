@@ -158,13 +158,15 @@ async function openPreview(kind, ref) {
     if (r.kind === "image") {
       return tell(r.path, `<img class="prev-img" alt="" src="${esc(fileUrl(SEL, r.path))}">`, true);
     }
+    const isDataFile = /\.(csv|tsv|json|jsonl|npz|npy|parquet|pkl|pt|h5)$/i.test(r.path || "");
+    const vizBtn = isDataFile ? `<div class="row" style="margin:0 0 8px"><button type="button" data-viz="file" data-vizid="${esc(r.path)}">Visualize in DataViz</button></div>` : "";
     if (r.kind === "binary") {
-      return tell(r.path, `<p class="hint">Binary file (${r.size} bytes) — can't be previewed as text.</p>`);
+      return tell(r.path, `${vizBtn}<p class="hint">Binary file (${r.size} bytes) — can't be previewed as text.</p>`);
     }
     const base = r.path.includes("/") ? r.path.replace(/[^/]*$/, "") : "";
     const content = r.markdown ? `<div class="prose">${md(r.content, {repo: SEL, base})}</div>`
       : `<pre class="prev-code">${esc(r.content)}</pre>`;
-    tell(r.path, `${content}${r.truncated ? `<p class="hint">Showing the first 60 KB of this file (${r.size} bytes total).</p>` : ""}`, true);
+    tell(r.path, `${vizBtn}${content}${r.truncated ? `<p class="hint">Showing the first 60 KB of this file (${r.size} bytes total).</p>` : ""}`, true);
   } catch (e) {
     tell("Couldn't preview it", `<p>${esc(e.message || "Preview failed.")}</p>`);
   }

@@ -9,8 +9,9 @@
 Every action should have **one obvious home**. Duplicating controls across tabs, cards, or menus creates visual noise and forces the user to wonder whether two buttons do slightly different things.
 
 - **Agent management lives in the `Agents` tab — nowhere else.** `Reset context`, `Restart process`, terminal access, and typing holds belong in the selected agent's header in `Agents`. On `Command Center`, the `Teams` card is strictly a live status overview: clicking an agent row jumps to that agent in `Agents`, with zero hover button clusters.
-- **Configuration lives in `Settings` — nowhere else.** Don't scatter shortcut `Model` or config buttons onto individual cards; keep settings centralized in `Settings` (`herdr_loop_config.py`).
+- **Configuration lives in `Settings` — nowhere else.** Don't scatter shortcut `Model` dropdowns or config buttons onto individual cards, drawers, or tabs; keep all settings—including model selection for **Project Brief** (`BRIEFING_MODEL`), **Research Advisor** (`ADVISOR_MODEL`), and **DataViz** (`DATAVIZ_MODEL`)—centralized in `Settings` (`herdr_loop_config.py`). Each surface simply displays its active model cleanly.
 - **Scheduling lives in `Schedule` (and milestone `When done`).** Don't duplicate scheduling forms or describe scheduling as a job of `Direct the Planner`.
+- **Code & diff inspection lives in `Code` — nowhere else.** Non-image file links, commit links, and "View code" buttons on claims, experiments, and steps open directly in the `Code` tab (with relevant files and line ranges highlighted) rather than cramped text modals.
 - **Loop steering goes to the Planner.** Don't put an agent-selector dropdown in `Direct the Planner` when non-planner messaging overlaps with `Research Advisor` (read-only Q&A) and `Agents` (live terminals).
 
 ---
@@ -70,13 +71,15 @@ Never force the user to parse raw logs, flattened text walls, or mechanical coun
 
 ---
 
-## 5. Clear Separation of the Three Communication Surfaces
+## 5. Clear Separation of the Communication & Analysis Surfaces
 
 Keep each surface's role unmistakable:
 
 | Surface | Role | Can mutate loop/files? |
 |---|---|---|
-| **Research Advisor** (drawer) | Understand, explain with running examples, red-team claims/decisions, inspect dissent, draft optional messages | **No** (read-only, sandboxed, never blocks agents) |
+| **Research Advisor** (drawer) | Understand, explain with running examples, red-team claims/decisions, inspect dissent, draft optional messages or DataViz prompts | **No** (read-only, sandboxed, never blocks agents) |
+| **DataViz** (tab) | Interactive data visualizations computed from real project files (`extract.py` → Plotly) and on-demand conceptual visual explainers | **No** (read-only on repo; sandboxed execution & iframe) |
+| **Code** (tab) | Read-only repository browser, syntax-highlighted code & commit diffs, bidirectional claim/experiment/step code traceability | **No** (read-only) |
 | **Direct the Planner** (`Command Center`) | Steer priorities, redirect workstreams, send durable team guidance (with action receipts) | **Yes** (via planner `actions.json`) |
 | **Agents** (tab) | Live terminal inspection, direct typing intervention, `Reset context`, `Restart process` | **Yes** (direct PTY) |
 

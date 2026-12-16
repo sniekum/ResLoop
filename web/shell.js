@@ -104,8 +104,18 @@ document.addEventListener("click", (e) => {
 document.addEventListener("click", async (e) => {
   const b = e.target.closest("button,[data-preview-file],[data-preview-commit]"); if (!b) return;
   const d = b.dataset;
-  if (d.previewFile) { if ($("#dlg").open) $("#dlg").close(); openPreview("file", d.previewFile); return; }
-  if (d.previewCommit) { if ($("#dlg").open) $("#dlg").close(); openPreview("commit", d.previewCommit); return; }
+  if (d.previewFile) {
+    if ($("#dlg").open) $("#dlg").close();
+    if (/\.(png|jpe?g|gif|webp|svg)$/i.test(d.previewFile) || typeof openCode !== "function") openPreview("file", d.previewFile);
+    else openCode({file: d.previewFile});
+    return;
+  }
+  if (d.previewCommit) {
+    if ($("#dlg").open) $("#dlg").close();
+    if (typeof openCode === "function") openCode({commit: d.previewCommit});
+    else openPreview("commit", d.previewCommit);
+    return;
+  }
   if (b.tagName !== "BUTTON") return;
   if (d.proj) { selectProject(d.proj); return; }
   if (d.rm) { if (await ask({title: "Remove this project from the list?", body: `<p>Nothing in <code>${esc(d.rm)}</code> changes, and a running loop keeps running. You can add it again any time.</p>`, ok: "Remove"})) {
@@ -192,6 +202,14 @@ $("#search-res")?.addEventListener("click", (e) => {
     if (target.startsWith("slide:")) setTimeout(() => goSlide(+target.slice(6)), 250);
     return;
   }
+  if (tab === "viz") {
+    if (target.startsWith("viz:") && typeof openVizItem === "function") return openVizItem(target.slice(4));
+    return setView("viz");
+  }
+  if (tab === "code") {
+    if (target.startsWith("file:") && typeof openCode === "function") return openCode({file: target.slice(5)});
+    return setView("code");
+  }
   if (tab === "feed") {
     setView("overview");
     setTimeout(() => {
@@ -217,6 +235,8 @@ const SETTING_META = {
   SLIDES_AFTER_CHECKPOINT: ["Update slides after checkpoints", "Run the reporter automatically after every checkpoint"],
   BRIEFING_AFTER_CHECKPOINT: ["Auto-refresh Project Brief after checkpoints", "Synthesize recent progress, sticking points, and next steps after each checkpoint"],
   BRIEFING_MODEL: ["Project Brief model", "Independent read-only model used to write the Project Brief (takes effect immediately)"],
+  ADVISOR_MODEL: ["Research Advisor model", "Read-only model used for Research Advisor Q&A and objective/milestone drafting (takes effect immediately)"],
+  DATAVIZ_MODEL: ["DataViz model", "Read-only model used to build DataViz charts and interactive visual explainers (takes effect immediately)"],
   HEADLESS_REVIEWERS: ["Headless reviewers (beta)", "Run step/checkpoint reviews via codex exec / claude -p instead of herdr panes"],
   ISOLATE_LEAD_TEAM: ["Isolate team t1 in worktree", "Keep your main checkout clean by giving t1 its own worktree too (new runs)"],
   TEAM_LOCAL_REPLAN: ["Local replan for finished teams", "Replan a finished team immediately while another team is on a long wait/turn"],
@@ -261,7 +281,13 @@ $("#settings-form")?.addEventListener("submit", async (e) => {
   }
   busy.className = "busy"; busy.textContent = "Saving…";
   const r = await post("/api/config", {values});
-  if (r.ok) { $("#settings-dlg").close(); toast("Settings saved"); if (VIEW === "overview") loadBriefing(true); }
+  if (r.ok) {
+    $("#settings-dlg").close(); toast("Settings saved");
+    if (VIEW === "overview") loadBriefing(true);
+    if (VIEW === "viz" && typeof loadViz === "function") loadViz(true);
+    if (chOpen) loadChat();
+    if (typeof RE !== "undefined" && RE) loadRecordChat();
+  }
   else { busy.className = "busy err"; busy.textContent = r.msg || "Couldn't save."; }
 });
 
@@ -296,6 +322,8 @@ function connectEvents(repo) {
       if (fp.briefing !== ssePrev.briefing && VIEW === "overview") loadBriefing();
       if (fp.record !== ssePrev.record) { glossRepo = null; ensureGlossary(SEL); if (VIEW === "explorer") loadExplorer(); if (VIEW === "overview") loadBriefing(); }
       if (fp.slides !== ssePrev.slides && VIEW === "slides") loadSlides();
+      if (fp.viz !== ssePrev.viz && VIEW === "viz" && typeof loadViz === "function") loadViz(true);
+      if ((fp.record !== ssePrev.record || fp.feed !== ssePrev.feed) && VIEW === "code" && typeof loadCodeTree === "function") loadCodeTree(true);
       if (fp.chat !== ssePrev.chat && chOpen) loadChat();
     }
     ssePrev = fp;
@@ -306,9 +334,11 @@ function connectEvents(repo) {
 // ── views and refresh ──
 function setView(v) {
   VIEW = v; store.set("view", v);
-  for (const x of ["overview", "explorer", "slides", "agents"]) { $("#tab-" + x).setAttribute("aria-selected", v === x); $("#v-" + x).hidden = v !== x; }
+  for (const x of ["overview", "explorer", "slides", "viz", "code", "agents"]) { $("#tab-" + x).setAttribute("aria-selected", v === x); $("#v-" + x).hidden = v !== x; }
   if (v === "explorer") loadExplorer(true);
   if (v === "slides") loadSlides(true);
+  if (v === "viz" && typeof loadViz === "function") loadViz(true);
+  if (v === "code" && typeof loadCodeTree === "function") loadCodeTree(false);
   if (v === "overview") { loadFeed(true); loadBriefing(); }
   if (v === "agents" && ST) renderAgents(); else showTerm(null);
 }
@@ -316,12 +346,14 @@ $("#tab-overview").onclick = () => setView("overview");
 $("#tab-agents").onclick = () => setView("agents");
 $("#tab-explorer").onclick = () => setView("explorer");
 $("#tab-slides").onclick = () => setView("slides");
+$("#tab-viz").onclick = () => setView("viz");
+$("#tab-code").onclick = () => setView("code");
 function selectProject(p) {
   if (p === SEL) return;
   SEL = p; store.set("sel", p); ST = null; startSig = ""; firstLoad = true; seenQ = new Set(); $("#reqs").innerHTML = "";
   $("#start").innerHTML = ""; $("#start").hidden = true; $("#dash").hidden = true; $("#banners").innerHTML = "";
   $("#state").textContent = ""; $("#sub").textContent = ""; $("#pname").textContent = p.split("/").pop();
-  showTerm(null); resetExplorer(); resetFeed(); resetBriefing(); resetSlides(); resetChat();
+  showTerm(null); resetExplorer(); resetFeed(); resetBriefing(); resetSlides(); if (typeof resetViz === "function") resetViz(); if (typeof resetCode === "function") resetCode(); resetChat();
   glossRepo = null; GLOSSARY = []; ensureGlossary(p); connectEvents(p);
   renderSidebar(); refreshProject();
 }
@@ -338,6 +370,8 @@ function renderProject() {
   if (VIEW === "explorer" && xpRepo !== SEL) loadExplorer(true);
   else if (VIEW === "explorer" && XP && XP.on) syncExplorerTriggers();
   if (VIEW === "slides" && slRepo !== SEL) loadSlides(true);
+  if (VIEW === "viz" && typeof vzRepo !== "undefined" && vzRepo !== SEL) loadViz(true);
+  if (VIEW === "code" && typeof cdRepo !== "undefined" && cdRepo !== SEL) loadCodeTree(true);
   if (VIEW === "overview" && fdRepo !== SEL) { loadFeed(true); loadBriefing(true); }
 }
 let refreshing = false;

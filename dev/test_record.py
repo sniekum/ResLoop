@@ -112,6 +112,12 @@ def unit(code: Path) -> None:
     body, drafts = A.chat_drafts("It rests on two runs.\n\n`SLIDES: Add the second run.`\n- **PLANNER: Run a third seed.**\n")
     check(body == "It rests on two runs." and [(d["kind"], d["text"]) for d in drafts]
           == [("slides", "Add the second run."), ("planner", "Run a third seed.")], "a chat reply's drafts are taken out of it")
+    ab, ad = A.chat_drafts("Go with Option B.\n\nANSWER q6: Use Option B with three seeds.\nANSWER: Keep threshold at 80%.\nVIZ: Plot seed variance.",
+                           default_qid="q6")
+    check(ab == "Go with Option B." and [(d["kind"], d.get("qid"), d["text"]) for d in ad]
+          == [("answer", "q6", "Use Option B with three seeds."), ("answer", "q6", "Keep threshold at 80%."),
+              ("viz", None, "Plot seed variance.")],
+          "chat_drafts extracts ANSWER <qid>, fallback ANSWER, and VIZ drafts cleanly")
     check(A.chat_parse("claude", json.dumps({"result": "Hi", "session_id": "s1", "is_error": False})) == ("Hi", "s1", "")
           and A.chat_parse("claude", json.dumps({"result": "No login", "is_error": True}))[2] == "No login",
           "Claude Code's reply, session and errors")
@@ -128,6 +134,8 @@ def unit(code: Path) -> None:
     if A.chat_guard():
         g = A.guarded(["true"], Path('/tmp/a "b'))
         check(g[0] == A.SANDBOX_EXEC and '(subpath "/private/tmp/a \\"b")' in g[2], "the write guard names the real folder, quoted")
+        agy_cmd = A.chat_command("agy", [], "q", "", Path("/x"))
+        check("--mode=auto" in agy_cmd, "Antigravity headless command passes --mode=auto under macOS sandbox-exec to prevent approval hangs")
     t2 = H.set_milestone_status(MILESTONES, "M2", "active")
     check(H.parse_milestones(t2)[1]["status"] == "active" and H.parse_milestones(t2)[0]["status"] == "planned",
           "set_milestone_status changes only that milestone")
@@ -332,8 +340,9 @@ def unit(code: Path) -> None:
     cfg_before = H._config.editable_config()
     check("MAX_TEAMS" in cfg_before["values"] and "HEADLESS_REVIEWERS" in cfg_before["values"]
           and "BRIEFING_AFTER_CHECKPOINT" in cfg_before["values"] and "BRIEFING_MODEL" in cfg_before["values"]
-          and "BRIEFING_MODEL" in (cfg_before.get("choices") or {}),
-          "editable_config exposes safe settings including Project Brief model choices")
+          and "ADVISOR_MODEL" in cfg_before["values"] and "DATAVIZ_MODEL" in cfg_before["values"]
+          and {"BRIEFING_MODEL", "ADVISOR_MODEL", "DATAVIZ_MODEL"} <= set((cfg_before.get("choices") or {}).keys()),
+          "editable_config exposes safe settings including Project Brief, Advisor, and DataViz model choices")
     try:
         H._config.update_user_config({"SHARE_INTO_TEAMS": ["../escape"]})
         bad_cfg = False
@@ -346,6 +355,92 @@ def unit(code: Path) -> None:
     except ValueError:
         bad_bm = True
     check(bad_bm, "update_user_config rejects unknown BRIEFING_MODEL values")
+    try:
+        H._config.update_user_config({"ADVISOR_MODEL": "nonexistent-model"})
+        bad_am = False
+    except ValueError:
+        bad_am = True
+    try:
+        H._config.update_user_config({"DATAVIZ_MODEL": "nonexistent-model"})
+        bad_dm = False
+    except ValueError:
+        bad_dm = True
+    check(bad_am and bad_dm, "update_user_config rejects unknown ADVISOR_MODEL and DATAVIZ_MODEL values")
+
+    # DataViz unit checks: response parser, schema peek, sandboxed read-only extract.py, staleness tracking
+    parsed_v = H.parse_viz_response(
+        "```viz-meta\n{\"title\":\"Acc\",\"caption\":\"Good\",\"kind\":\"data\",\"sources\":[\"a.csv\"]}\n```\n"
+        "```viz-extract\nimport json\nprint(json.dumps({'mode':'plotly','data':[{'x':[1],'y':[2]}]}))\n```\n"
+    )
+    check(parsed_v["meta"].get("title") == "Acc" and "plotly" in parsed_v["extract_py"],
+          "parse_viz_response extracts viz-meta and viz-extract blocks")
+    vtmp = Path(tempfile.mkdtemp(prefix="rl-viz-"))
+    try:
+        (vtmp / "scores.csv").write_text("seed,acc\n1,0.91\n2,0.93\n")
+        (vtmp / ".env").write_text("SECRET=123\n")
+        pk = H.peek_file_schema(vtmp, "scores.csv")
+        pk_env = H.peek_file_schema(vtmp, ".env")
+        pk_esc = H.peek_file_schema(vtmp, "../outside.csv")
+        check("seed, acc" in pk and "2 rows" in pk and "not found" in pk_env and "not found" in pk_esc,
+              "peek_file_schema inspects CSV columns/rows while blocking .env secrets and traversal")
+        payload, perr = H.run_extract_script(
+            vtmp,
+            "import csv, json\n"
+            "rows = list(csv.DictReader(open('scores.csv')))\n"
+            "print(json.dumps({'mode':'plotly','data':[{'type':'bar','x':[r['seed'] for r in rows],'y':[float(r['acc']) for r in rows]}],'table':rows}))\n"
+        )
+        check(not perr and payload and payload["mode"] == "plotly" and payload["data"][0]["y"] == [0.91, 0.93],
+              f"run_extract_script reads real project files into Plotly JSON ({perr})")
+        if sys.platform == "darwin" and os.path.exists("/usr/bin/sandbox-exec"):
+            _, werr = H.run_extract_script(vtmp, "open('hacked.txt', 'w').write('no')\nprint('{}')\n")
+            check(bool(werr) and not (vtmp / "hacked.txt").exists(),
+                  "run_extract_script denies writes inside the project repo via sandbox-exec")
+        snap = [{"path": "scores.csv", "mtime": (vtmp / "scores.csv").stat().st_mtime,
+                 "size": (vtmp / "scores.csv").stat().st_size, "exists": True}]
+        check(not H.sources_stale(vtmp, snap), "sources_stale returns False when source files are unchanged")
+        (vtmp / "scores.csv").write_text("seed,acc\n1,0.91\n2,0.93\n3,0.95\n")
+        check(H.sources_stale(vtmp, snap), "sources_stale detects updated source data")
+
+        # Code tab unit checks: file tree, secret/traversal blocking, commit hunk line ranges, claim/experiment context
+        (vtmp / "src").mkdir()
+        (vtmp / "src" / "eval.py").write_text("def run():\n    return 0.91\n")
+        (vtmp / ".herdr-loop").mkdir()
+        (vtmp / "research").mkdir()
+        for ga in (["init", "-q", "-b", "main"], ["config", "user.name", "t"], ["config", "user.email", "t@x"],
+                   ["add", "src/eval.py", "scores.csv"], ["commit", "-q", "-m", "add eval script"]):
+            H.git(vtmp, *ga)
+        sha1 = H.git_head(vtmp)
+        (vtmp / ".herdr-loop" / "results.jsonl").write_text(
+            json.dumps({"id": "exp-eval", "milestone": "M1", "commit": sha1, "command": "python3 src/eval.py --seed 1",
+                        "metrics": {"acc": 0.91}, "artifacts": ["scores.csv"]}) + "\n"
+        )
+        (vtmp / "research" / "claims.jsonl").write_text(
+            json.dumps({"id": "eval-works", "milestone": "M1", "status": "supported", "statement": "Eval hits 91%.",
+                        "evidence": [{"kind": "result", "ref": "exp-eval"}], "history": []}) + "\n"
+        )
+        tr = H.code_tree(vtmp)
+        tpaths = [f["path"] for f in tr["files"]]
+        check("src/eval.py" in tpaths and ".env" not in tpaths and ".herdr-loop/results.jsonl" not in tpaths,
+              f"code_tree lists project code while hiding .env and .herdr-loop ({tpaths})")
+        cf = H.code_file(vtmp, "src/eval.py")
+        check(cf["lang"] == "python" and any(r["id"] == "exp-eval" for r in cf["refs"]) and len(cf["commits"]) == 1,
+              "code_file returns language, experiment backlinks, and file commit history")
+        try:
+            H.code_file(vtmp, ".env")
+            env_blocked = False
+        except PermissionError:
+            env_blocked = True
+        check(env_blocked, "code_file blocks .env secret files")
+        cm = H.code_commit(vtmp, sha1)
+        eval_c = next((f for f in cm["files"] if f["path"] == "src/eval.py"), None)
+        check(eval_c is not None and eval_c["ranges"] == [[1, 2]],
+              f"code_commit extracts exact changed line ranges per file ({eval_c})")
+        cctx = H.code_context(vtmp, "claim", "eval-works")
+        check(cctx["primary_file"] == "src/eval.py" and cctx["primary_lines"] == [[1, 2]]
+              and any(c["sha"] == sha1 for c in cctx["commits"]),
+              f"code_context traces a claim through its experiment to the script, commit, and changed lines ({cctx['primary_file']})")
+    finally:
+        shutil.rmtree(vtmp, ignore_errors=True)
 
     # structured Standing Rules (NOTES.md): multi-line parsing, title extraction, auto-splitting pasted bullets
     sample_notes = (

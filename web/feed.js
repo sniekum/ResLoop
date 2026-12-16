@@ -108,7 +108,8 @@ function entryHtml(e) {
         ${bits.length ? det(key + "d", bits.join(" · "), `
           ${com.length ? `<ul class="flist">${com.map(c => { const sha = c.slice(0, 7); return `<li><button class="link" data-preview-commit="${esc(sha)}"><code>${esc(sha)}</code></button> ${esc(c.slice(8))}</li>`; }).join("")}</ul>` : ""}
           ${res.length ? `<ul class="flist">${res.map(r => { const id = typeof r === "string" ? r : r.id; return `<li>Experiment <button class="link" data-xexp="${esc(id)}"><code>${esc(id)}</code></button>${r && r.hypothesis ? ` <span class="hint">hypothesis:</span> ${esc(r.hypothesis)}` : ""}${r && r.metrics ? ` <span class="hint">measured:</span> <code>${esc(typeof r.metrics === "string" ? r.metrics : JSON.stringify(r.metrics))}</code>` : ""}</li>`; }).join("")}</ul>` : ""}
-          ${rec.length ? `<ul class="flist">${rec.map(l => `<li>${esc(recordLineText(l))} <span class="hint">(waits for the next checkpoint)</span></li>`).join("")}</ul>` : ""}`) : ""}
+          ${rec.length ? `<ul class="flist">${rec.map(l => `<li>${esc(recordLineText(l))} <span class="hint">(waits for the next checkpoint)</span></li>`).join("")}</ul>` : ""}
+          ${(com.length || res.length) ? `<div style="margin-top:4px"><button type="button" class="quiet" data-code="step" data-codeid="${esc(e.team + ":" + e.step)}">View step code</button></div>` : ""}`) : ""}
       </article>`;
     }
     case "checkpoint": {

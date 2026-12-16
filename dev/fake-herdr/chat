@@ -34,6 +34,11 @@ if "# Project Brief" in prompt:
     reply = (
         f"Baseline accuracy cleared its target on held-out data, though [M1](#M1) still awaits final replication "
         f"(synthesized by {kind}).\n\n"
+        f"### Big picture\n"
+        f"Right now, the team is replicating the three-seed baseline and checking for data leakage so we have a trustworthy "
+        f"reference bar before changing the model. Clearing this immediate hurdle is what gates [M1](#M1) (A trustworthy "
+        f"baseline) and unlocks the parallel ablations in [M2](#M2)—without a clean baseline, we could not establish whether "
+        f"the new loss genuinely improves held-out generalization.\n\n"
         f"### Recent progress\n"
         f"- **Baseline validated ([M1](#M1)):** Held-out accuracy reached 90% across runs on the baseline workstream.\n"
         f"- **Parallel ablation launched:** Team t2 started ablations toward [M2](#M2).\n\n"
@@ -43,6 +48,96 @@ if "# Project Brief" in prompt:
         f"- Complete the held-out benchmark evaluation and fold t2's ablation results into the next checkpoint."
     )
     sid = str(uuid.uuid4())
+    if kind == "claude":
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": reply, "session_id": sid}))
+    elif kind == "codex":
+        for e in ({"type": "thread.started", "thread_id": sid}, {"type": "turn.started"},
+                  {"type": "item.completed", "item": {"id": "item_1", "type": "agent_message", "text": reply, "phase": "final_answer"}},
+                  {"type": "turn.completed"}):
+            print(json.dumps(e))
+    else:
+        print(json.dumps({"conversation_id": sid, "status": "SUCCESS", "response": reply}))
+    sys.exit(0)
+if "# Sloop DataViz" in prompt or "## Refinement requested by the researcher" in prompt:
+    with open(fd / "viz-calls.jsonl", "a") as f:
+        f.write(json.dumps({"kind": kind, "session": session, "cwd": os.getcwd(), "refine": "## Refinement requested" in prompt}) + "\n")
+    sid = session or str(uuid.uuid4())
+    user_part = prompt.split("## Visualization request", 1)[-1].split("## Refinement requested", 1)[-1].lower()
+    if "conceptual" in user_part or "explainer" in user_part:
+        reply = (
+            "```viz-meta\n"
+            + json.dumps({
+                "title": f"Direct vs. MLP path explainer ({kind})",
+                "caption": "Interactive conceptual walkthrough showing how lower confidence amplifies direct-path flips.",
+                "kind": "explainer",
+                "sources": [],
+                "milestone": "M1",
+            })
+            + "\n```\n\n"
+            + "```viz-html\n"
+            + "<div style='padding:12px'>"
+            + "<div id='viz-demo-title' style='font-weight:700;margin-bottom:8px'>Interactive Mechanism Explainer</div>"
+            + "<label>Confidence margin: <input id='sl' type='range' min='1' max='10' value='5'> <span id='sv'>5</span></label>"
+            + "<div id='iso-status' style='margin-top:8px;font-size:12px'>checking</div>"
+            + "<div id='loc-status' style='font-size:12px'></div>"
+            + "</div>"
+            + "<script>\n"
+            + "const sl = document.getElementById('sl'), sv = document.getElementById('sv');\n"
+            + "sl.oninput = () => { sv.textContent = sl.value; };\n"
+            + "let iso = 'BREACH';\n"
+            + "try { void window.parent.document.body; } catch (e) { iso = 'isolated:' + e.name; }\n"
+            + "document.getElementById('iso-status').textContent = iso;\n"
+            + "document.getElementById('loc-status').textContent = 'loc:' + window.location.href;\n"
+            + "</script>\n"
+            + "```\n"
+        )
+    else:
+        is_ref = "## Refinement requested" in prompt
+        title = "Experiment accuracy comparison (refined)" if is_ref else "Experiment accuracy comparison"
+        caption = (
+            "Refined log-scale view of measured experiment accuracies from results.jsonl."
+            if is_ref else
+            "Measured accuracy across experiments recorded in .herdr-loop/results.jsonl against the 0.85 reference bar."
+        )
+        ytype = "log" if is_ref else "linear"
+        extract_code = (
+            "import json\n"
+            "from pathlib import Path\n"
+            "rows, xs, ys = [], [], []\n"
+            "rf = Path('.herdr-loop/results.jsonl')\n"
+            "if rf.exists():\n"
+            "    for line in rf.read_text().splitlines():\n"
+            "        if not line.strip(): continue\n"
+            "        d = json.loads(line)\n"
+            "        m = d.get('metrics') or {}\n"
+            "        val = m.get('acc') if isinstance(m, dict) else None\n"
+            "        if val is None and isinstance(m, dict):\n"
+            "            nums = [v for v in m.values() if isinstance(v, (int, float))]\n"
+            "            val = nums[0] if nums else 0.0\n"
+            "        xs.append(str(d.get('id') or 'run'))\n"
+            "        ys.append(float(val or 0.0))\n"
+            "        rows.append({'experiment': xs[-1], 'accuracy': ys[-1], 'milestone': d.get('milestone') or ''})\n"
+            "print(json.dumps({\n"
+            "    'mode': 'plotly',\n"
+            "    'data': [{'type': 'bar', 'x': xs, 'y': ys, 'name': 'Observed accuracy'}],\n"
+            f"    'layout': {{'yaxis': {{'title': 'Accuracy', 'type': {ytype!r}}}, 'xaxis': {{'title': 'Experiment'}}}},\n"
+            "    'table': rows,\n"
+            "}))\n"
+        )
+        reply = (
+            "```viz-meta\n"
+            + json.dumps({
+                "title": title,
+                "caption": caption,
+                "kind": "data",
+                "sources": [".herdr-loop/results.jsonl"],
+                "milestone": "M1",
+            })
+            + "\n```\n\n"
+            + "```viz-extract\n"
+            + extract_code
+            + "```\n"
+        )
     if kind == "claude":
         print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": reply, "session_id": sid}))
     elif kind == "codex":
@@ -91,6 +186,14 @@ if "slide" in q:
     lines.append(f"SLIDES: Add a slide that answers: {q}")
 if "milestone" in q:
     lines.append(f"PLANNER: Please consider this about the milestones: {q}")
+if "draft planner" in q.lower():
+    lines.append("PLANNER: Use the held-out benchmark.")
+if "draft answer" in q.lower():
+    qm = re.search(r"\b(q\d+)\b", prompt, re.I)
+    qid = qm.group(1).lower() if qm else "q1"
+    lines.append(f"ANSWER {qid}: Use the held-out benchmark.")
+if "visualize" in q.lower():
+    lines.append(f"VIZ: Plot experiment accuracy across M1 runs for: {q}")
 if st["mode"] == "record":
     lines = [f"**{kind}** here. Question {len(past)}: “{q}”. Here are the drafts."]
     if "What their editor has now" in prompt:

@@ -14,6 +14,16 @@ function chatLooking() {
     const m = (XP.milestones || []).find(m => m.id === xpSel);
     return m ? `the Explorer, milestone ${m.id} (“${m.title}”)` : `the Explorer (${xpSel || "scientific objective"})`;
   }
+  if (VIEW === "viz" && typeof vzCurrent === "function" && vzCurrent()) {
+    const v = vzCurrent();
+    return `the DataViz tab, visualization “${v.title}”`;
+  }
+  if (VIEW === "viz") return "the DataViz tab";
+  if (VIEW === "code" && typeof cdCurrent === "function" && cdCurrent()) {
+    const c = cdCurrent();
+    return `the Code tab, ${c.title}${c.lines ? ` (${c.lines})` : ""}`;
+  }
+  if (VIEW === "code") return "the Code tab";
   if (VIEW === "agents") return `the Agents tab, ${whoIs(selAgent())}'s terminal`;
   return "Command Center: requests, teams, planner steering, standing rules and the research feed";
 }
@@ -83,6 +93,12 @@ function aboutItem(kind, id) {
     return {kind: "other", label: "the Project Brief",
             detail: `The current Project Brief (written by ${BR.brief.model || "the briefing model"}):\n\n${clip(BR.brief.text, 6000)}`};
   }
+  if (kind === "viz" && typeof vzAboutDetail === "function") {
+    return vzAboutDetail(id);
+  }
+  if (kind === "code" && typeof cdAboutDetail === "function") {
+    return cdAboutDetail();
+  }
   if (kind === "request" && ST && ST.running) {
     const q = (ST.state.requests || []).find(x => x.id === id); if (!q) return null;
     L.push(`A question to the researcher from ${whoIs(q.agent)} (${q.id}), still waiting for an answer.`);
@@ -90,7 +106,7 @@ function aboutItem(kind, id) {
     if (q.objective) L.push(`Its directive: ${q.objective}`);
     L.push(`The question:\n\n${q.question}`);
     if (q.report && q.report.trim() !== q.question.trim()) L.push(`Its report so far:\n\n${clip(q.report, 3000)}`);
-    return {kind, label: `${whoIs(q.agent)}'s question ${q.id}`, detail: L.join("\n")};
+    return {kind, id: q.id, label: `${whoIs(q.agent)}'s question ${q.id}`, detail: L.join("\n")};
   }
   return null;
 }
@@ -142,7 +158,7 @@ function renderDepth() {
 
 function askAbout(a) {
   if (!a) return;
-  chAbout = {kind: a.kind || "other", label: a.label, detail: String(a.detail || "").slice(0, ABOUT_MAX)};
+  chAbout = {kind: a.kind || "other", id: a.id || "", label: a.label, detail: String(a.detail || "").slice(0, ABOUT_MAX)};
   renderAbout(); setChatOpen(true);
 }
 function renderAbout() {
@@ -205,9 +221,72 @@ async function loadChat() {
   if (r.thread && r.thread.msgs.some(m => m.busy)) chPoll = setTimeout(loadChat, 1500);
 }
 
+function openRequests() {
+  return (ST && ST.running && ST.state && ST.state.requests) || [];
+}
+function openReqById(qid) {
+  if (!qid) return null;
+  const want = String(qid).toLowerCase();
+  return openRequests().find(q => String(q.id || "").toLowerCase() === want) || null;
+}
+function threadOpenRequest(th) {
+  const reqs = openRequests();
+  if (!reqs.length || !th) return null;
+  const msgs = th.msgs || [];
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const ab = msgs[i].about;
+    if (!ab) continue;
+    if (ab.kind === "request" && ab.id) { const r = openReqById(ab.id); if (r) return r; }
+    const m = /\bquestion\s+(q\d+)\b/i.exec(ab.label || "");
+    if (m) { const r = openReqById(m[1]); if (r) return r; }
+  }
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    if (msgs[i].who !== "you") continue;
+    const ms = String(msgs[i].text || "").match(/\bq\d+\b/gi) || [];
+    for (const qid of ms) { const r = openReqById(qid); if (r) return r; }
+  }
+  return null;
+}
+
 function draftHtml(d, i, j) {
-  const slides = d.kind === "slides", key = `${i}:${j}`;
+  const slides = d.kind === "slides", viz = d.kind === "viz", ans = d.kind === "answer", key = `${i}:${j}`;
+  if (viz) {
+    return `<div class="draft"><div class="dhead">Suggested visualization (for DataViz)</div>
+      <div class="dtext">${esc(d.text)}</div>
+      <div class="row"><button type="button" class="primary" data-chviz="${key}">Open in DataViz</button></div></div>`;
+  }
   const running = !!(ST && ST.running), recordOn = !!(ST && ST.running && ST.state.record && ST.state.record.on);
+  const thReq = threadOpenRequest(CH && CH.thread);
+  if (ans) {
+    const reqs = openRequests();
+    const qid = d.answered_qid || d.qid || (thReq && thReq.id) || (reqs.length === 1 ? reqs[0].id : "");
+    const liveQ = openReqById(qid);
+    const head = liveQ ? `Draft answer to ${whoIs(liveQ.agent)}'s question ${liveQ.id}`
+      : qid ? `Draft answer to question ${qid}` : "Draft answer to open question";
+    const why = !running ? "Start or resume the loop to send it."
+      : !qid ? "No open question found to answer."
+      : !liveQ ? `Question ${qid} is already answered.` : "";
+    const foot = d.sent ? `<div class="hint">Answered ${esc(d.answered_qid || qid || "the question")} at ${esc(clock(d.sent))}.</div>`
+      : chSending.has(key) ? `<div class="hint">Sending answer to ${esc(qid)}…</div>`
+      : `<div class="row"><button type="button" class="primary" data-chans="${key}" data-qid="${esc(qid)}" ${why ? "disabled" : ""}>Send answer to ${esc(qid || "question")}</button>
+         <button type="button" class="quiet" data-chedit-ans="${key}" data-qid="${esc(qid)}" ${why ? "disabled" : ""}>Edit and send…</button>${why ? `<span class="hint">${esc(why)}</span>` : ""}</div>`;
+    return `<div class="draft"><div class="dhead">${esc(head)}</div><div class="dtext">${esc(d.text)}</div>${foot}</div>`;
+  }
+  // Safety net: if the Advisor drafted PLANNER: during a conversation about a still-open question,
+  // make answering that open question the primary one-click action so it actually clears the blockage.
+  if (!slides && d.sent && d.answered_qid) {
+    return `<div class="draft"><div class="dhead">Draft answer to question ${esc(d.answered_qid)}</div>
+      <div class="dtext">${esc(d.text)}</div><div class="hint">Answered ${esc(d.answered_qid)} at ${esc(clock(d.sent))}.</div></div>`;
+  }
+  if (!slides && !d.sent && thReq) {
+    const foot = chSending.has(key) ? `<div class="hint">Sending…</div>`
+      : `<div class="hint" style="color:var(--wait);margin:0 0 6px">Question ${esc(thReq.id)} is still waiting for an answer — sending a regular Planner message won't clear it.</div>
+         <div class="row"><button type="button" class="primary" data-chans="${key}" data-qid="${esc(thReq.id)}">Send as answer to ${esc(thReq.id)}</button>
+         <button type="button" class="quiet" data-chedit-ans="${key}" data-qid="${esc(thReq.id)}">Edit &amp; answer ${esc(thReq.id)}…</button>
+         <button type="button" class="quiet" data-chsend="${key}">Send to planner instead</button></div>`;
+    return `<div class="draft"><div class="dhead">Draft response (open question ${esc(thReq.id)})</div>
+      <div class="dtext">${esc(d.text)}</div>${foot}</div>`;
+  }
   const why = !running ? "Start or resume the loop to send it." : slides && !recordOn ? "Slides need a project record." : "";
   const foot = d.sent ? `<div class="hint">Sent at ${esc(clock(d.sent))}${slides ? "" : ". The planner's reply is under Direct the Planner, on Command Center."}</div>`
     : chSending.has(key) ? `<div class="hint">${slides ? "Sending…" : "Sent. Waiting for the planner's reply…"}</div>`
@@ -220,13 +299,8 @@ function draftHtml(d, i, j) {
 function renderChat() {
   if (!CH) return;
   renderDepth(); renderChips();
-  const sel = $("#chat-model"), names = CH.models.map(m => m.name + (m.ok ? "" : "!")).join("|");
-  if (sel.dataset.sig !== names) {
-    sel.dataset.sig = names;
-    sel.innerHTML = CH.models.map(m => `<option value="${esc(m.name)}" ${m.ok ? "" : "disabled"}>${esc(m.name)}${m.ok ? "" : " (not installed)"}</option>`).join("");
-    const want = store.get("chatModel", ""), ok = CH.models.filter(m => m.ok).map(m => m.name);
-    sel.value = ok.includes(want) ? want : ok[0] || "";
-  }
+  const lbl = $("#chat-model-lbl");
+  if (lbl) lbl.textContent = CH.model_effective ? `${CH.model_effective} · read-only` : "read-only";
   const th = CH.thread, msgs = th ? th.msgs : [], busy = msgs.some(m => m.busy);
   const ts = $("#chat-thread"), opts = `<option value="">New conversation</option>` + CH.threads.map(t =>
     `<option value="${esc(t.id)}">${esc(new Date(t.t * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"}))}: ${esc(t.title)}</option>`).join("");
@@ -247,29 +321,33 @@ function renderChat() {
     if (atBottom || !box.dataset.seen) box.scrollTop = box.scrollHeight;
     box.dataset.seen = "1";
   }
-  $("#chat-send").disabled = busy; $("#chat-busy").textContent = "";
+  $("#chat-send").disabled = busy || !CH.model_ok;
+  $("#chat-busy").textContent = !CH.model_ok ? `${CH.model_effective || "Configured model"} isn't installed (change in Settings).` : "";
 }
 
-async function sendDraft(i, j, text) {
+async function sendDraft(i, j, text, {asAnswerQid = ""} = {}) {
   const d = CH.thread.msgs[i].drafts[j], tid = CH.current, key = `${i}:${j}`, repo = SEL;
   chSending.add(key); chSig = ""; renderChat();
   let r;
-  if (d.kind === "slides") r = await runCmd("slides", [text]);
-  else {
+  if (asAnswerQid) {
+    r = await runCmd("say", ["#" + asAnswerQid + " " + text]);
+    if (r.ok) await post("/api/chat", {repo, op: "sent", thread: tid, i, j, text, answered_qid: asAnswerQid});
+  } else if (d.kind === "slides") {
+    r = await runCmd("slides", [text]);
+    if (r.ok) await post("/api/chat", {repo, op: "sent", thread: tid, i, j, text});
+  } else {
     const q = runCmd("msg", ["planner", text]);
     await post("/api/chat", {repo, op: "sent", thread: tid, i, j, text});
     r = await q;
   }
-  if (r.ok && d.kind === "slides") await post("/api/chat", {repo, op: "sent", thread: tid, i, j, text});
   chSending.delete(key); chSig = "";
   if (!r.ok) tell("Couldn't send it", `<p>${esc(r.msg)}</p>`);
-  else toast(d.kind === "slides" ? "Sent to the reporter" : "The planner replied");
-  if (repo === SEL) loadChat();
+  else toast(asAnswerQid ? `Answer sent to ${asAnswerQid}` : d.kind === "slides" ? "Sent to the reporter" : "The planner replied");
+  if (repo === SEL) { loadChat(); refreshProject(); }
 }
 
 $("#chat-toggle").onclick = () => setChatOpen(!chOpen);
 $("#chat-close").onclick = () => setChatOpen(false);
-$("#chat-model").onchange = () => store.set("chatModel", $("#chat-model").value);
 $("#chat-thread").onchange = async () => { await post("/api/chat", {repo: SEL, op: "open", thread: $("#chat-thread").value}); chSig = ""; loadChat(); $("#chat-text").focus(); };
 $("#chat-new").onclick = async () => { await post("/api/chat", {repo: SEL, op: "open", thread: ""}); chSig = ""; loadChat(); $("#chat-text").focus(); };
 $("#depth-plain")?.addEventListener("click", () => { chDepth = "plain"; store.set("chatDepth", chDepth); renderDepth(); });
@@ -281,10 +359,10 @@ $("#chat-chips")?.addEventListener("click", (e) => {
 });
 $("#chat-form").onsubmit = async (e) => {
   e.preventDefault();
-  const text = $("#chat-text").value.trim(), model = $("#chat-model").value; if (!text || !SEL) return;
-  if (!model) { $("#chat-busy").textContent = "None of the advisor's tools is installed."; return; }
+  const text = $("#chat-text").value.trim(); if (!text || !SEL) return;
+  if (CH && !CH.model_ok) { $("#chat-busy").textContent = "Configure an installed Research Advisor model in Settings."; return; }
   $("#chat-send").disabled = true;
-  const r = await post("/api/chat", {repo: SEL, op: "ask", thread: (CH && chRepo === SEL && CH.current) || "", model, text, depth: chDepth, looking: chatLooking(), about: chAbout});
+  const r = await post("/api/chat", {repo: SEL, op: "ask", thread: (CH && chRepo === SEL && CH.current) || "", text, depth: chDepth, looking: chatLooking(), about: chAbout});
   if (r.ok) { $("#chat-text").value = ""; chAbout = null; renderAbout(); delete $("#chat-msgs").dataset.seen; loadChat(); }
   else { $("#chat-send").disabled = false; $("#chat-busy").textContent = r.msg; }
 };
@@ -292,6 +370,21 @@ $("#chat-text").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey && !e.
 $("#chat-msgs").addEventListener("click", async (e) => {
   const b = e.target.closest("button"); if (!b || !CH) return;
   if (b.dataset.chstop !== undefined) { b.disabled = true; await post("/api/chat", {repo: SEL, op: "stop", thread: CH.current}); return; }
+  if (b.dataset.chviz) {
+    const [i, j] = b.dataset.chviz.split(":").map(Number), d = CH.thread.msgs[i].drafts[j];
+    if (d && typeof openDataViz === "function") openDataViz({prompt: d.text});
+    return;
+  }
+  if (b.dataset.chans || b.dataset.cheditAns) {
+    const k = b.dataset.chans || b.dataset.cheditAns, qid = b.dataset.qid || "";
+    const [i, j] = k.split(":").map(Number), d = CH.thread.msgs[i].drafts[j];
+    let text = d.text;
+    if (b.dataset.cheditAns) {
+      text = await ask({title: `Edit your answer to ${qid || "the question"}`, input: d.text, ok: `Send answer to ${qid || "question"}`});
+      if (text === null || !text.trim()) return; text = text.trim();
+    }
+    return sendDraft(i, j, text, {asAnswerQid: qid});
+  }
   const k = b.dataset.chsend || b.dataset.chedit; if (!k) return;
   const [i, j] = k.split(":").map(Number), d = CH.thread.msgs[i].drafts[j];
   let text = d.text;

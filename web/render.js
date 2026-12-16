@@ -73,8 +73,12 @@ function fixLinks(root, repo, base) {
     a.removeAttribute("href");   // a file in the project (shown as its path) or an anchor: not a navigation away from the app
     const x = /^#(?:(M\d+)|claim-([\w.-]+))$/.exec(href);   // [M2](#M2), [base-acc](#claim-base-acc): open the Explorer
     if (x) { if (x[1]) a.dataset.xms = x[1]; else a.dataset.xclaim = x[2]; a.className = "xlink"; a.title = "Open in the Explorer"; continue; }
-    const path = !SCHEME.test(href) && !href.startsWith("#") ? joinPath(base, href.split("#")[0]) : null;
-    if (path) { a.dataset.path = path; a.className = "file"; a.title = path; }
+    const [rawPath, frag] = href.split("#");
+    const path = !SCHEME.test(href) && !href.startsWith("#") ? joinPath(base, rawPath) : null;
+    if (path) {
+      a.dataset.path = path; a.className = "file"; a.title = path;
+      if (frag && /^L?\d+(?:[-–]L?\d+)?$/i.test(frag)) a.dataset.lines = frag;
+    }
   }
 }
 

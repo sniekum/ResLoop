@@ -52,6 +52,8 @@
     <button role="tab" id="tab-overview" aria-selected="true">Command Center</button>
     <button role="tab" id="tab-explorer" aria-selected="false">Explorer</button>
     <button role="tab" id="tab-slides" aria-selected="false">Slides</button>
+    <button role="tab" id="tab-viz" aria-selected="false">DataViz</button>
+    <button role="tab" id="tab-code" aria-selected="false">Code</button>
     <button role="tab" id="tab-agents" aria-selected="false">Agents</button>
     <button id="chat-toggle" class="chat-toggle" aria-pressed="false" title="Open the read-only Research Advisor">Advisor</button>
    </nav>
@@ -105,6 +107,8 @@
    </div>
    <div id="v-explorer" class="view" hidden><div id="explorer"></div><div id="record-ed" hidden></div></div>
    <div id="v-slides" class="view" hidden><div id="slides"></div></div>
+   <div id="v-viz" class="view" hidden><div id="viz"></div></div>
+   <div id="v-code" class="view" hidden><div id="code"></div></div>
    <div id="v-agents" class="view" hidden>
     <div class="agentsview">
      <div class="alist" id="alist"></div>
@@ -121,7 +125,7 @@
     </div>
    </div>
    <aside id="chat" class="chat" hidden aria-label="Research Advisor (read-only)">
-    <div class="chat-head"><strong>Research Advisor</strong><span class="hint">read-only</span>
+    <div class="chat-head"><strong>Research Advisor</strong><span id="chat-model-lbl" class="hint">read-only</span>
      <button class="quiet" id="chat-new">New</button><button class="quiet" id="chat-close" aria-label="Close the advisor">✕</button></div>
     <select id="chat-thread" aria-label="Conversation"></select>
     <div id="chat-msgs" class="chat-msgs"></div>
@@ -130,7 +134,6 @@
      <div id="chat-chips" class="chat-chips"></div>
      <textarea id="chat-text" rows="3" placeholder="Ask anything about the project, red-team a claim, or draft a change"></textarea>
      <div class="row chat-ctrl">
-      <select id="chat-model" aria-label="Model"></select>
       <div class="depth-toggle" role="group" aria-label="Explanation depth">
        <button type="button" id="depth-plain" data-depth="plain" aria-pressed="true" title="Intuitive, conceptual explanations">Plain</button>
        <button type="button" id="depth-tech" data-depth="technical" aria-pressed="false" title="Exact equations, metrics, and code details">Technical</button>
@@ -162,7 +165,7 @@
 </form></dialog>
 <dialog id="search-dlg" aria-labelledby="search-title"><form method="dialog">
  <div class="search-head"><h3 id="search-title">Search project</h3><span class="hint">⌘K · Esc to close</span></div>
- <input type="search" id="search-q" placeholder="Milestones, findings, claims, experiments, feed, slides…" autocomplete="off">
+ <input type="search" id="search-q" placeholder="Milestones, findings, claims, experiments, feed, slides, DataViz, code…" autocomplete="off">
  <div id="search-res" class="search-res"></div>
  <div class="row"><button value="close">Close</button></div>
 </form></dialog>
@@ -185,6 +188,8 @@
 <script src="/web/feed.js"></script>
 <script src="/web/explorer.js"></script>
 <script src="/web/slides.js"></script>
+<script src="/web/viz.js"></script>
+<script src="/web/code.js"></script>
 <script src="/web/record.js"></script>
 <script src="/web/agents.js"></script>
 <script src="/web/chat.js"></script>

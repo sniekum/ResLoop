@@ -253,6 +253,10 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
             slides_checks(pg, app, toy, out, b)
         if pg.evaluate("typeof loadChat") == "function":
             chat_checks(pg, app, toy, fresh, out)
+        if pg.evaluate("typeof loadViz") == "function":
+            viz_checks(pg, app, toy, out)
+        if pg.evaluate("typeof loadCodeTree") == "function":
+            code_checks(pg, app, toy, out)
         if pg.evaluate("typeof loadFeed") == "function":
             overview_checks(pg, app, toy, out)
         if pg.evaluate("typeof openRecordEditor") == "function":
@@ -608,10 +612,19 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
 
 
 def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
+    def set_advisor_model(model: str):
+        pg.click("#settings-btn")
+        pg.wait_for_selector("#settings-dlg[open] select[data-setk='ADVISOR_MODEL']", timeout=5000)
+        pg.select_option("#settings-dlg select[data-setk='ADVISOR_MODEL']", model)
+        pg.click("#settings-form button[type='submit']")
+        pg.wait_for_function("() => !document.querySelector('#settings-dlg').open", timeout=5000)
+        want = model or "Claude Code"
+        pg.wait_for_function(f"() => (document.querySelector('#chat-model-lbl') || {{}}).textContent?.includes({want!r})", timeout=10000)
+
     def ask(text, model=None):
         n = pg.locator("#chat-msgs .cm:not(.me):not(.empty)").count()
         if model:
-            pg.select_option("#chat-model", model)
+            set_advisor_model(model)
         pg.fill("#chat-text", text)
         pg.press("#chat-text", "Enter")
         pg.wait_for_function(f"() => document.querySelectorAll('#chat-msgs .cm:not(.me):not(.empty)').length > {n}"
@@ -623,9 +636,9 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.wait_for_selector(".sl .dpage", timeout=10000)
     pg.click(".sli:has-text('Where things stand')")
     pg.click("#chat-toggle")
-    pg.wait_for_selector("#chat:not([hidden]) #chat-model option", state="attached", timeout=10000)
-    models = pg.locator("#chat-model option").all_inner_texts()
-    check(models == ["Claude Code", "Codex", "Antigravity"], f"the chat offers each tool ({models})")
+    pg.wait_for_selector("#chat:not([hidden]) #chat-model-lbl:has-text('Claude Code')", timeout=10000)
+    check(pg.locator("#chat-model").count() == 0 and "Claude Code" in pg.locator("#chat-model-lbl").inner_text(),
+          "Research Advisor has no inline model dropdown and shows its Settings-configured model cleanly")
     r = ask("What does this slide mean? Also, write a file.")
     t = r.inner_text()
     check("question 1" in t and "slide 3 of" in t and "Where things stand" in t,
@@ -635,11 +648,12 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     check("question 2" in t and "Earlier you asked" in t, "the chat remembers the conversation")
     t = ask("Same question, from you.", "Codex").inner_text()
     check("codex" in t and "question 1" in t and "conversation so far" in t,
-          "another model picks up the conversation so far")
+          "switching Advisor model in Settings lets another model pick up the conversation so far")
     calls = [json.loads(x) for x in (app.tmp / "f" / "chat-calls.jsonl").read_text().splitlines()]
     check([c["kind"] for c in calls] == ["claude", "claude", "codex"] and calls[1]["session"] and calls[0]["first"]
           and not calls[1]["first"] and all(Path(c["cwd"]).resolve() == toy.resolve() for c in calls),
           "each model runs in the project's folder, and resumes its own session")
+    set_advisor_model("")
 
     # a change to the slides: a draft, sent to the reporter
     vers = pg.locator("#sl-ver option").count()
@@ -692,6 +706,181 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
           "each project has its own conversations; drafts wait for a running loop")
     pg.click("#chat-close")
     pg.click(f'button.proj[data-proj="{toy}"]')
+
+
+def viz_checks(pg, app: App, toy: Path, out: Path) -> None:
+    def viz_call_count() -> int:
+        p = app.tmp / "f" / "viz-calls.jsonl"
+        return len(p.read_text().splitlines()) if p.exists() else 0
+
+    pg.click(f'button.proj[data-proj="{toy}"]')
+    # 1. Invoke DataViz directly from Explorer -> Experiments with reference attached
+    pg.click("#tab-explorer")
+    pg.wait_for_selector('[data-xsel="experiments"]', timeout=10000)
+    pg.click('[data-xsel="experiments"]')
+    pg.wait_for_selector(".exp-card [data-viz='experiment']", timeout=10000)
+    pg.locator(".exp-card [data-viz='experiment']").first.click()
+    pg.wait_for_selector("#v-viz:not([hidden]) .vz-refbar", timeout=10000)
+    check("Referencing" in pg.locator(".vz-refbar").inner_text() and pg.locator(".vz-chips .qchip").count() >= 2,
+          "clicking Visualize on an Explorer experiment opens DataViz with reference attached and starter chips")
+
+    # 2. Create a verified data-backed Plotly chart via starter chip (runs extract.py read-only against results.jsonl)
+    pg.locator(".vz-chips .qchip").first.click()
+    pg.wait_for_selector("#vz-stage iframe.viz-frame", timeout=30000)
+    sb = pg.locator("#vz-stage iframe.viz-frame").get_attribute("sandbox") or ""
+    check("allow-scripts" in sb and "allow-same-origin" not in sb,
+          f"DataViz renders in an opaque-origin sandboxed iframe without allow-same-origin ({sb!r})")
+    fr = pg.frame_locator("#vz-stage iframe.viz-frame")
+    fr.locator("#viz-plot .main-svg").first.wait_for(timeout=15000)
+    check("Experiment accuracy comparison" in pg.locator(".vz-head h2").inner_text()
+          and pg.locator(".vz-prov").get_attribute("open") is None,
+          "data-backed Plotly chart renders interactively with Data & provenance collapsed by default")
+    pg.screenshot(path=str(out / "dataviz-chart.png"))
+
+    # Inspect Data & provenance + export standalone HTML
+    pg.click(".vz-prov > summary")
+    prov_txt = pg.locator(".vz-prov").inner_text()
+    check("results.jsonl" in prov_txt and "Re-run data" in prov_txt and pg.locator(".vz-tbl tbody tr").count() >= 1,
+          "Data & provenance shows source files, extracted summary table, and Re-run data")
+    vid = pg.locator("[data-vz-del]").get_attribute("data-vz-del")
+    with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/api/viz/export?repo={urllib.request.quote(str(toy))}&id={vid}&t={app.token}", timeout=10) as r:
+        exp_html = r.read().decode("utf-8", "replace")
+        check(r.status == 200 and "Plotly.newPlot" in exp_html and "Experiment accuracy comparison" in exp_html,
+              "Export HTML returns a self-contained offline HTML visualization")
+
+    # 3. Staleness detection + instant zero-LLM Re-run data
+    calls_before = viz_call_count()
+    res_f = toy / ".herdr-loop" / "results.jsonl"
+    res_before = res_f.read_text()
+    res_f.write_text(res_before + json.dumps({"id": "exp-viz-extra", "milestone": "M1", "metrics": {"acc": 0.96}}) + "\n")
+    pg.click("#tab-overview")
+    pg.click("#tab-viz")
+    pg.wait_for_selector(".vz-stale", timeout=10000)
+    check("Source data changed" in pg.locator(".vz-stale").inner_text(),
+          "DataViz surfaces a staleness notice when source files change")
+    pg.locator(".vz-stale [data-vz-rerun]").click()
+    pg.wait_for_selector(".vz-stale", state="detached", timeout=15000)
+    pg.click(".vz-prov > summary")
+    check(viz_call_count() == calls_before and "exp-viz-extra" in pg.locator(".vz-tbl").inner_text(),
+          "Re-run data refreshes the chart from disk with zero LLM calls")
+    res_f.write_text(res_before)
+
+    # 4. Iterative refinement creates v2 and reveals version switcher
+    pg.click("#vz-refine-btn")
+    pg.fill("#vz-refine-text", "Switch y-axis to log scale")
+    pg.click("#vz-refine-go")
+    pg.wait_for_selector("#vz-ver", timeout=30000)
+    check("refined" in pg.locator(".vz-head h2").inner_text() and pg.locator("#vz-ver option").count() == 2,
+          "Refining a visual creates v2 and shows a version switcher")
+
+    # 5. Switch DATAVIZ_MODEL in Settings + conceptual explainer + iframe isolation check
+    pg.click("#settings-btn")
+    pg.wait_for_selector("#settings-dlg[open] select[data-setk='DATAVIZ_MODEL']", timeout=5000)
+    pg.select_option("#settings-dlg select[data-setk='DATAVIZ_MODEL']", "Codex")
+    pg.click("#settings-form button[type='submit']")
+    pg.wait_for_function("() => !document.querySelector('#settings-dlg').open", timeout=5000)
+    pg.click("#vz-new")
+    pg.wait_for_selector(".vz-create", timeout=5000)
+    check("Codex" in pg.locator(".vz-create").inner_text(),
+          "switching DataViz model in Settings updates the composer immediately")
+    pg.fill("#vz-prompt", "Build a conceptual explainer of direct vs MLP paths")
+    pg.click("#vz-go")
+    pg.wait_for_selector(".vz-kind-note:has-text('Conceptual explainer')", timeout=30000)
+    fr2 = pg.frame_locator("#vz-stage iframe.viz-frame")
+    fr2.locator("#iso-status:has-text('isolated:SecurityError')").wait_for(timeout=15000)
+    loc_txt = fr2.locator("#loc-status").inner_text()
+    check("about:srcdoc" in loc_txt and app.token not in loc_txt and "Codex" in pg.locator(".vz-meta").inner_text(),
+          f"Conceptual explainer renders isolated in opaque-origin srcdoc with zero token exposure ({loc_txt!r})")
+    pg.screenshot(path=str(out / "dataviz-explainer.png"))
+
+    # 6. Ask Advisor on a visualization + Global Search finds DataViz items
+    pg.click(".vz-acts [data-ask='viz']")
+    pg.wait_for_selector("#chat:not([hidden]) #chat-about:has-text('visualization')", timeout=5000)
+    check(True, "Ask Advisor on a DataViz visual attaches it to the Research Advisor")
+    pg.click("#chat-about-x")
+    pg.click("#chat-close")
+    pg.click("#search-btn")
+    pg.wait_for_selector("#search-dlg[open]", timeout=5000)
+    pg.fill("#search-q", "Experiment accuracy comparison")
+    pg.wait_for_selector("#search-res .s-hit[data-stab='viz']", timeout=10000)
+    pg.locator("#search-res .s-hit[data-stab='viz']").first.click()
+    pg.wait_for_selector(".vz-head h2:has-text('Experiment accuracy comparison')", timeout=10000)
+    check(True, "Global Search indexes DataViz visuals and jumps directly to them")
+    app.post("/api/config", {"values": {"DATAVIZ_MODEL": ""}})
+    pg.click("#tab-overview")
+
+
+def code_checks(pg, app: App, toy: Path, out: Path) -> None:
+    pg.click(f'button.proj[data-proj="{toy}"]')
+    # 1. Browse project code directly: file tree, filter, syntax highlighting, line-range selection, Ask Advisor
+    pg.click("#tab-code")
+    pg.wait_for_selector("#v-code:not([hidden]) #cd-filter", timeout=10000)
+    pg.fill("#cd-filter", "baseline.py")
+    pg.wait_for_selector(".cd-file[data-cd-file='src/baseline.py']", timeout=5000)
+    pg.click(".cd-file[data-cd-file='src/baseline.py']")
+    pg.wait_for_selector(".code-tbl .tok-k", timeout=10000)
+    check("src" in pg.locator(".cd-crumb").inner_text() and "baseline.py" in pg.locator(".cd-crumb").inner_text()
+          and pg.locator(".code-tbl .tok-k").count() >= 1,
+          "Code tab browses repository files with filtering and syntax highlighting")
+    pg.fill("#cd-filter", "")
+    pg.locator(".code-tbl td[data-cd-ln='1']").click()
+    pg.locator(".code-tbl td[data-cd-ln='3']").click(modifiers=["Shift"])
+    check(pg.locator(".code-tbl tr.hl-line").count() == 3 and "L1–L3" in pg.locator(".cd-hlbar").inner_text(),
+          "clicking and Shift-clicking line numbers highlights a line range in Code tab")
+    pg.click(".cd-acts [data-ask='code']")
+    pg.wait_for_selector("#chat:not([hidden]) #chat-about:has-text('L1–L3')", timeout=5000)
+    check(True, "Ask Advisor from Code tab attaches the file and highlighted line range")
+    pg.click("#chat-about-x")
+    pg.click("#chat-close")
+    pg.click("#cd-hl-clear")
+
+    # 2. Jump from Explorer -> Claim ("View code") highlights linked files, commits, and reverse backlinks
+    pg.click("#tab-explorer")
+    pg.wait_for_selector("[data-xsel='M1']", timeout=10000)
+    pg.click("[data-xsel='M1']")
+    pg.wait_for_selector(".finding[data-finding='base-works']", timeout=10000)
+    fd = pg.locator(".finding[data-finding='base-works']")
+    if fd.locator(":scope > details").get_attribute("open") is None:
+        fd.locator(":scope > details > summary").click()
+    cl = pg.locator(".claim[data-claim='base-acc']")
+    cl.wait_for(timeout=10000)
+    if cl.locator("details").get_attribute("open") is None:
+        cl.locator("details > summary").click()
+    cl.locator("[data-code='claim']").click()
+    pg.wait_for_selector("#v-code:not([hidden]) .cd-ctx", timeout=10000)
+    ctx_txt = pg.locator(".cd-ctx").inner_text()
+    check("Code for claim base-acc" in ctx_txt and pg.locator(".cd-ctx .cd-ctx-item").count() >= 1
+          and pg.locator(".cd-file.hl").count() >= 1,
+          f"View code on a claim opens Code tab with highlighted context files ({ctx_txt[:90]!r})")
+    pg.screenshot(path=str(out / "code-claim.png"))
+    if pg.locator(".cd-ctx [data-cd-commit]").count():
+        pg.locator(".cd-ctx [data-cd-commit]").first.click()
+        pg.wait_for_selector(".cd-view .diff-view", timeout=10000)
+        check(pg.locator(".cd-cfiles .cd-cf-row").count() >= 1,
+              "clicking a commit in Code tab displays its diff and clickable changed files")
+        pg.locator(".cd-cfiles [data-cd-cfile]").first.click()
+        pg.wait_for_selector(".code-tbl tr.hl-line", timeout=10000)
+        check(True, "clicking a file in a commit diff jumps to the file with its changed lines highlighted")
+    if pg.locator(".cd-refs [data-cd-back]").count():
+        pg.locator(".cd-refs [data-cd-back]").first.click()
+        pg.wait_for_selector("#v-explorer:not([hidden])", timeout=10000)
+        check(True, "Referenced by backlink in Code tab returns straight to the claim/experiment in Explorer")
+
+    # 3. Jump from Explorer -> Experiment ("Code") + Global Search (Cmd-K) for code files
+    pg.click("#tab-explorer")
+    pg.click('[data-xsel="experiments"]')
+    pg.wait_for_selector(".exp-card [data-code='experiment']", timeout=10000)
+    pg.locator(".exp-card [data-code='experiment']").first.click()
+    pg.wait_for_selector("#v-code:not([hidden]) .cd-ctx:has-text('experiment')", timeout=10000)
+    check(True, "Code button on an Explorer experiment highlights its code and commits in Code tab")
+    pg.click("#search-btn")
+    pg.wait_for_selector("#search-dlg[open]", timeout=5000)
+    pg.fill("#search-q", "baseline.py")
+    pg.wait_for_selector("#search-res .s-hit[data-stab='code']", timeout=10000)
+    pg.locator("#search-res .s-hit[data-stab='code']").first.click()
+    pg.wait_for_selector("#v-code:not([hidden]) .cd-crumb:has-text('baseline.py')", timeout=10000)
+    check(True, "Global Search indexes project code files and opens them in Code tab")
+    pg.click("#tab-overview")
 
 
 def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
@@ -826,6 +1015,15 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     check("Project Brief" in br_txt and "Recent progress" in br_txt and "Sticking points" in br_txt
           and "Coming next" in br_txt and "Claude Code" in br_txt,
           f"Project Brief auto-refreshes after checkpoints with structured sections and clear model badge ({br_txt[:140]!r})")
+    check(pg.locator("#br-ctx").count() == 1 and pg.locator("#br-ctx").get_attribute("open") is None,
+          "Project Brief Big picture context starts collapsed cleanly")
+    pg.click("#br-ctx > summary")
+    ctx_txt = pg.locator("#br-ctx").inner_text()
+    check(pg.locator("#br-ctx").get_attribute("open") is not None
+          and pg.locator("#br-ctx ul").count() == 0
+          and "gates M1" in ctx_txt and "unlocks" in ctx_txt and "held-out generalization" in ctx_txt,
+          f"expanding Big picture flows as narrative prose linking recent work -> milestone -> scientific objective ({ctx_txt[:120]!r})")
+    pg.click("#br-ctx > summary")
     pg.click("#briefing-slot [data-ask='briefing']")
     check("About the Project Brief" in pg.locator("#chat-about").inner_text() and pg.locator("#chat").is_visible(),
           "Ask Advisor on Project Brief attaches the brief to the Advisor")
@@ -979,11 +1177,32 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.wait_for_function("() => !document.querySelector('#feed-new').textContent", timeout=10000)
     check(pg.locator(".fe.new").count() == 0, "marking the feed as read clears what's new")
 
-    # answering the question: the request goes, the feed records the answer, and the step order fires
-    card.locator("textarea").fill("Use the held-out benchmark.")
-    card.locator("[data-ans]").click()
+    # answering an open question via a Research Advisor draft clears the blockage directly (no copy-paste)
+    card.locator("[data-ask='request']").click()
+    pg.wait_for_selector("#chat:not([hidden]) #chat-about:has-text('question')", timeout=10000)
+    pg.click("#chat-new")
+    pg.wait_for_function("() => document.querySelectorAll('#chat-msgs .cm:not(.empty)').length === 0", timeout=10000)
+    card.locator("[data-ask='request']").click()
+    pg.wait_for_selector("#chat-about:not([hidden])", timeout=5000)
+    pg.fill("#chat-text", "Please draft planner response for this.")
+    pg.press("#chat-text", "Enter")
+    pg.wait_for_selector("#chat-msgs .draft [data-chans]", timeout=30000)
+    check("still waiting for an answer" in pg.locator("#chat-msgs .draft").last.inner_text()
+          and "Send as answer to q1" in pg.locator("#chat-msgs .draft [data-chans]").last.inner_text(),
+          "if Advisor drafts PLANNER: during an open-question thread, Sloop warns and offers Send as answer to q1")
+    pg.fill("#chat-text", "Please draft answer to clear it.")
+    pg.press("#chat-text", "Enter")
+    pg.wait_for_function("() => document.querySelectorAll('#chat-msgs .draft [data-chans]').length >= 2", timeout=30000)
+    ans_draft = pg.locator("#chat-msgs .draft").last
+    check("Draft answer to" in ans_draft.locator(".dhead").inner_text()
+          and "Send answer to q1" in ans_draft.locator("[data-chans]").inner_text(),
+          "Advisor ANSWER q1: draft renders a one-click Send answer to q1 action")
+    ans_draft.locator("[data-chans]").click()
     pg.wait_for_selector(".fe.ask .fanswer:has-text('held-out benchmark')", timeout=60000)
-    check(True, "an answer is recorded with its question in the feed")
+    pg.wait_for_selector("#reqs .rq", state="detached", timeout=15000)
+    check("Answered q1 at" in pg.locator("#chat-msgs .draft").last.inner_text(),
+          "sending an Advisor answer draft clears the open question blockage and records the answer in the feed")
+    pg.click("#chat-close")
     pg.wait_for_selector("#reqs [data-key^='o:'] [data-ack]", timeout=90000)
     check(True, "a fired order becomes a request")
     pg.screenshot(path=str(out / "fired.png"))
@@ -1026,15 +1245,17 @@ def explorer_checks(pg, toy: Path, fresh: Path, out: Path) -> None:
     check(len(items) == 2 and items[0].startswith("Three seeds reach 90% on held-out data")
           and claim.locator(".evid li").first.locator(".src").count() == 2,
           f"evidence says what each source shows; two experiments that show the same thing share a line ({items})")
-    # file source preview inside modal
+    # file source jumps directly to the Code tab (one home for reading files & diffs)
     claim.locator(".src", has_text="document").first.click()
     pg.wait_for_selector("#dlg[open] [data-preview-file]", timeout=5000)
     pg.click("#dlg [data-preview-file]")
-    pg.wait_for_selector("#dlg.wide .prev-code", timeout=5000)
-    check("work/t1-coder-1.txt" in pg.locator("#dlg-title").inner_text()
-          and pg.locator("#dlg-body .prev-code").inner_text().strip() == "x",
-          "file source opens read-only artifact preview modal")
-    pg.click("#dlg-ok")
+    pg.wait_for_selector("#v-code:not([hidden]) .code-tbl", timeout=10000)
+    check("t1-coder-1.txt" in pg.locator(".cd-crumb").inner_text()
+          and pg.locator(".code-tbl .lc").first.inner_text().strip() == "x",
+          "file source opens directly in the Code tab")
+    pg.click("#tab-explorer")
+    pg.wait_for_selector(".xp .finding", timeout=10000)
+    claim = pg.locator('.claim[data-claim="base-acc"]')
     # universal glossary popover on a term from OBJECTIVE.md ## Terms
     term_el = pg.locator(".xdetail .term").first
     term_el.wait_for(timeout=5000)
@@ -1103,9 +1324,10 @@ def explorer_checks(pg, toy: Path, fresh: Path, out: Path) -> None:
     check(pg.locator(".exp-card").count() >= 2, "Pre-registered filter shows pre-registered experiments")
     if pg.locator(".exp-card [data-preview-commit]").count():
         pg.locator(".exp-card [data-preview-commit]").first.click()
-        pg.wait_for_selector("#dlg.wide .diff-view", timeout=5000)
-        check(True, "clicking an experiment's commit opens a read-only diff preview")
-        pg.click("#dlg-ok")
+        pg.wait_for_selector("#v-code:not([hidden]) .diff-view", timeout=10000)
+        check(True, "clicking an experiment's commit opens its diff directly in the Code tab")
+        pg.click("#tab-explorer")
+        pg.wait_for_selector('[data-expf="all"]', timeout=5000)
     pg.click('[data-expf="all"]')
     pg.click(f'button.proj[data-proj="{fresh}"]')
     pg.wait_for_selector("#explorer h2:text('Set up the scientific objective and milestones')", timeout=10000)
@@ -1133,6 +1355,7 @@ def main() -> int:
         copy_code(code, args.ref)
         toy, fresh = tmp / "p" / "toy", tmp / "p" / "fresh"
         make_repo(toy, {"README.md": "# Toy project\nA baseline, then an ablation.\n",
+                        "src/baseline.py": "def eval_baseline(seed=1):\n    score = 0.90\n    return score\n",
                         "research/GOALS.md": GOALS, "research/MILESTONES.md": MILESTONES})
         (toy / "figs").mkdir()
         (toy / "figs" / "plot.png").write_bytes(PNG)

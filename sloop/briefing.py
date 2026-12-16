@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import signal
 import subprocess
 import sys
@@ -13,11 +12,11 @@ from pathlib import Path
 
 from . import config as cfg
 from .prompts import load_rules
+from .record import parse_milestones
 from .slides_feed import briefing_since
-from .util import Paths, clip_words, jsonl_dicts, load_json, save_json
+from .util import Paths, clip_words, directive_plain, jsonl_dicts, load_json, read_text, save_json, section
 
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
-CHAT_KINDS = ("claude", "codex", "agy")
 
 BRIEFING_PROMPT = """# Project Brief (read-only synthesis)
 
@@ -34,13 +33,22 @@ executive-grade briefing. Use this exact structure:
 
 1. **Lead takeaway (first paragraph, NO heading):** 1–2 plain sentences capturing both the biggest recent progress AND
    the main snag, tension, or open risk.
-2. `### Recent progress` — 2–4 concrete bullets on what was accomplished scientifically and technically. Ground
+2. `### Big picture` — 1–2 tight flowing narrative paragraphs (4–7 sentences total; do NOT dump a bulleted field list
+   restating `OBJECTIVE.md` or `MILESTONES.md` verbatim). Give the researcher a clear sense of *why* this work is being
+   done right now by tracing the causal chain outward in order:
+   - Start with how the recent progress and current work fit into the **immediate goal(s)** (what immediate question or
+     obstacle is being resolved right now, and why).
+   - Explain why clearing that immediate goal is necessary for—and what it unlocks in—the **active milestone(s)**
+     (reference milestones inline as `[M5](#M5)`, noting what still stands between here and clearing the milestone).
+   - Connect that milestone to the **broader scientific objective**: explain how completing this stage enables, tests,
+     or unlocks the overarching research aim rather than simply repeating the objective statement.
+3. `### Recent progress` — 2–4 concrete bullets on what was accomplished scientifically and technically. Ground
    abstract ideas in the project's concrete running examples (from `OBJECTIVE.md` when present), reference milestones
    as `[M2](#M2)` and claims as `[claim-id](#claim-id)` where helpful, and state key caveats honestly inline.
-3. `### Sticking points & tensions` — What is holding back a milestone or slowing progress: unresolved scientific
+4. `### Sticking points & tensions` — What is holding back a milestone or slowing progress: unresolved scientific
    gates, **any overruled reviewer concerns or planner–reviewer disagreements** you find in recent reviews, and
    multi-round engineering/audit churn. If nothing is blocked or contentious, say so honestly in one short bullet.
-4. `### Coming next` — 1–3 short bullets on what is running/queued next and any human decisions likely coming up soon.
+5. `### Coming next` — 1–3 short bullets on what is running/queued next and any human decisions likely coming up soon.
 
 Write in plain, conceptual language: no raw file paths, commit hashes, or dumps of run IDs. Define technical terms in
 plain words."""
@@ -98,30 +106,12 @@ def read_live_briefing_settings() -> tuple:
 
 
 def available_models() -> list:
-    out = []
-    for m in cfg.CHAT_MODELS:
-        kind = str(m.get("kind", ""))
-        name = str(m.get("name") or kind)
-        out.append({"name": name, "kind": kind, "args": list(m.get("args") or []),
-                    "ok": kind in CHAT_KINDS and bool(shutil.which(kind))})
-    return out
+    return cfg.available_chat_models()
 
 
 def resolve_briefing_model(override: str = "") -> tuple:
     """Return (model_dict_or_None, configured_name, effective_name, models_list)."""
-    _, configured = read_live_briefing_settings()
-    want = str(override or configured or "").strip()
-    models = available_models()
-    chosen = None
-    if want:
-        for m in models:
-            if m["name"] == want or m["kind"] == want:
-                chosen = m
-                break
-    if chosen is None and not want:
-        chosen = next((m for m in models if m["ok"]), models[0] if models else None)
-    eff = chosen["name"] if chosen else (want or "none")
-    return chosen, configured, eff, models
+    return cfg.resolve_model_setting("BRIEFING_MODEL", override)
 
 
 def _guarded(cmd: list, repo: Path) -> list:
@@ -139,7 +129,9 @@ def _cli_command(kind: str, args: list, prompt: str, repo: Path) -> list:
     if kind == "codex":
         return ["codex", "exec", "--json", "--skip-git-repo-check", "-C", str(repo)] + args + [
             "-s", "read-only", prompt]
-    return ["agy", "-p", prompt, "--output-format", "json"] + args
+    has_mode = any(a == "--mode" or a.startswith("--mode=") for a in args)
+    extra = ["--mode=auto"] if (not has_mode and sys.platform == "darwin" and os.path.exists(SANDBOX_EXEC)) else []
+    return ["agy", "-p", prompt, "--output-format", "json"] + extra + args
 
 
 def _parse_cli_output(kind: str, out: str) -> tuple:
@@ -285,6 +277,50 @@ def generate_briefing(repo: Path, trigger: str = "manual", model_override: str =
     return data
 
 
+def _briefing_context(repo: Path) -> dict:
+    """Lightweight deterministic big-picture context from OBJECTIVE.md, MILESTONES.md, progress.json, and state.json."""
+    p = Paths(repo)
+    obj_text = read_text(p.objective)
+    question = ""
+    if obj_text:
+        q = section(obj_text, "Question") or section(obj_text, "The question")
+        if not q:
+            body = re.sub(r"^\s*#\s+[^\n]*\n+", "", obj_text)
+            q = re.split(r"\n\s*\n|\n#", body, maxsplit=1)[0]
+        question = clip_words(" ".join(q.split()), 240)
+    ms_list = parse_milestones(read_text(p.milestones)) if p.milestones.exists() else []
+    prog = load_json(p.progress, {}) or {}
+    active_ms = [m for m in ms_list if m.get("status") == "active"]
+    if not active_ms and ms_list:
+        active_ms = [m for m in ms_list if m.get("status") not in ("done", "dropped")][:2]
+    milestones = []
+    for m in active_ms[:3]:
+        crit = m.get("done_when") or []
+        checks = (prog.get(m["id"]) or {}).get("criteria") or {}
+        met = sum(1 for c in crit if (checks.get(c) or {}).get("state") == "met")
+        milestones.append({
+            "id": m["id"],
+            "title": m.get("title", ""),
+            "objective": clip_words(m.get("objective") or "", 180),
+            "stands": clip_words(m.get("stands") or "", 180),
+            "met": met,
+            "total": len(crit),
+        })
+    st = load_json(p.state, {}) or {}
+    work = []
+    for tid, t in sorted((st.get("teams") or {}).items()):
+        if not t.get("active"):
+            continue
+        plain = directive_plain(p.root, t.get("directive"), tid)
+        work.append({
+            "team": tid,
+            "milestone": t.get("milestone") or "",
+            "title": plain.get("title") or t.get("workstream") or "",
+            "summary": clip_words(plain.get("summary") or "", 160),
+        })
+    return {"question": question, "milestones": milestones, "work": work}
+
+
 def briefing_view(repo: Path, since: float = 0.0) -> dict:
     """Full Project Brief payload for Command Center: cached synthesis + live staleness + model info + delta fallback."""
     delta = briefing_since(repo, since)
@@ -323,5 +359,6 @@ def briefing_view(repo: Path, since: float = 0.0) -> dict:
         "model_effective": eff_name,
         "model_ok": bool(chosen and chosen.get("ok")),
         "models": [{"name": m["name"], "kind": m["kind"], "ok": m["ok"]} for m in models],
+        "context": _briefing_context(repo),
     })
     return out

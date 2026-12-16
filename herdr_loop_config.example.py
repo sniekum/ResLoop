@@ -27,10 +27,12 @@ AGENT_ARGS = {
 # REPORTER = {"kind": "agy", "args": []}
 # SLIDES_AFTER_CHECKPOINT = True   # also update the slides after every checkpoint, not only when you ask
 
-# The Project Brief on Command Center: synthesized read-only summary of recent progress, sticking points,
-# overruled reviewer concerns, and what's coming next (uses one of CHAT_MODELS; also configurable in Settings).
+# Models for Sloop's read-only surfaces (all configurable in Settings; empty = first installed tool in CHAT_MODELS,
+# or e.g. "Antigravity", "Claude Code", "Codex"):
 # BRIEFING_AFTER_CHECKPOINT = True
-# BRIEFING_MODEL = ""              # empty = first installed tool in CHAT_MODELS, or e.g. "Antigravity", "Claude Code", "Codex"
+# BRIEFING_MODEL = ""              # Project Brief on Command Center
+# ADVISOR_MODEL = ""               # Research Advisor & objective/milestone drafting
+# DATAVIZ_MODEL = ""               # DataViz charts and visual explainers
 
 # The app's chat (ask about a project): which command-line agents its drop-down offers. Each one runs on your own
 # subscription, in the project's folder, and can read the project but not change it. "args" can pick a model.

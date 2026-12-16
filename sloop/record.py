@@ -826,6 +826,17 @@ def search_project(repo: Path, query: str, limit: int = 40) -> dict:
                              "snippet": clip_words(plain, 160), "tab": "slides", "target": f"slide:{i}",
                              "score": sc + 1})
 
+    try:
+        from .viz import viz_search_hits
+        hits.extend(viz_search_hits(repo, score))
+    except Exception:
+        pass
+    try:
+        from .codeview import code_search_hits
+        hits.extend(code_search_hits(repo, score))
+    except Exception:
+        pass
+
     hits.sort(key=lambda h: (-h["score"], h["kind"], h["title"]))
     for h in hits:
         h.pop("score", None)

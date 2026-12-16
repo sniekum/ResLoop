@@ -21,6 +21,8 @@ REPORTER = {"kind": "agy", "args": []}     # keeps the slides (projects with a p
 SLIDES_AFTER_CHECKPOINT = True     # the reporter updates the slides after every checkpoint (and whenever you ask)
 BRIEFING_AFTER_CHECKPOINT = True   # auto-refresh the independent Project Brief after every checkpoint
 BRIEFING_MODEL = ""                # model name from CHAT_MODELS for Project Brief (empty = first installed)
+ADVISOR_MODEL = ""                 # model name from CHAT_MODELS for Research Advisor & record drafting (empty = first installed)
+DATAVIZ_MODEL = ""                 # model name from CHAT_MODELS for DataViz generation (empty = first installed)
 CHAT_MODELS = [                    # the app's chat about a project: command-line agents run headless on your
     {"name": "Claude Code", "kind": "claude", "args": []},   # subscriptions; "args" picks a model, e.g.
     {"name": "Codex", "kind": "codex", "args": []},          # ["--model", "sonnet"]; kinds: claude, codex, agy
@@ -75,6 +77,8 @@ EDITABLE_KEYS = (
     "SLIDES_AFTER_CHECKPOINT",
     "BRIEFING_AFTER_CHECKPOINT",
     "BRIEFING_MODEL",
+    "ADVISOR_MODEL",
+    "DATAVIZ_MODEL",
     "HEADLESS_REVIEWERS",
     "ISOLATE_LEAD_TEAM",
     "TEAM_LOCAL_REPLAN",
@@ -143,8 +147,57 @@ def editable_config() -> dict:
         "exists": config_file().exists(),
         "values": {k: g[k] for k in EDITABLE_KEYS},
         "defaults": {k: _DEFAULT_SETTINGS[k] for k in EDITABLE_KEYS},
-        "choices": {"BRIEFING_MODEL": model_choices},
+        "choices": {
+            "BRIEFING_MODEL": model_choices,
+            "ADVISOR_MODEL": model_choices,
+            "DATAVIZ_MODEL": model_choices,
+        },
     }
+
+
+def available_chat_models() -> list:
+    """Return configured CHAT_MODELS entries with live availability on PATH."""
+    g = globals()
+    out = []
+    for m in g.get("CHAT_MODELS") or []:
+        kind = str(m.get("kind", ""))
+        name = str(m.get("name") or kind)
+        out.append({
+            "name": name,
+            "kind": kind,
+            "args": list(m.get("args") or []),
+            "ok": kind in ("claude", "codex", "agy") and bool(shutil.which(kind)),
+        })
+    return out
+
+
+def resolve_model_setting(key: str, override: str = "") -> tuple:
+    """Resolve a model setting (BRIEFING_MODEL / ADVISOR_MODEL / DATAVIZ_MODEL) against CHAT_MODELS.
+    Reads herdr_loop_config.py live so Settings edits apply immediately even to running processes.
+    Returns (model_dict_or_None, configured_name, effective_name, models_list).
+    """
+    configured = str(globals().get(key) or "")
+    cf = config_file()
+    if cf.exists():
+        try:
+            ns: dict = {}
+            exec(compile(cf.read_text(), str(cf), "exec"), ns)
+            if key in ns:
+                configured = str(ns[key] or "")
+        except Exception:
+            pass
+    want = str(override or configured or "").strip()
+    models = available_chat_models()
+    chosen = None
+    if want:
+        for m in models:
+            if m["name"] == want or m["kind"] == want:
+                chosen = m
+                break
+    if chosen is None and not want:
+        chosen = next((m for m in models if m["ok"]), models[0] if models else None)
+    eff = chosen["name"] if chosen else (want or "none")
+    return chosen, configured, eff, models
 
 
 def _coerce_setting(key: str, val):
@@ -183,11 +236,11 @@ def _coerce_setting(key: str, val):
         return items
     if isinstance(default, str):
         s = str(val or "").strip()
-        if key == "BRIEFING_MODEL":
+        if key in ("BRIEFING_MODEL", "ADVISOR_MODEL", "DATAVIZ_MODEL"):
             valid = {""} | {str(m.get("name") or m.get("kind") or "") for m in (globals().get("CHAT_MODELS") or [])} \
                 | {str(m.get("kind") or "") for m in (globals().get("CHAT_MODELS") or [])}
             if s not in valid:
-                raise ValueError(f"unknown briefing model '{s}'")
+                raise ValueError(f"unknown model '{s}' for {key}")
         return s
     raise ValueError(f"unsupported setting '{key}'")
 

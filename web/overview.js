@@ -27,12 +27,53 @@ function resetBriefing() {
   clearTimeout(brPoll); BR = null; brSig = ""; brRepo = null;
   const el = $("#briefing-slot"); if (el) el.innerHTML = "";
 }
+function splitBriefText(text) {
+  const s = String(text || "").trim();
+  const re = /(^|\n)#{2,3}[ \t]+Big picture[^\n]*\n([\s\S]*?)(?=\n#{2,3}[ \t]+|$)/i;
+  const m = re.exec(s);
+  if (m) {
+    const before = s.slice(0, m.index).trim();
+    const after = s.slice(m.index + m[0].length).trim();
+    return {lead: before, bigPic: m[2].trim(), rest: after};
+  }
+  const h = /(^|\n)#{2,3}[ \t]+/.exec(s);
+  if (h && h.index > 0) return {lead: s.slice(0, h.index).trim(), bigPic: "", rest: s.slice(h.index).trim()};
+  return {lead: "", bigPic: "", rest: s};
+}
+function fallbackContextHtml(ctx, olderBrief = false) {
+  if (!ctx) return "";
+  const sents = [];
+  const work = (ctx.work || []).filter(w => w.title);
+  if (work.length) {
+    const bits = work.map(w => {
+      const ms = w.milestone ? ` toward <button class="link" data-xms="${esc(w.milestone)}">${esc(w.milestone)}</button>` : "";
+      const why = w.summary ? ` (${mdInline(w.summary.replace(/\.$/, ""))})` : "";
+      return `<strong>${esc(w.title)}</strong>${ms}${why}`;
+    });
+    sents.push(`Right now, active work is focused on ${bits.join(" and ")}.`);
+  }
+  const ms = ctx.milestones || [];
+  if (ms.length) {
+    const bits = ms.map(m => {
+      const prog = m.total ? `, ${m.met}/${m.total} criteria met` : "";
+      const detail = m.stands || m.objective;
+      return `<button class="link" data-xms="${esc(m.id)}">${esc(m.id)}</button> (${esc(m.title)}${esc(prog)})${detail ? ` — ${mdInline(detail.replace(/\.$/, ""))}` : ""}`;
+    });
+    sents.push(`${work.length ? "That immediate work feeds into" : "Current focus is"} ${bits.join("; ")}.`);
+  }
+  if (ctx.question) {
+    sents.push(`Clearing this stage enables the broader scientific objective: ${mdInline(ctx.question)}`);
+  }
+  if (!sents.length) return "";
+  return `<p>${sents.join(" ")}</p>` + (olderBrief ? `<p class="hint">Click <strong>Refresh</strong> to generate a full narrative connection tailored to the latest progress.</p>` : "");
+}
 function renderBriefing() {
   const slot = $("#briefing-slot"); if (!slot) return;
   const b = BR && BR.brief;
   const hasText = !!(b && b.text);
   if (!BR || (!BR.has_activity && !hasText && !BR.busy)) { slot.innerHTML = ""; return; }
   const open = store.get("briefOpen:" + SEL, true);
+  const ctxOpen = store.get("briefCtxOpen:" + SEL, false);
   const modelLbl = BR.busy ? (BR.busy_model || BR.model_effective || "model")
     : (hasText ? (b.model || BR.model_effective || "") : (BR.model_effective || ""));
   const metaBits = [];
@@ -52,13 +93,26 @@ function renderBriefing() {
     : `<button type="button" class="quiet" data-brief-refresh="1"${BR.model_ok ? "" : " disabled"}>${hasText ? "Refresh" : "Generate brief"}</button>`
       + (hasText ? `<button type="button" class="quiet" data-ask="briefing" data-askid="briefing">Ask Advisor</button>` : "");
   const errNote = (b && (b.last_error || b.error)) ? `<div class="hint br-err">Last update issue: ${esc(b.last_error || b.error)}</div>` : "";
+  const ctx = BR.context || {};
+  const ctxHint = (ctx.milestones || []).length
+    ? ` — ${(ctx.milestones || []).map(m => `${m.id}: ${m.title}`).join(", ")}`
+    : " — how this connects to the objective and active milestone";
   let bodyHtml;
   if (hasText) {
-    bodyHtml = `<div class="prose br-md">${md(b.text)}</div>${errNote}`;
+    const parts = splitBriefText(b.text);
+    const ctxInner = parts.bigPic ? md(parts.bigPic) : fallbackContextHtml(ctx, true);
+    const ctxBlock = ctxInner
+      ? `<details class="br-ctx" id="br-ctx"${ctxOpen ? " open" : ""}><summary>Big picture<span class="hint">${esc(ctxHint)}</span></summary><div class="prose br-ctx-body">${ctxInner}</div></details>`
+      : "";
+    bodyHtml = `${parts.lead ? `<div class="prose br-md br-lead">${md(parts.lead)}</div>` : ""}${ctxBlock}${parts.rest ? `<div class="prose br-md">${md(parts.rest)}</div>` : ""}${errNote}`;
   } else if (BR.busy) {
     bodyHtml = `<p class="hint">Synthesizing recent progress, sticking points, overruled reviewer concerns, and next steps with <strong>${esc(modelLbl)}</strong>…</p>`;
   } else {
-    bodyHtml = `${BR.latest_digest ? `<p class="br-dig">${esc(BR.latest_digest)}</p>` : ""}
+    const ctxInner = fallbackContextHtml(ctx);
+    const ctxBlock = ctxInner
+      ? `<details class="br-ctx" id="br-ctx"${ctxOpen ? " open" : ""}><summary>Big picture<span class="hint">${esc(ctxHint)}</span></summary><div class="prose br-ctx-body">${ctxInner}</div></details>`
+      : "";
+    bodyHtml = `${BR.latest_digest ? `<p class="br-dig">${esc(BR.latest_digest)}</p>` : ""}${ctxBlock}
       <p class="hint">No synthesized brief yet. Click <strong>Generate brief</strong> for a candid summary of recent progress, sticking points, overruled reviewer concerns, and what's coming next${BR.auto_refresh ? " (auto-refreshes after each checkpoint)" : ""}.</p>${errNote}`;
   }
   const preview = (hasText && b.headline) ? `<div class="br-preview">${esc(b.headline)}</div>` : "";
@@ -67,7 +121,21 @@ function renderBriefing() {
      <span class="br-acts">${actions}</span></summary>
     <div class="br-body">${bodyHtml}</div></details>${preview}</section>`;
   const det = $("#br-det");
-  if (det) det.ontoggle = () => store.set("briefOpen:" + SEL, det.open);
+  if (det) {
+    if (det.open) det.dataset.termsMarked = "1";
+    det.ontoggle = () => {
+      store.set("briefOpen:" + SEL, det.open);
+      if (det.open && !det.dataset.termsMarked) { det.dataset.termsMarked = "1"; markTerms(det); }
+    };
+  }
+  const cdet = $("#br-ctx");
+  if (cdet) {
+    if (cdet.open) cdet.dataset.termsMarked = "1";
+    cdet.ontoggle = () => {
+      store.set("briefCtxOpen:" + SEL, cdet.open);
+      if (cdet.open && !cdet.dataset.termsMarked) { cdet.dataset.termsMarked = "1"; markTerms(cdet); }
+    };
+  }
   markTerms(slot);
 }
 
