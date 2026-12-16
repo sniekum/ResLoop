@@ -368,25 +368,37 @@ class CardsMixin:
             L += ["## The human asked for these changes"] + ["> " + r.replace("\n", "\n> ") + "\n" for r in requests]
         kit = rules_dir() / "slides-kit.html"
         L += ["## The deck's format",
-              f"- One HTML file: `{R(self.p.deck)}`. Write it in place. It holds only `<section class=\"slide\">` "
-              "elements, one per slide, not a whole page: no `<html>`, `<head>` or `<style>`.",
-              f"- `{R(kit)}` shows every building block, with examples: cards, boxes, flows of steps, callouts, "
-              "takeaway notes, big numbers, bars against a target, tables, claim status chips, Predict->Observe->Explain "
-              "(`.poe`, `.surprise`), research trajectory timelines (`.traj`), and drawings. Read it "
-              "before you write, and use its classes only: the app drops any other class, every `style` except the "
-              "kit's `--v` and `--t` values, and anything active (scripts, event handlers, forms, frames).",
-              "- Each slide has an `<h2>` title, unique in the deck (the app tracks what changed by title), and "
+              f"- One HTML file: `{R(self.p.deck)}`. Write it in place. It holds only `<section class=\"slide\" "
+              "data-section=\"...\">` elements, one per slide, not a whole page: no `<html>`, `<head>` or `<style>`.",
+              "- **Required slide categories (`data-section`):** put `data-section=\"main\"` (Main Story), "
+              "`data-section=\"method\"` (Technical Explanations), `data-section=\"progress\"` (Progress & Experiments), "
+              "`data-section=\"upcoming\"` (Upcoming Work), or `data-section=\"appendix\"` (optional Appendix) on EVERY "
+              "`<section class=\"slide\">` (or `data-section=\"slug:Label\"` for a specialized category). Start each new "
+              "category with a section divider slide (`<section class=\"slide divider teal|sage|amber|slate\" "
+              "data-section=\"...\">`) so transitions between narrative overview, technical explanations, experiments, "
+              "and upcoming work are unmistakable. If the existing deck lacks `data-section` categories or dividers, "
+              "upgrade it into this structure now.",
+              f"- `{R(kit)}` shows every building block, with examples: section dividers (`.divider`), cards, boxes, "
+              "flows of steps, callouts, takeaway notes, big numbers, bars against a target, tables, claim status chips, "
+              "Predict->Observe->Explain (`.poe`, `.surprise`), research trajectory timelines (`.traj`), and drawings. "
+              "Read it before you write, and use its classes only: the app drops any other class, every `style` except "
+              "the kit's `--v` and `--t` values, every `data-*` attribute except `data-section`, and anything active "
+              "(scripts, event handlers, forms, frames).",
+              "- Each content slide has an `<h2>` title, unique in the deck (the app tracks what changed by title), and "
               "usually a `<p class=\"sub\">` subtitle under it. The first slide is the cover, `<section "
-              "class=\"slide cover\">`, titled by its `<h1>`. The app adds the footer and slide numbers.",
+              "class=\"slide cover\" data-section=\"main\">`, titled by its `<h1>`. Section dividers use `<section "
+              "class=\"slide divider ...\">` with a `<div class=\"band\">` and `<h1>`. The app adds the category badge, "
+              "footer, and slide numbers.",
               "- A slide is a fixed 1280×720 page and nothing scrolls. If a slide is too full, the app shrinks its "
-              "text, and past a point it shows a warning: split it or cut it rather than cram it.",
+              "text, and past a point it shows a warning: split it into two clean slides rather than cram it.",
               "- Math: `$...$` inline and `$$...$$` for a displayed equation, in LaTeX. Write `&lt;`, `&gt;` and "
               "`&amp;` for <, > and & in text and math.",
               "- Drawings: inline `<svg>` with a `viewBox`, using the palette's colors. Give markers ids unique to "
               "their slide. Figures: `<img src=\"/path/in/the/repository.png\">` for an image already in the "
               "repository, by its path from the repository root; images from the web aren't shown.",
               "- Link a milestone as `<a href=\"#M2\">M2</a>` and a claim as `<a href=\"#claim-base-acc\">…</a>`: "
-              "in the app they open the Explorer.",
+              "in the app they open the Explorer. Keep claim links selective (at most 1–2 per slide, never inline "
+              "claim-pill spam).",
               "- Change nothing else: not the record, not the code, and don't commit.", ""]
         if self.p.deck_md.exists() and mtime(self.p.deck_md) > mtime(self.p.deck):
             L += [f"**The deck was Markdown until now** (`{R(self.p.deck_md)}`). Build the HTML deck from the record "

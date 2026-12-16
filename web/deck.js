@@ -5,7 +5,7 @@
 // get a prefix so they can't clash with the page's. Then KaTeX draws $…$ math from plain text, and links and images
 // go through fixLinks (render.js), as in Markdown.
 
-const DECK_CLASSES = new Set(("slide cover band kicker sub lead small muted center mono cols top middle w2-1 w1-2 w3-2 " +
+const DECK_CLASSES = new Set(("slide cover divider band kicker sub lead small muted center mono cols top middle w2-1 w1-2 w3-2 " +
   "w2-3 stack row card box fill pill solid callout note flow down tight steps now done stats stat meter chip supported " +
   "proposed contested refuted retracted active planned blocked dropped navy teal sage amber crimson plum slate c-navy " +
   "c-teal c-sage c-amber c-crimson c-plum c-slate num hl poe surprise traj").split(" "));
@@ -15,17 +15,44 @@ const DECK_PURIFY = {
   FORBID_TAGS: [...PURIFY.FORBID_TAGS, "foreignObject", "use", "image", "feImage", "animate", "animateMotion",
                 "animateTransform", "set", "script"],
   FORBID_ATTR: ["tabindex", "accesskey", "autofocus", "srcset", "formaction", "ping", "xlink:href"],
+  ADD_ATTR: ["data-section"],
   ALLOW_DATA_ATTR: false, SANITIZE_NAMED_PROPS: true, RETURN_DOM_FRAGMENT: true,
 };
+const SLIDE_SECTIONS = {
+  main:     {key: "main",     label: "Main Story",             color: "navy"},
+  method:   {key: "method",   label: "Technical Explanations", color: "teal"},
+  progress: {key: "progress", label: "Progress & Experiments", color: "sage"},
+  upcoming: {key: "upcoming", label: "Upcoming Work",          color: "amber"},
+  appendix: {key: "appendix", label: "Appendix",               color: "slate"},
+};
+const SLIDE_SECTION_ALIAS = {
+  story: "main", overview: "main", intro: "main", summary: "main",
+  technical: "method", tech: "method", approach: "method", background: "method",
+  experiments: "progress", results: "progress", evidence: "progress", findings: "progress",
+  future: "upcoming", roadmap: "upcoming", next: "upcoming", plan: "upcoming",
+  extra: "appendix", backup: "appendix",
+};
+function parseSlideSection(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return null;
+  const colon = s.indexOf(":");
+  const head = (colon >= 0 ? s.slice(0, colon) : s).trim();
+  const customLabel = colon >= 0 ? s.slice(colon + 1).trim() : "";
+  const slug = head.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  const canon = SLIDE_SECTIONS[slug] || SLIDE_SECTIONS[SLIDE_SECTION_ALIAS[slug]];
+  if (canon) return customLabel ? {...canon, label: customLabel} : canon;
+  return {key: slug || "other", label: customLabel || head, color: "plum"};
+}
 function deckAttr(data) {   // called from render.js's attribute hook while a deck is sanitized
   if (data.attrName === "class")   // "k-" keeps the kit's classes apart from the app's own
     data.attrValue = data.attrValue.split(/\s+/).filter(c => DECK_CLASSES.has(c)).map(c => "k-" + c).join(" ");
   else if (data.attrName === "style") data.attrValue = data.attrValue.split(";").filter(d => DECK_STYLE.test(d)).join(";");
+  else if (data.attrName === "data-section") data.attrValue = String(data.attrValue || "").replace(/[^\w\s:&/-]/g, "").trim().slice(0, 60);
   else if (/url\(\s*#/.test(data.attrValue)) data.attrValue = data.attrValue.replace(/url\(\s*#([\w-]+)\s*\)/g, "url(#user-content-$1)");
 }
 
 let deckCache = {html: null, slides: []};
-function deckSlides(html) {   // [{title, sec}]: the deck's slides, sanitized; titles as split_slides() gives them
+function deckSlides(html) {   // [{title, sec, section, divider}]: the deck's slides, sanitized; titles as split_slides() gives them
   if (deckCache.html === html) return deckCache.slides;
   DECK_SANITIZING = true;
   let frag;
@@ -33,7 +60,12 @@ function deckSlides(html) {   // [{title, sec}]: the deck's slides, sanitized; t
   const slides = [...frag.querySelectorAll("section")].filter(s => !s.parentElement || !s.parentElement.closest("section"))
     .map((sec, i) => {
       const h = sec.querySelector("h1, h2");
-      return {title: (h && h.textContent.replace(/\s+/g, " ").trim()) || `Slide ${i + 1}`, sec};
+      return {
+        title: (h && h.textContent.replace(/\s+/g, " ").trim()) || `Slide ${i + 1}`,
+        sec,
+        section: parseSlideSection(sec.getAttribute("data-section")),
+        divider: sec.classList.contains("k-divider"),
+      };
     });
   deckCache = {html, slides};
   return slides;
@@ -65,17 +97,30 @@ function deckMath(root) {
   }
 }
 
-// One slide as a page: {title, sec} -> a .dstage holding the .dpage. foot: the footer's text.
+// One slide as a page: {title, sec, section, divider} -> a .dstage holding the .dpage. foot: the footer's text.
 function deckStage(slide, {repo, n, total, foot}) {
-  const sec = slide.sec.cloneNode(true), cover = sec.classList.contains("k-cover");
+  const sec = slide.sec.cloneNode(true);
+  const cover = sec.classList.contains("k-cover"), divider = sec.classList.contains("k-divider");
+  const divColor = ["navy", "teal", "sage", "amber", "crimson", "plum", "slate"].find(c => sec.classList.contains("k-" + c))
+    || (slide.section && slide.section.color) || "navy";
   fixLinks(sec, repo, "");   // while it's still in DOMPurify's inert document: an image loads as soon as the page adopts it
   const page = document.createElement("div"), head = document.createElement("div"), body = document.createElement("div");
-  page.className = "dpage" + (cover ? " cover" : "");
-  head.className = "dhead"; body.className = "dbody";
-  const h = !cover && [...sec.children].find(e => e.tagName === "H2" || e.tagName === "H1");
+  page.className = "dpage" + (cover ? " cover" : divider ? ` divider div-${divColor}` : "");
+  head.className = "dhead" + (slide.section ? ` sec-${slide.section.color}` : "");
+  body.className = "dbody";
+  const h = !cover && !divider && [...sec.children].find(e => e.tagName === "H2" || e.tagName === "H1");
   if (h) {
+    const row = document.createElement("div");
+    row.className = "dhead-row";
     const title = document.createElement("h2"), sub = h.nextElementSibling;
-    title.append(...h.childNodes); h.remove(); head.append(title);
+    title.append(...h.childNodes); h.remove(); row.append(title);
+    if (slide.section) {
+      const tag = document.createElement("span");
+      tag.className = `dsec-tag sec-${slide.section.color}`;
+      tag.textContent = slide.section.label;
+      row.append(tag);
+    }
+    head.append(row);
     if (sub && sub.classList.contains("k-sub")) head.append(sub);
   }
   body.append(...sec.childNodes);

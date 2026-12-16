@@ -246,21 +246,17 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-// ── Settings Dialog (edits herdr_loop_config.py safely) ──
+// ── Settings Dialog (edits herdr_loop_config.py safely; model selection lives inline on each surface) ──
+const MODEL_SETTING_KEYS = new Set(["BRIEFING_MODEL", "ADVISOR_MODEL", "DATAVIZ_MODEL", "PLAIN_MODEL", "PLAIN_REVIEW_MODEL"]);
 const SETTING_META = {
   MAX_TEAMS: ["Max parallel teams", "1–8 workstreams running in parallel worktrees"],
   CHECKPOINT_EVERY: ["Steps per checkpoint", "Steps per team between scheduled checkpoints"],
   TRIGGER_SINGLE_REVIEWER_CHANGES: ["Single-reviewer churn trigger", "Consecutive CHANGES from one reviewer before calling an early checkpoint"],
   SLIDES_AFTER_CHECKPOINT: ["Update slides after checkpoints", "Run the reporter automatically after every checkpoint"],
   BRIEFING_AFTER_CHECKPOINT: ["Auto-refresh Project Brief after checkpoints", "Synthesize recent progress, sticking points, and next steps after each checkpoint"],
-  BRIEFING_MODEL: ["Project Brief model", "Independent read-only model used to write the Project Brief (takes effect immediately)"],
-  ADVISOR_MODEL: ["Research Advisor model", "Read-only model used for Research Advisor Q&A and objective/milestone drafting (takes effect immediately)"],
-  DATAVIZ_MODEL: ["DataViz model", "Read-only model used to build DataViz charts and interactive visual explainers (takes effect immediately)"],
   PLAIN_AFTER_CHECKPOINT: ["Plain words in the Explorer after checkpoints", "After each checkpoint, rewrite the parts of the record that changed in plain words, and have a second model check them"],
-  PLAIN_MODEL: ["Plain words model", "Read-only model that writes the Explorer's plain-words versions of milestones, findings, claims and evidence (takes effect immediately)"],
-  PLAIN_REVIEW_MODEL: ["Plain words reviewer", "A second read-only model that checks each plain-words version for clarity, and that a newcomer could answer basic questions from it (takes effect immediately)"],
   HEADLESS_REVIEWERS: ["Headless reviewers (beta)", "Run step/checkpoint reviews via codex exec / claude -p instead of herdr panes"],
-  ISOLATE_LEAD_TEAM: ["Isolate team t1 in worktree", "Keep your main checkout clean by giving t1 its own worktree too (new runs)"],
+  ISOLATE_LEAD_TEAM: ["Isolate Team 1 in worktree", "Keep your main checkout clean by giving Team 1 its own worktree too (new runs)"],
   TEAM_LOCAL_REPLAN: ["Local replan for finished teams", "Replan a finished team immediately while another team is on a long wait/turn"],
   SHARE_INTO_TEAMS: ["Shared folders / globs", "Comma-separated top-level folders or globs linked into team worktrees (e.g. data, .venv*, models)"],
   TYPING_HOLD_SEC: ["Terminal typing hold (sec)", "Pause loop tasks for an agent this long after you type in its terminal"],
@@ -275,7 +271,7 @@ async function openSettings() {
   if (!r || !r.values) { body.innerHTML = `<div class="hint">Couldn't load settings.</div>`; return; }
   $("#settings-path").innerHTML = `Saved to <code>${esc(r.file)}</code>. Changes apply to new runs (or after restarting a running loop).`;
   const choices = r.choices || {};
-  body.innerHTML = Object.entries(r.values).map(([k, v]) => {
+  body.innerHTML = Object.entries(r.values).filter(([k]) => !MODEL_SETTING_KEYS.has(k)).map(([k, v]) => {
     const [lbl, help] = SETTING_META[k] || [k, ""];
     if (choices[k]) {
       const opts = choices[k].map(c => `<option value="${esc(c.value)}"${c.value === v ? " selected" : ""}${c.ok === false && c.value !== v ? " disabled" : ""}>${esc(c.label)}</option>`).join("");
@@ -306,6 +302,7 @@ $("#settings-form")?.addEventListener("submit", async (e) => {
   if (r.ok) {
     $("#settings-dlg").close(); toast("Settings saved");
     if (VIEW === "overview") loadBriefing(true);
+    if (VIEW === "explorer") loadExplorer(true);
     if (VIEW === "viz" && typeof loadViz === "function") loadViz(true);
     if (chOpen) loadChat();
     if (typeof RE !== "undefined" && RE) loadRecordChat();
@@ -431,7 +428,6 @@ function renderProject() {
   if (ST.running) { startSig = ""; renderDash(ST.state); } else { $("#requests").hidden = true; $("#reqs").innerHTML = ""; if (!SNAP) renderStart(ST.setup); }
   if (VIEW === "agents") renderAgents();
   if (VIEW === "explorer" && xpRepo !== SEL) loadExplorer(true);
-  else if (VIEW === "explorer" && XP && XP.on) syncExplorerTriggers();
   if (VIEW === "slides" && slRepo !== SEL) loadSlides(true);
   if (VIEW === "viz" && typeof vzRepo !== "undefined" && vzRepo !== SEL) loadViz(true);
   if (VIEW === "code" && typeof cdRepo !== "undefined" && cdRepo !== SEL) loadCodeTree(true);
@@ -464,6 +460,7 @@ if (SNAP && typeof DecompressionStream === "undefined") {   // the snapshot's da
   setView(VIEW); setChatOpen(false); refreshAll();
 } else if (PRINT.get("print") === "slides") printDeck(PRINT.get("repo") || "");
 else {
+  ensureModels();
   setView(VIEW); setChatOpen(chOpen); refreshAll();
   setInterval(() => { if (!window.SSE_OK) refreshAll(); }, 3000);
   setInterval(() => { if (!window.SSE_OK) refreshProject(); }, 2000);

@@ -417,8 +417,24 @@ def unit(code: Path) -> None:
     check("MAX_TEAMS" in cfg_before["values"] and "HEADLESS_REVIEWERS" in cfg_before["values"]
           and "BRIEFING_AFTER_CHECKPOINT" in cfg_before["values"] and "BRIEFING_MODEL" in cfg_before["values"]
           and "ADVISOR_MODEL" in cfg_before["values"] and "DATAVIZ_MODEL" in cfg_before["values"]
-          and {"BRIEFING_MODEL", "ADVISOR_MODEL", "DATAVIZ_MODEL"} <= set((cfg_before.get("choices") or {}).keys()),
+          and {"BRIEFING_MODEL", "ADVISOR_MODEL", "DATAVIZ_MODEL"} <= set((cfg_before.get("choices") or {}).keys())
+          and bool(cfg_before.get("model_groups")),
           "editable_config exposes safe settings including Project Brief, Advisor, and DataViz model choices")
+    # concrete '<kind>:<model_id>' resolution & validation
+    check(H._config._coerce_setting("ADVISOR_MODEL", "agy:claude-opus-5-5-high") == "agy:claude-opus-5-5-high"
+          and H._config._coerce_setting("BRIEFING_MODEL", "claude:opus") == "claude:opus"
+          and H._config._coerce_setting("DATAVIZ_MODEL", "Codex") == "Codex",
+          "_coerce_setting accepts both concrete <kind>:<model_id> specs and legacy CLI names")
+    bad_spec_err = False
+    try:
+        H._config._coerce_setting("ADVISOR_MODEL", "agy:bad;rm -rf /")
+    except ValueError:
+        bad_spec_err = True
+    check(bad_spec_err, "_coerce_setting rejects unsafe model IDs")
+    m_con, _, eff_con, _ = H._config.resolve_model_setting("ADVISOR_MODEL", "claude:sonnet")
+    check(m_con and m_con["kind"] == "claude" and m_con["spec"] == "claude:sonnet"
+          and m_con["args"][-2:] == ["--model", "sonnet"] and "Sonnet" in eff_con,
+          f"resolve_model_setting injects --model for concrete specs ({m_con})")
     try:
         H._config.update_user_config({"SHARE_INTO_TEAMS": ["../escape"]})
         bad_cfg = False
@@ -731,6 +747,15 @@ def unit(code: Path) -> None:
                   "the Explorer gets every piece's plain words")
             calls.clear()
             check(PL.generate_plain(repo, call=fake)["written"] == 0 and not calls, "nothing changed, so nothing is rewritten")
+            res_force = PL.generate_plain(repo, call=fake, force=True)
+            check(res_force["ok"] and res_force["written"] == 4 and len(calls) >= 2,
+                  f"force=True rewrites every piece from scratch even when hashes match ({res_force})")
+            check(PL.strip_status_prefix("Supported. Three seeds agree.") == "Three seeds agree."
+                  and PL.strip_status_prefix("Met — all tests pass.") == "All tests pass."
+                  and PL.strip_status_prefix("Supported.") == ""
+                  and PL.strip_status_prefix("Three seeds agree.") == "Three seeds agree.",
+                  "strip_status_prefix removes redundant leading status words without harming normal prose")
+            calls.clear()
             rv["claims"]["c2"]["statement"] = "It's stable across three seeds."
             v = PL.plain_view(repo, rv)
             check(v["stale"] == 1 and "cl:c2" not in v["items"] and "cl:c1" in v["items"],
@@ -1163,7 +1188,7 @@ def run_with_record(tmp: Path, code: Path, py: str) -> None:
           f"the reporter made a deck and updated it after checkpoints ({len(vs)} versions)")
     starts = [c for c in r.calls() if c.get("cmd") == "agent start" and c["args"][0].endswith("-reporter")]
     check(len(starts) == 1 and "agy" in starts[0]["args"], "the reporter is one agent, of the configured kind")
-    check(text(rd / "slides" / "deck.html").startswith('<section class="slide cover">')
+    check(text(rd / "slides" / "deck.html").startswith('<section class="slide cover"')
           and "research/slides/deck.html" in r.git("log", "--name-only", "--format=", "--", "research/slides")
           and (p / ".herdr-loop" / "slides" / "versions" / "v001.html").exists(),
           "the deck is HTML, with its versions, and it's committed with the record")

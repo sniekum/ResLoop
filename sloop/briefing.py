@@ -46,8 +46,8 @@ executive-grade briefing. Use this exact structure:
      milestone forward. 1–2 sentences.
    - `**Current work:**` what the team did most recently and what it's doing next, and how that serves the subgoal.
      1–2 sentences.
-   When several teams are active, give each its own `**Current subgoal (team t2):**` and
-   `**Current work (team t2):**` paragraphs, after the milestone they serve; if they serve different milestones,
+   When several teams are active, give each its own `**Current subgoal (Team 2):**` and
+   `**Current work (Team 2):**` paragraphs, after the milestone they serve; if they serve different milestones,
    repeat the three parts for each milestone.
 3. `### Recent progress` — 2–4 concrete bullets on what was accomplished scientifically and technically. Ground
    abstract ideas in the project's concrete running examples (from `OBJECTIVE.md` when present), reference milestones

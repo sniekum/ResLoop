@@ -217,25 +217,25 @@ def sh(*cmd):
 
 
 DEFAULT = {"STATUS": "STEP_DONE", "VERDICT": "OK", "ASSESSMENT": "ON_TRACK", "PLAN": "CONTINUE", "DECK": "UPDATED"}
-DECK = """<section class="slide cover">
+DECK = """<section class="slide cover" data-section="main">
   <div class="band"><p class="kicker">Research briefing</p><h1>The question</h1>
     <p class="sub">Does the new loss $\\mathcal{L}_{new}$ beat the baseline on held-out data?</p></div>
   <p>See <a href="#M1">M1</a>.</p>
 </section>
 
-<section class="slide">
+<section class="slide" data-section="method">
   <h2>How it works</h2>
   <p class="sub">From data to a verdict</p>
   <div class="flow"><div class="box teal"><h3>Data</h3></div><div class="box navy"><h3>Model</h3></div><div class="box sage"><h3>Better?</h3></div></div>
   <svg viewBox="0 0 200 40"><defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z"/></marker></defs><line x1="10" y1="20" x2="190" y2="20" stroke="#087F8C" marker-end="url(#arr)"/></svg>
 </section>
 
-<section class="slide">
+<section class="slide" data-section="progress">
   <h2>Where things stand</h2>
   <ul><li>Update {n}.</li><li>The baseline claim <a href="#claim-base-acc">base-acc</a> is in the record.</li></ul>
 </section>
 
-<section class="slide">
+<section class="slide" data-section="progress">
   <h2>The numbers</h2>
   <div class="cols">
     <table><thead><tr><th>Method</th><th class="num">Accuracy</th></tr></thead>
@@ -244,7 +244,7 @@ DECK = """<section class="slide cover">
   </div>
 </section>
 
-<section class="slide">
+<section class="slide" data-section="upcoming">
   <h2>Roadmap</h2>
   <div class="flow"><div class="box"><a href="#M1">M1</a><h3>A trustworthy baseline</h3></div><div class="box"><a href="#M2">M2</a><h3>An ablation</h3></div></div>
 </section>
@@ -279,9 +279,9 @@ if m:
         asks = re.findall(r"^> (.*)$", card.split("## The human asked for these changes", 1)[1], re.M) \
             if "## The human asked for these changes" in card else []
         old = (cwd / deckp).read_text() if (cwd / deckp).exists() else ""
-        prev = re.search(r"(?s)<section class=\"slide\">\s*<h2>Your request</h2>.*?</section>", old)
+        prev = re.search(r"(?s)<section class=\"slide\"[^>]*>\s*<h2>Your request</h2>.*?</section>", old)
         if asks or prev:
-            deck += ("\n<section class=\"slide\">\n  <h2>Your request</h2>\n  <ul>" + "".join(f"<li>{x}</li>" for x in asks)
+            deck += ("\n<section class=\"slide\" data-section=\"upcoming\">\n  <h2>Your request</h2>\n  <ul>" + "".join(f"<li>{x}</li>" for x in asks)
                      + "</ul>\n</section>\n") if asks else "\n" + prev.group(0) + "\n"
         write(deckp, deck)
         logcall({"event": "deck", "n": n, "asks": asks, "fresh": "Fresh context" in card})

@@ -823,18 +823,18 @@ def chat_call(repo: Path, key: str, m: dict, prompt: str, session: str) -> tuple
     return text, sid, err
 
 
-def chat_reply(repo: Path, tid: str, model: str) -> None:
+def chat_reply(repo: Path, tid: str, chosen: dict) -> None:
     """Runs in a thread: asks the model, then stores its reply."""
     key = f"{H.loop_key(repo)}/{tid}"
+    sess_key = str(chosen.get("spec") or chosen.get("name") or chosen.get("kind") or "")
     text, sid, err = "", "", ""
     try:
-        m = next(x for x in H.CHAT_MODELS if str(x.get("name") or x.get("kind")) == model)
         with CHAT_LOCK:
             th = chat_thread(chat_load(repo), tid)
-        session = th["sessions"].get(model, "")
-        text, sid, err = chat_call(repo, key, m, chat_prompt(th, not session, repo), session)
+        session = th["sessions"].get(sess_key, "")
+        text, sid, err = chat_call(repo, key, chosen, chat_prompt(th, not session, repo), session)
         if session and not text and err != "Stopped.":  # the tool may have cleaned the session up: start a new one
-            text, sid, err = chat_call(repo, key, m, chat_prompt(th, True, repo), "")
+            text, sid, err = chat_call(repo, key, chosen, chat_prompt(th, True, repo), "")
     except Exception as e:
         log_error(traceback.format_exc())
         err = f"error: {e}"
@@ -848,7 +848,7 @@ def chat_reply(repo: Path, tid: str, model: str) -> None:
         if th:
             th["msgs"][-1].update(text=body, drafts=drafts, busy=False, error="" if text else err, t=time.time())
             if sid:
-                th["sessions"][model] = sid
+                th["sessions"][sess_key] = sid
             chat_save(repo, d)
         CHAT_RUNS.pop(key, None)
 
@@ -882,7 +882,7 @@ def chat_post(repo: Path, body: dict) -> dict:
         if not text:
             return {"ok": False, "msg": "Write a question first."}
         if not chosen or not chosen.get("ok"):
-            return {"ok": False, "msg": f"{eff_name or 'That model'} isn't available: its command wasn't found (check Settings)."}
+            return {"ok": False, "msg": f"{eff_name or 'That model'} isn't available: its CLI command wasn't found."}
         model = chosen["name"]
         with CHAT_LOCK:
             d = chat_load(repo)
@@ -918,7 +918,7 @@ def chat_post(repo: Path, body: dict) -> dict:
             d[cur] = th["id"]
             chat_save(repo, d)
             CHAT_RUNS[f"{key}/{th['id']}"] = {"proc": None, "stopped": False}
-        threading.Thread(target=chat_reply, args=(repo, th["id"], model), daemon=True).start()
+        threading.Thread(target=chat_reply, args=(repo, th["id"], dict(chosen)), daemon=True).start()
         return {"ok": True, "thread": th["id"]}
     if op == "stop":
         with CHAT_LOCK:
@@ -1448,7 +1448,7 @@ def record_payload(repo: Path) -> dict:
 
 
 def plain_post(repo: Path, body: dict) -> dict:
-    """Start or stop writing the Explorer's plain words for the pieces whose record text changed."""
+    """Start (incremental 'refresh' or full from-scratch 'rewrite') or stop writing the Explorer's plain words."""
     op = str(body.get("op") or "")
     key = H.loop_key(repo)
     if op == "stop":
@@ -1460,23 +1460,38 @@ def plain_post(repo: Path, body: dict) -> dict:
         if p and p.poll() is None:
             kill_group(p, signal.SIGTERM)
         return {"ok": True}
-    if op != "refresh":
+    if op not in ("refresh", "rewrite"):
         return {"ok": False, "msg": "unknown op"}
-    if not H.plain_models()[0]:
+    force = op == "rewrite"
+    writer, reviewer = H.plain_models()
+    if not writer:
         return {"ok": False, "msg": "No model is installed to write the plain words. Choose one in Settings."}
     with PLAIN_LOCK:
         if key in PLAIN_RUNS or H.is_plain_busy(repo):
             return {"ok": True, "busy": True}
         PLAIN_RUNS[key] = {"proc": None, "stopped": False}
+    # Write initial busy marker synchronously so immediate Explorer refresh shows progress + Stop with zero race
+    try:
+        H.Paths(repo).root.mkdir(parents=True, exist_ok=True)
+        H.save_json(H.plain_busy_file(repo), {
+            "pid": os.getpid(), "t": time.time(), "model": writer["name"],
+            "reviewer": (reviewer or {}).get("name", ""), "trigger": op, "done": 0, "total": 0, "stage": "writing",
+        })
+    except OSError:
+        pass
 
     def worker() -> None:
         try:
-            H.generate_plain(repo, trigger="manual", env=child_env(),
+            H.generate_plain(repo, trigger=op, env=child_env(), force=force,
                              on_proc=lambda p: PLAIN_RUNS.get(key, {}).update(proc=p),
                              is_stopped=lambda: bool(PLAIN_RUNS.get(key, {}).get("stopped")))
         except Exception:
             log_error(traceback.format_exc())
         finally:
+            try:
+                H.plain_busy_file(repo).unlink()
+            except OSError:
+                pass
             with PLAIN_LOCK:
                 PLAIN_RUNS.pop(key, None)
 
@@ -1608,6 +1623,10 @@ def make_handler(conf: dict):
                     return self.terminal(q)
                 if u.path == "/api/config":  # safe settings editor for herdr_loop_config.py
                     return self._json(H._config.editable_config())
+                if u.path == "/api/models":  # grouped concrete models discovered across installed CLIs
+                    cat = H._config.model_catalog(force=q.get("refresh") == "1")
+                    vals = {k: getattr(H._config, k, "") for k in H._config.MODEL_SETTING_KEYS}
+                    return self._json({"ok": True, **cat, "values": vals})
                 if u.path == "/api/events":  # Server-Sent Events stream of lightweight file fingerprints
                     repo = known_project(q.get("repo", "")) if q.get("repo") else None
                     return self.sse_events(repo)

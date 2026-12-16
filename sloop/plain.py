@@ -40,12 +40,14 @@ For each piece under "Pieces", write these fields:
 - **milestone:** `gist`: what the milestone is trying to achieve (one sentence). `why`: why that matters for the
   project's question, and where it fits among the milestones (what the earlier ones established, what this one
   opens up). `stands`: where it stands now ("" if the record says nothing). `checks`: one entry per "Done when"
-  criterion, in the record's order: `{"what": the criterion in plain words, "how": how it's going, from its state and
-  note ("" if it has none)}`.
-- **finding:** `gist`: what the project has learned (one sentence). `why`: why it matters, and how sure the project
-  is (its status says: established means every claim under it is supported).
-- **claim:** `gist`: what it says (one sentence). `why`: how sure the project is and why, from its status and the
-  reason given. `evidence`: for each evidence entry, by its `i`, one line saying what that source shows for the claim.
+  criterion, in the record's order: `{"what": the criterion in plain words, "how": the evidence or remaining gap from
+  its note ("" if it has no note; never start with "Met", "Partly met", or "Not yet" — the UI shows the status icon)}`.
+- **finding:** `gist`: what the project has learned (one sentence). `why`: why it matters for the milestone or question
+  (never start with status words like "Established", "Emerging", or "In question" — the UI shows the status pill).
+- **claim:** `gist`: what it says (one sentence). `why`: the concrete reason behind its status from `status_reason`
+  ("" if `status_reason` is empty; never start with "Supported", "Contested", "Proposed", or "Refuted" — the UI already
+  shows the status pill right beside it). `evidence`: for each evidence entry, by its `i`, one line saying what that
+  source shows for the claim.
 
 How to write:
 - Everyday words. No jargon, and none of the project's internal names: option, directive, stage, run, step or file
@@ -80,8 +82,11 @@ For each piece under "Pieces":
    where the text doesn't let you:
    - milestone: What is it trying to achieve? Why does it matter for the project's question? Where does it stand,
      and what's left?
-   - finding: What did the project learn? How sure is it? Why does it matter?
-   - claim: What exactly does it say? What evidence backs it, and what does that show? How sure is the project?
+   - finding: What did the project learn? Why does it matter?
+   - claim: What exactly does it say? What evidence backs it, and what does that show? Why does it have its status?
+   Note: the UI renders the status pill/icon (`Supported`, `Contested`, `Established`, `Met`, etc.) right beside each
+   piece (included in `shown_under`); do NOT penalize a piece for omitting status words from `why` or `how`, and DO
+   flag redundant status-word echoes like "Supported. ..." or "Met — ...".
    Terms listed in `glossary` are explained when the reader hovers over them.
 2. Now read its `record`: the agents' own precise text. Is the plain version accurate? Note anything wrong,
    overstated, understated, or missing that matters.
@@ -98,6 +103,30 @@ Reply with only one fenced ```json block:
 ```"""
 
 FIELDS = {"milestone": ("gist", "why", "stands"), "finding": ("gist", "why"), "claim": ("gist", "why")}
+_STATUS_ECHO_RE = re.compile(
+    r"^(?:(?:status\s*:\s*)?(?:supported|contested|refuted|proposed|retracted|established|emerging|in\s+question|"
+    r"met|partly\s+met|partially\s+met|not\s+yet|no\s+longer\s+needed|done|active|planned|blocked))"
+    r"(?:\s*[:—–\-]\s*|\.\s+|\s+because\s+)",
+    re.I,
+)
+_BARE_STATUS_RE = re.compile(
+    r"^(?:supported|contested|refuted|proposed|retracted|established|emerging|in\s+question|"
+    r"met|partly\s+met|not\s+yet|no\s+longer\s+needed)\.?$",
+    re.I,
+)
+
+
+def strip_status_prefix(text: str) -> str:
+    """Remove redundant leading status words ('Supported. ...', 'Met — ...') that repeat the UI's status pill."""
+    s = " ".join(str(text or "").split()).strip()
+    if not s:
+        return ""
+    if _BARE_STATUS_RE.match(s):
+        return ""
+    s2 = _STATUS_ECHO_RE.sub("", s, count=1).strip()
+    if s2 and s2 != s:
+        s2 = s2[0].upper() + s2[1:]
+    return s2
 
 
 def plain_file(repo: Path) -> Path:
@@ -142,7 +171,8 @@ def plain_models() -> tuple:
     writer, _, _, models = cfg.resolve_model_setting("PLAIN_MODEL")
     reviewer, configured, _, _ = cfg.resolve_model_setting("PLAIN_REVIEW_MODEL")
     if not configured and writer:
-        reviewer = next((m for m in models if m["ok"] and m["kind"] != writer["kind"]), writer)
+        other = next((m for m in models if m["ok"] and m["kind"] != writer["kind"]), None)
+        reviewer = dict(other, spec=other["name"], model_id="", cli_name=other["name"]) if other else writer
     return (writer if writer and writer.get("ok") else None), (reviewer if reviewer and reviewer.get("ok") else None)
 
 
@@ -163,8 +193,10 @@ def plain_sources(rv: dict) -> list:
         seen.add(cid)
         ev = [{"i": i, "kind": e.get("kind", ""), "shows": e["shows"]}
               for i, e in enumerate(c.get("evidence") or []) if str(e.get("shows") or "").strip()]
-        out.append(("cl:" + cid, "claim", {"statement": c.get("statement", ""), "status": c.get("status", ""),
-                                            "status_reason": _claim_why(c), "evidence": ev}, under))
+        st = c.get("status") or "proposed"
+        out.append(("cl:" + cid, "claim", {"statement": c.get("statement", ""), "status": st,
+                                            "status_reason": _claim_why(c), "evidence": ev},
+                    f"status badge shown: {st}; under {under}"))
     for m in rv.get("milestones") or []:
         checks = m.get("checks") or []
         crit = [{"criterion": d, "state": (checks[i] or {}).get("state", "") if i < len(checks) and checks[i] else "",
@@ -179,8 +211,10 @@ def plain_sources(rv: dict) -> list:
             f = rv["findings"].get(fid)
             if not f or f.get("dropped"):
                 continue
+            fst = f.get("status") or "emerging"
             out.append(("fd:" + fid, "finding", {"statement": f.get("statement", ""), "why_it_matters": f.get("why", ""),
-                                                  "status": f.get("status", "")}, f"milestone {m['id']}: {m.get('title', '')}"))
+                                                  "status": fst},
+                        f"status badge shown: {fst}; under milestone {m['id']}: {m.get('title', '')}"))
             for cid in f.get("claims") or []:
                 claim(cid, f"the finding: {f.get('statement', '')}")
         for cid in m.get("claims") or []:
@@ -211,10 +245,12 @@ def _clean(kind: str, src: dict, raw) -> dict:
     if not isinstance(raw, dict) or not str(raw.get("gist") or "").strip():
         return None
     out = {k: " ".join(str(raw.get(k) or "").split()) for k in FIELDS[kind]}
+    if kind in ("finding", "claim"):
+        out["why"] = strip_status_prefix(out.get("why", ""))
     if kind == "milestone":
         got = raw.get("checks") if isinstance(raw.get("checks"), list) else []
         out["checks"] = [{"what": " ".join(str((c or {}).get("what") or "").split()),
-                          "how": " ".join(str((c or {}).get("how") or "").split())}
+                          "how": strip_status_prefix((c or {}).get("how") or "")}
                          for c in (got + [{}] * len(src["done_when"]))[:len(src["done_when"])]]
     if kind == "claim":
         got = raw.get("evidence") if isinstance(raw.get("evidence"), dict) else {}
@@ -249,14 +285,14 @@ def _call(model: dict, prompt: str, repo: Path, env, on_proc, is_stopped, what: 
 
 
 def generate_plain(repo: Path, trigger: str = "manual", env: dict = None, on_proc=None, is_stopped=None,
-                   call=None) -> dict:
-    """Write plain-words versions of the pieces whose record text changed, have them reviewed, and send back for up
-    to REWRITES rewrites what the reviewer doesn't pass. Saves `.herdr-loop/plain.json` after each chunk.
-    `call(model, prompt, repo, env, on_proc, is_stopped, what) -> (reply_dict, error)` is for tests."""
+                   call=None, force: bool = False) -> dict:
+    """Write plain-words versions of the pieces whose record text changed (or every piece when `force=True`), have them
+    reviewed, and send back for up to REWRITES rewrites what the reviewer doesn't pass. Saves `.herdr-loop/plain.json`
+    after each chunk. `call(model, prompt, repo, env, on_proc, is_stopped, what) -> (reply_dict, error)` is for tests."""
     call = call or _call
     writer, reviewer = plain_models()
     if not writer:
-        raise ValueError("No model is installed to write the plain words (Settings: Plain words model).")
+        raise ValueError("No model is installed to write plain words. Choose an installed Writer model in the Explorer.")
     p = Paths(repo)
     p.root.mkdir(parents=True, exist_ok=True)
     rv = record_view(repo)
@@ -264,7 +300,7 @@ def generate_plain(repo: Path, trigger: str = "manual", env: dict = None, on_pro
     store = load_json(plain_file(repo), {}) or {}
     keys = {s[0] for s in srcs}
     items = {k: v for k, v in (store.get("items") or {}).items() if k in keys}
-    todo = [s for s in srcs if (items.get(s[0]) or {}).get("src") != _hash(s[2])]
+    todo = list(srcs) if force else [s for s in srcs if (items.get(s[0]) or {}).get("src") != _hash(s[2])]
     store.update(items=items, last_error="")
     if not todo:
         save_json(plain_file(repo), store)
@@ -370,6 +406,14 @@ def plain_view(repo: Path, rv: dict) -> dict:
         else:
             stale += 1
     busy = is_plain_busy(repo)
-    writer, _ = plain_models()
-    return {"items": items, "stale": stale, "busy": {k: busy.get(k) for k in ("done", "total", "stage", "model")} if busy else None,
-            "last_error": store.get("last_error", ""), "auto": read_live_plain_settings(), "model_ok": bool(writer)}
+    w_res, w_cfg, w_eff, _ = cfg.resolve_model_setting("PLAIN_MODEL")
+    r_res, r_cfg, r_eff, _ = cfg.resolve_model_setting("PLAIN_REVIEW_MODEL")
+    writer, reviewer = plain_models()
+    return {
+        "items": items, "stale": stale,
+        "busy": {k: busy.get(k) for k in ("done", "total", "stage", "model")} if busy else None,
+        "last_error": store.get("last_error", ""), "auto": read_live_plain_settings(),
+        "model_ok": bool(writer),
+        "model_configured": w_cfg, "model_effective": (writer["name"] if writer else w_eff),
+        "review_configured": r_cfg, "review_effective": (reviewer["name"] if reviewer else r_eff),
+    }

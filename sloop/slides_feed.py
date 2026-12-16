@@ -120,6 +120,10 @@ def export_slides_html(repo: Path, v: int = 0) -> tuple:
         b64 = base64.b64encode(f.read_bytes()).decode("ascii")
         return f'{attr}"data:{mime};base64,{b64}"'
 
+    _sec_labels = {
+        "main": "Main Story", "method": "Technical Explanations", "progress": "Progress & Experiments",
+        "upcoming": "Upcoming Work", "appendix": "Appendix",
+    }
     rendered_sections = []
     if sv["format"] == "html":
         for idx, (_, body) in enumerate(slides):
@@ -127,8 +131,15 @@ def export_slides_html(repo: Path, v: int = 0) -> tuple:
             safe = re.sub(r"<script\b[^>]*>.*?</script>", "", body, flags=re.S | re.I)
             safe = re.sub(r"\son[a-z]+\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+)", "", safe, flags=re.I)
             safe = re.sub(r'(\bsrc\s*=\s*)["\']([^"\']+)["\']', inline_img, safe, flags=re.I)
+            sm = re.search(r'<section\b[^>]*\bdata-section\s*=\s*["\']([^"\']+)["\']', safe, re.I)
+            sec_raw = sm.group(1).strip() if sm else ""
+            if ":" in sec_raw:
+                sec_lbl = sec_raw.split(":", 1)[1].strip()
+            else:
+                sec_lbl = _sec_labels.get(sec_raw.lower(), sec_raw)
+            foot_left = f"{sec_lbl}  ·  {root.name}" if sec_lbl else root.name
             rendered_sections.append(f'<div class="sl-frame" data-i="{idx}">{safe}'
-                                     f'<div class="sl-foot"><span>{html.escape(root.name)}</span>'
+                                     f'<div class="sl-foot"><span>{html.escape(foot_left)}</span>'
                                      f'<span>{idx + 1} / {len(slides)}</span></div></div>')
     else:
         for idx, (title, body) in enumerate(slides):

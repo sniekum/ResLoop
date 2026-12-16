@@ -300,15 +300,17 @@ function vizComposerHtml() {
   </div>` : "";
   const chips = sugs.length ? `<div class="vz-chips">${sugs.map(s =>
     `<button type="button" class="qchip" data-vz-sug="${esc(s.prompt)}">${esc(s.label)}</button>`).join("")}</div>` : "";
+  const modelSel = !SNAP ? `<label class="msel-lbl"><span>Model</span>${modelSelectHtml("DATAVIZ_MODEL", VZ && VZ.model_configured, {ariaLabel: "DataViz model"})}</label>` : "";
   return `<div class="vz-create">
     <h2>Create a visualization or visual explainer</h2>
-    <p class="hint">Plot real measurements from experiment files (verified via a read-only Python extraction script) or ask for an interactive diagram explaining a mechanism. Uses <strong>${esc(modelLbl)}</strong> (configured in Settings).</p>
+    <p class="hint">Plot real measurements from experiment files (verified via a read-only Python extraction script) or ask for an interactive diagram explaining a mechanism.</p>
     ${refChip}
     <form id="vz-form">
       <textarea id="vz-prompt" rows="4" placeholder="${vzRef ? "Describe what you want to plot or explain from this reference (or pick a suggestion below)" : "e.g. “Compare held-out accuracy across M1 experiments against the 80% target” or “Build an interactive explainer of the direct vs. MLP path”"}">${esc(vzDraftPrompt)}</textarea>
       ${chips}
       <div class="row end">
-        <span id="vz-busy" class="busy${modelOk ? "" : " err"}">${modelOk ? "⌘↵ to create" : `${esc(modelLbl)} isn't installed (change in Settings).`}</span>
+        ${modelSel}
+        <span id="vz-busy" class="busy${modelOk ? "" : " err"}">${modelOk ? "⌘↵ to create" : `${esc(modelLbl)} isn't installed — pick another model.`}</span>
         <button type="submit" class="primary" id="vz-go"${modelOk ? "" : " disabled"}>Create</button>
       </div>
     </form>
@@ -343,9 +345,10 @@ function vizViewHtml(d) {
        ${(d.has_spec || d.has_html) ? `<a class="btn-link quiet" href="${esc(exportUrl)}" download>Export HTML</a>` : ""}
        <button type="button" class="quiet danger" data-vz-del="${esc(d.id)}">Delete</button>`;
 
+  const refineModelSel = !SNAP ? `<label class="msel-lbl"><span>Model</span>${modelSelectHtml("DATAVIZ_MODEL", VZ && VZ.model_configured, {ariaLabel: "DataViz model"})}</label>` : "";
   const refineBox = vzRefineOpen && !d.busy ? `<form id="vz-refine-form" class="vz-refine">
     <textarea id="vz-refine-text" rows="2" placeholder="Describe how to adjust this visual, e.g. “use a log y-axis”, “separate seeds by color”, or “add a threshold line at 0.8”"></textarea>
-    <div class="row end"><span id="vz-refine-busy" class="busy">⌘↵ to refine</span>
+    <div class="row end">${refineModelSel}<span id="vz-refine-busy" class="busy">⌘↵ to refine</span>
       <button type="submit" class="primary" id="vz-refine-go">Update visual</button></div>
   </form>` : "";
 

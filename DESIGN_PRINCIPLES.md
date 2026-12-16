@@ -8,9 +8,9 @@
 
 Every action should have **one obvious home**. Duplicating controls across tabs, cards, or menus creates visual noise and forces the user to wonder whether two buttons do slightly different things.
 
-- **Agent management lives in the `Agents` tab — nowhere else.** `Reset context`, `Restart process`, terminal access, and typing holds belong in the selected agent's header in `Agents`. On `Command Center`, the `Teams` card is strictly a live status overview: clicking an agent row jumps to that agent in `Agents`, with zero hover button clusters.
-- **Configuration lives in `Settings` — nowhere else.** Don't scatter shortcut `Model` dropdowns or config buttons onto individual cards, drawers, or tabs; keep all settings—including model selection for **Project Brief** (`BRIEFING_MODEL`), **Research Advisor** (`ADVISOR_MODEL`), and **DataViz** (`DATAVIZ_MODEL`)—centralized in `Settings` (`herdr_loop_config.py`). Each surface simply displays its active model cleanly.
-- **Scheduling lives in `Schedule` (and milestone `When done`).** Don't duplicate scheduling forms or describe scheduling as a job of `Direct the Planner`.
+- **Agent management lives in the `Agents` tab — nowhere else.** `Reset context`, `Restart process`, terminal access, and typing holds belong in the selected agent's header in `Agents`. On `Command Center`, the `Teams` card is strictly a live status overview: clicking an agent row jumps to that agent in `Agents`, with zero hover button clusters. Show only research-loop agents (Planner and Teams) in `Agents` — keep the background slide Reporter out of `Agents` since you steer slides in the `Slides` tab.
+- **Model selection lives inline on each surface that uses it — not buried in `Settings`.** Each read-only model surface (**Project Brief**, **Research Advisor**, **Record Editor**, **DataViz**, and **Explorer Plain Words** writer/reviewer) provides a compact grouped dropdown listing actual concrete models across installed CLIs (e.g., `Claude Opus 5.5 (High)`, `GPT-6.3-Astra`, `Claude Opus`), saving immediately to `herdr_loop_config.py`. Keep `Settings` strictly for loop/automation settings.
+- **Scheduling lives in `Schedule`.** Don't duplicate scheduling forms, milestone `When done` buttons, or describe scheduling as a job of `Direct the Planner`.
 - **Code & diff inspection lives in `Code` — nowhere else.** Non-image file links, commit links, and "View code" buttons on claims, experiments, and steps open directly in the `Code` tab (with relevant files and line ranges highlighted) rather than cramped text modals.
 - **Loop steering goes to the Planner.** Don't put an agent-selector dropdown in `Direct the Planner` when non-planner messaging overlaps with `Research Advisor` (read-only Q&A) and `Agents` (live terminals).
 
@@ -30,7 +30,7 @@ Default UI should be **calm, typographic, and borderless**. Pills, colored borde
 - **Suppress routine "all good" labels in the Research Feed.**
   - Do not put `Step done` pills on ordinary steps.
   - Do not repeat green `Bug reviewer: OK` / `Science reviewer: OK` on every step. Only display reviewer verdicts when a reviewer did **not** say OK (`asked for changes`, `off track`, `skipped`, `Single-reviewed`), so problems jump out immediately while scanning.
-  - Style routine metadata (`t1`, `M1`, `2 new steps`, `read-only`) as plain quiet text or links — not bordered boxes or pills.
+  - Style routine metadata (`Team 1`, `M1`, `2 new steps`, `read-only`) as plain quiet text or links — not bordered boxes or pills.
 - **No decorative badges or accent stripes.** Avoid `live` pills, tab counts (`Agents (7)`), redundant `pre-registered` badges when a `Predicted` column is already visible, and colored accent bars on non-alert cards. Reserve yellow highlights and colored borders for genuine alerts, open requests, warnings, and scientific status distinctions in the Explorer.
 
 ---
@@ -41,7 +41,7 @@ The interface is for a researcher steering science, not debugging the loop's int
 
 - **Keep the header clean.** Show project name, high-level status (`Running`, `Paused`, `Waiting for you`, `Review outage`), and primary controls (`Pause` · `Resume` · `Schedule` · `Stop` + `Search` · `Settings` · `Show in Finder`). The run's controls stay in place when the run is paused or stopped, greyed out when they can't act, so the header doesn't shift; `Resume` continues a paused or stopped run. Never clutter the header with internal trivia like `Plan P026, last checkpoint c25, checkpoints every 5 steps`.
 - **Use plain human concepts, never internal loop jargon.**
-  - Prefer *Command Center*, *Project Brief*, *Direct the Planner*, *Standing Rules*, *Schedule*, *assignment/work*.
+  - Prefer *Command Center*, *Project Brief*, *Direct the Planner*, *Standing Rules*, *Schedule*, *assignment/work*, and human team labels (*Team 1*, *Team 2* rather than `t1`, `t2`).
   - Avoid leaking internal words like *directive*, *sub-goal*, *standing orders*, or IDs like `new directive D003` into primary labels.
 - **Cut redundant granularity.** Don't offer overlapping options in menus (e.g., `directive_done` is redundant once `step_done` and `next_checkpoint` exist).
 - **Make routine actions one-click.** Only open a confirmation or input modal when an action is destructive (`Stop now`, `Roll back`, `Restart process`, `Remove rule`) or genuinely requires text (`Custom watchpoint…`). Routine actions like *Schedule → Run checkpoint after current steps* should execute in one click with a toast.
@@ -58,7 +58,7 @@ Never force the user to parse raw logs, flattened text walls, or mechanical coun
   2. **Recent progress** (plain, concrete bullets grounded in running examples, with caveats inline)
   3. **Sticking points & tensions** (bottlenecks, **overruled reviewer concerns**, and multi-round engineering/audit churn — audited independently from recent reviews, not just the planner's narrative)
   4. **Coming next** (immediate next move and looming decisions)
-  - Auto-refresh in the background after checkpoints, always display clearly **which model** generated it, and make the model independently configurable in `Settings`.
+  - Auto-refresh in the background after checkpoints, always display clearly **which model** generated it, and let the user switch concrete models inline right beside `Refresh`.
 - **Keep `Direct the Planner` stateless and clutter-free (no chat history).**
   - Show only the input composer + `Send` button when idle (no empty placeholder box, no multi-turn thread, no `Earlier exchanges`, and no `Last conversation` dump on stopped runs).
   - After sending a directive, show a **single compact, dismissible (`×`) receipt card** for that latest directive (`Waiting for reply…` while in flight, then the action receipt and clamped reply) so you know what landed without accumulating chat history.
@@ -89,9 +89,9 @@ Keep each surface's role unmistakable:
 
 ## 6. Pedagogy & Epistemic Rigor Without Clutter
 
-- **Lead with the concept; keep the precise wording one click down.** The record is written by agents, for precision. Where a person reads it, show first the plain version a newcomer could answer basic questions from (what it says, why it matters, what backs it), checked by a second model, and keep the agents' own text under *In the team's words*. Never let the plain version replace the record itself.
-- **Avoid unnecessary jargon, and make every technical term effortlessly hoverable.** Prefer plain language whenever it is just as accurate; when technical terms are needed, surface instant 0 ms hover popovers (backed by `OBJECTIVE.md` `## Terms` > auto-harvested Project Brief & explained terms in `.herdr-loop/glossary.json` > built-in ML/research core terms) plus an on-demand **Explain** pill when highlighting (or Alt/Option-clicking) any unfamiliar term or phrase, which caches the explanation for instant future hovers.
-- **Make scientific rigor visible where it matters** (in Explorer & Experiments): Predict → Observe → Explain comparisons, meaningful provenance badges (`pre-registered`, `independently reviewed`, `replicated`), read-only artifact/commit previews, and collapsible visual argument maps.
+- **Lead with the concept; keep the precise wording one click away without dropdown clutter.** The record is written by agents, for precision. Where a person reads it, show first the plain version a newcomer could answer basic questions from (what it says, why it matters, what backs it), checked by a second model, and offer a single `Plain | Original` toggle on the page rather than repeating per-item *In the team's words* disclosures everywhere. Never repeat status pill labels (`Supported`, `Met`, `Established`) at the start of reasons, and never let the plain version replace the record itself.
+- **Avoid unnecessary jargon, and make every technical term effortlessly hoverable.** Prefer plain language whenever it is just as accurate; when technical terms are needed, surface instant 0 ms hover popovers (backed by `OBJECTIVE.md` `## Terms` > auto-harvested Project Brief & explained terms in `.herdr-loop/glossary.json` > built-in ML/research core terms) plus an on-demand **Explain** pill when highlighting (or Alt/Option-clicking) any unfamiliar term or phrase, which caches the explanation for instant future hovers. Use the same instant hover popover (`data-tip`) for provenance badges and status glyphs instead of slow native `title` tooltips.
+- **Make scientific rigor visible where it matters** (in Explorer & Experiments): Predict → Observe → Explain comparisons, meaningful provenance badges (`pre-registered`, `independently reviewed`, `replicated` — with instant hover definitions), quiet checklist glyphs (never `"no mark yet"` pills), and direct Code/DataViz links.
 - **Fail closed on safety & oversight.** Never silently auto-approve crashed/missing reviews; surface diagnostics and require an explicit human choice if proceeding single-reviewed.
 - **Structure human questions for fast, calibrated decisions:** clear crux, concrete options with trade-offs, and an explicit recommendation (rendered as clickable option cards).
 

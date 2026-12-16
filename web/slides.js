@@ -102,11 +102,29 @@ function renderSlides() {
       : `<div class="stage"><div class="slide prose">${md(s.text, {repo: SEL, base: ""})}</div></div>`;
   }
 
-  box.innerHTML = `<div class="sl"><nav class="sllist">${slides.map((x, i) => `<button class="sli${i === slIdx ? " sel" : ""}" data-sl="${i}">
-        <span class="sln">${i + 1}</span><span class="slt">${esc(x.title)}</span>${added.has(x.title) ? `<span class="slbadge">new</span>` : changed.has(x.title) ? `<span class="slbadge">changed</span>` : ""}</button>`).join("")}</nav>
+  const slideBtn = (x, i) => `<button class="sli${i === slIdx ? " sel" : ""}${x.divider ? " sli-div" : ""}" data-sl="${i}">
+        <span class="sln">${i + 1}</span><span class="slt">${esc(x.title)}</span>${added.has(x.title) ? `<span class="slbadge">new</span>` : changed.has(x.title) ? `<span class="slbadge">changed</span>` : ""}</button>`;
+  const hasSections = slides.some(x => x.section);
+  let listHtml;
+  if (hasSections) {
+    const groups = [];
+    for (let i = 0; i < slides.length; i++) {
+      const sec = slides[i].section || {key: "other", label: "Slides", color: "slate"};
+      if (!groups.length || groups[groups.length - 1].key !== sec.key) {
+        groups.push({key: sec.key, label: sec.label, color: sec.color, items: []});
+      }
+      groups[groups.length - 1].items.push(slideBtn(slides[i], i));
+    }
+    listHtml = groups.map(g => `<div class="slsec slsec-${esc(g.color)}"><div class="slsec-h"><span class="slsec-dot"></span><span>${esc(g.label)}</span></div>${g.items.join("")}</div>`).join("");
+  } else {
+    listHtml = slides.map(slideBtn).join("");
+  }
+  const navSec = s && s.section ? `<span class="slnav-sec slsec-${esc(s.section.color)}">${esc(s.section.label)}</span>` : "";
+
+  box.innerHTML = `<div class="sl"><nav class="sllist">${listHtml}</nav>
       <div class="slmain">${tools}${chg}
         ${view}
-        <div class="row slnav"><button data-slgo="-1"${slIdx ? "" : " disabled"}>← Previous</button><span class="hint">${slIdx + 1} of ${n}</span><button data-slgo="1"${slIdx < n - 1 ? "" : " disabled"}>Next →</button></div>
+        <div class="row slnav"><button data-slgo="-1"${slIdx ? "" : " disabled"}>← Previous</button>${navSec}<span class="hint">${slIdx + 1} of ${n}</span><button data-slgo="1"${slIdx < n - 1 ? "" : " disabled"}>Next →</button></div>
       </div></div>`;
   if (slHtml(SL)) {
     const st = deckStage(s, {repo: SEL, n: slIdx + 1, total: n, foot: deckFooter(slides, SL.project || "", cur && cur.t)});

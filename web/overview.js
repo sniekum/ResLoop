@@ -1,7 +1,11 @@
 // Command Center tab: running dashboard, Welcome-Back Delta briefing, run health, triggers, Standing Rules, and start/resume panel.
 // ── overview: running dashboard ──
-const whoIs = (label) => { if (!label || label === "planner") return "The planner";
-  const [t, r] = label.split("-"); return `${nice[r] || r} (${t})`; };
+const whoIs = (label) => {
+  if (!label || label === "planner") return "The planner";
+  if (label === "reporter") return "The reporter";
+  const [t, r] = label.split("-");
+  return `${nice[r] || r} (${teamName(t)})`;
+};
 const ago = (t) => { const m = Math.round(((SNAP ? SNAP.taken : Date.now() / 1000) - t) / 60); return m < 1 ? "just now" : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
 const clock = (t) => new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
 const sigOf = (v) => JSON.stringify(v);
@@ -51,7 +55,7 @@ function fallbackContextHtml(ctx, olderBrief = false) {   // the Big picture fro
   const work = (ctx.work || []).filter(w => w.title), many = work.length > 1, done = ctx.done || [];
   const ms = [...(ctx.milestones || [])];
   for (const w of work) if (w.milestone && !ms.some(m => m.id === w.milestone)) ms.push({id: w.milestone});
-  const label = (l, w) => `<strong>${l}${many ? ` (team ${esc(w.team)})` : ""}:</strong>`;
+  const label = (l, w) => `<strong>${l}${many ? ` (${esc(teamName(w.team))})` : ""}:</strong>`;
   const workParas = (ws) => ws.flatMap(w => [
     `<p>${label("Current subgoal", w)} ${mdInline(end(w.title))}${w.summary ? " " + mdInline(end(w.summary)) : ""}</p>`,
     w.last ? `<p>${label("Current work", w)} ${mdInline(end(w.last))}</p>` : ""]);
@@ -88,9 +92,10 @@ function renderBriefing() {
     metaBits.push(`<span>${esc(modelLbl || "No model available")}</span>`);
     if (BR.latest_cp) metaBits.push(`<span>latest ${esc(BR.latest_cp)}</span>`);
   }
+  const modelSel = !SNAP && !BR.busy ? modelSelectHtml("BRIEFING_MODEL", BR.model_configured, {ariaLabel: "Project Brief model"}) : "";
   const actions = BR.busy
     ? `<button type="button" class="quiet" data-brief-stop="1">Stop</button>`
-    : `<button type="button" class="quiet" data-brief-refresh="1"${BR.model_ok ? "" : " disabled"}>${hasText ? "Refresh" : "Generate brief"}</button>`
+    : `${modelSel}<button type="button" class="quiet" data-brief-refresh="1"${BR.model_ok ? "" : " disabled"}>${hasText ? "Refresh" : "Generate brief"}</button>`
       + (hasText ? `<button type="button" class="quiet" data-ask="briefing" data-askid="briefing">Ask Advisor</button>` : "");
   const errNote = (b && (b.last_error || b.error)) ? `<div class="hint br-err">Last update issue: ${esc(b.last_error || b.error)}</div>` : "";
   const ctx = BR.context || {};
@@ -116,16 +121,28 @@ function renderBriefing() {
       ${SNAP ? "" : `<p class="hint">No synthesized brief yet. Click <strong>Generate brief</strong> for a candid summary of recent progress, sticking points, overruled reviewer concerns, and what's coming next${BR.auto_refresh ? " (auto-refreshes after each checkpoint)" : ""}.</p>`}${errNote}`;
   }
   const preview = (hasText && b.headline) ? `<div class="br-preview">${esc(b.headline)}</div>` : "";
-  slot.innerHTML = `<section class="briefing"><details id="br-det"${open ? " open" : ""}>
-    <summary><span class="br-title">Project Brief</span><span class="br-meta">${metaBits.join('<span class="br-sep">·</span>')}</span>
-     <span class="br-acts">${actions}</span></summary>
-    <div class="br-body">${bodyHtml}</div></details>${preview}</section>`;
-  const det = $("#br-det");
-  if (det) {
-    if (det.open) det.dataset.termsMarked = "1";
-    det.ontoggle = () => {
-      store.set("briefOpen:" + SEL, det.open);
-      if (det.open && !det.dataset.termsMarked) { det.dataset.termsMarked = "1"; markTerms(det); }
+  slot.innerHTML = `<section class="briefing${open ? " br-open" : ""}">
+    <div class="br-head">
+      <button type="button" class="br-toggle" id="br-toggle" aria-expanded="${open}">
+        <span class="br-caret" aria-hidden="true">${open ? "▾" : "▸"}</span>
+        <span class="br-title">Project Brief</span>
+        <span class="br-meta">${metaBits.join('<span class="br-sep">·</span>')}</span>
+      </button>
+      <span class="br-acts">${actions}</span>
+    </div>
+    <div class="br-body" id="br-body"${open ? "" : " hidden"}>${bodyHtml}</div>${preview}</section>`;
+  const tog = $("#br-toggle"), body = $("#br-body"), sec = slot.querySelector(".briefing");
+  if (tog && body && sec) {
+    if (open) body.dataset.termsMarked = "1";
+    tog.onclick = () => {
+      const nowOpen = body.hidden;
+      body.hidden = !nowOpen;
+      sec.classList.toggle("br-open", nowOpen);
+      tog.setAttribute("aria-expanded", String(nowOpen));
+      const caret = tog.querySelector(".br-caret");
+      if (caret) caret.textContent = nowOpen ? "▾" : "▸";
+      store.set("briefOpen:" + SEL, nowOpen);
+      if (nowOpen && !body.dataset.termsMarked) { body.dataset.termsMarked = "1"; markTerms(body); }
     };
   }
   const cdet = $("#br-ctx");
@@ -149,10 +166,10 @@ function renderHealth(s) {
     items.push(`<span class="hpill bad" title="Steps that proceeded without both bug and science reviewers signing off">${h.single_reviewed} single-reviewed step${h.single_reviewed === 1 ? "" : "s"} (${h.dual_reviewed}/${h.steps_total} dual-reviewed)</span>`);
   }
   for (const w of h.checkpoint_waiters || []) {
-    items.push(`<span class="hpill warn">Checkpoint waiting on <strong>${esc(w.team)}</strong> (${esc(w.phase)}${w.step ? ` step ${w.step}` : ""}, ${w.min}m)</span>`);
+    items.push(`<span class="hpill warn">Checkpoint waiting on <strong>${esc(teamName(w.team))}</strong> (${esc(w.phase)}${w.step ? ` step ${w.step}` : ""}, ${w.min}m)</span>`);
   }
   for (const lt of h.long_turns || []) {
-    items.push(`<span class="hpill warn">Long turn: <strong>${esc(lt.agent)}</strong> (${esc(lt.activity)}, ${lt.min}m)</span>`);
+    items.push(`<span class="hpill warn">Long turn: <strong>${esc(whoIs(lt.agent))}</strong> (${esc(lt.activity)}, ${lt.min}m)</span>`);
   }
   bar.hidden = !items.length;
   setHtml(bar, items.join(""));
@@ -215,7 +232,7 @@ function renderDash(s) {
     }
     const tQueued = queuedHtml(queued.filter(x => x.agent.startsWith(t.id + "-")));
     const notes = (t.error ? `<div class="note bad">Stopped by an error: ${esc(t.error)}. Check its agents' terminals, then press Resume.</div>` : "") + waitNote;
-    return `<div class="team" data-team="${esc(t.id)}"><div class="thead"><strong>${t.id}</strong><span class="ws" title="${esc(t.workstream || "")}">${esc(t.plain || t.workstream || "no workstream yet")}</span>
+    return `<div class="team" data-team="${esc(t.id)}"><div class="thead"><strong>${esc(teamName(t.id))}</strong><span class="ws" title="${esc(t.workstream || "")}">${esc(t.plain || t.workstream || "no workstream yet")}</span>
       <span class="tstep">${t.step ? "step " + t.step + ", " : ""}${t.parked ? "holding" : phaseText[t.phase] || t.phase}</span></div>
       <ul class="agents">${agents}</ul>${tQueued}${notes}</div>`;
   }).join("") || `<div class="team">No teams yet; the planner sets them up at the first checkpoint.</div>`;
@@ -264,7 +281,7 @@ function renderRequests(s) {
       <p>It may need you to approve a command or answer a prompt there. The loop waits until it's done.</p>
       <div class="row end"><button class="primary" data-term="${esc(b)}">Open its terminal</button></div>`]);
   for (const t of s.teams.filter(t => t.error))
-    want.push(["e:" + t.id, `<div class="rhead"><mark>Team ${esc(t.id)} stopped because of an error</mark></div>
+    want.push(["e:" + t.id, `<div class="rhead"><mark>${esc(teamName(t.id))} stopped because of an error</mark></div>
       <p>${esc(t.error)}</p><p class="hint">Check its agents' terminals and the activity log, then resume.</p>
       <div class="row end"><button class="primary" data-resume="1">Resume</button></div>`]);
   const keys = new Set(want.map(w => w[0]));
@@ -316,7 +333,7 @@ function updateQuestion(el, q) {
   el.querySelector(".since").textContent = "waiting " + ago(q.since);
   const ms = q.milestone ? ` toward <button class="link" data-xms="${esc(q.milestone)}">${esc(q.milestone)}${q.milestone_title ? " " + esc(q.milestone_title) : ""}</button>` : "";
   const ctxEl = el.querySelector(".ctx");
-  if (setHtml(ctxEl, q.team ? `<strong>Context:</strong> team ${esc(q.team)} is working on <strong>${esc(q.workstream || "its directive")}</strong>${ms}${q.step ? `, step ${esc(q.step)}` : ""}.
+  if (setHtml(ctxEl, q.team ? `<strong>Context:</strong> ${esc(teamName(q.team))} is working on <strong>${esc(q.workstream || "its directive")}</strong>${ms}${q.step ? `, step ${esc(q.step)}` : ""}.
       ${q.objective ? `<div class="hint">Its directive: ${mdInline(q.objective)}</div>` : ""}${q.reason && q.reason !== q.question ? `<div class="hint">Why it's asking: ${esc(q.reason)}</div>` : ""}`
     : `<strong>Context:</strong> the planner is asking, at a checkpoint.${q.reason ? ` <span class="hint">${esc(q.reason)}</span>` : ""}`)) markTerms(ctxEl);
   // Structured clickable option cards when parsed from the question
@@ -572,14 +589,14 @@ function renderStart(u) {
     return;
   }
   if (resumable) {
-    const teams = r.teams.map(t => `${t.id} (${esc(t.workstream || "no workstream yet")})`).join(", ");
+    const teams = r.teams.map(t => `${teamName(t.id)} (${esc(t.workstream || "no workstream yet")})`).join(", ");
     const sw = r.branch && u.branch && r.branch !== u.branch && r.branch !== "HEAD";
     html += `<section><h2>Resume this run</h2><ul class="facts">
       <li>Started ${esc(r.id.replace(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})$/, "$1-$2-$3 at $4:$5"))}; plan ${esc(r.plan)} after ${r.checkpoints} checkpoint${r.checkpoints === 1 ? "" : "s"}.</li>
       <li>Teams: ${teams || "none yet (the planner sets them up at the first checkpoint)"}.</li>
       ${r.paused ? "<li>It was paused; it stays paused until you press Resume in the header.</li>" : ""}
       ${sw ? `<li>It works on the branch <code>${esc(r.branch)}</code>; you're on <code>${esc(u.branch)}</code>, so resuming switches back to it.</li>` : ""}
-      ${r.version < 3 ? "<li>It was made by an older version; resuming upgrades it (team t1 takes over your coder and reviewers).</li>" : ""}
+      ${r.version < 3 ? "<li>It was made by an older version; resuming upgrades it (Team 1 takes over your coder and reviewers).</li>" : ""}
       </ul><div class="row"><button class="primary" id="resume-btn">Resume run</button><span class="busy" id="resume-busy"></span></div></section>`;
   }
   const goals = u.goal_files.map(g => `<li><label><input type="checkbox" class="goal" value="${esc(g)}" checked> <code>${esc(g)}</code></label></li>`).join("");

@@ -48,7 +48,7 @@ function renderFeed() {
   const sec = $("#feedsec"), box = $("#feed");
   sec.hidden = !(FD.total || (ST && ST.running));
   if (sec.hidden) return;
-  fillSelect($("#f-team"), "All teams", FD.teams.map(t => [t, "Team " + t]));
+  fillSelect($("#f-team"), "All teams", FD.teams.map(t => [t, teamName(t)]));
   fillSelect($("#f-ms"), "All milestones", Object.entries(FD.milestones).map(([id, t]) => [id, `${id} ${t}`]));
   const nNew = FD.entries.filter(e => e.t > fdSeen).length;
   $("#feed-new").textContent = nNew ? `${nNew} new` : "";
@@ -101,7 +101,7 @@ function entryHtml(e) {
       const single = e.single_reviewed || Object.values(e.verdicts || {}).some(x => ["SKIPPED", "MISSING", "UNAVAILABLE"].includes(x));
       const res = e.results || [], com = e.commits || [], rec = e.record || [];
       const bits = [com.length && plural(com.length, "commit"), res.length && plural(res.length, "experiment"), rec.length && plural(rec.length, "change") + " to the record"].filter(Boolean);
-      return `<article class="fe step${isNew}" data-step-key="${esc(e.team)}:${esc(e.step)}"><div class="fhead"><span class="fteam">${esc(e.team)}</span><strong>Step ${esc(e.step)}</strong>
+      return `<article class="fe step${isNew}" data-step-key="${esc(e.team)}:${esc(e.step)}"><div class="fhead"><span class="fteam">${esc(teamName(e.team))}</span><strong>Step ${esc(e.step)}</strong>
           <span class="ws" title="${esc(e.workstream || "")}">${esc(e.plain || e.workstream || "")}</span>${msChip(e.milestone)}${st ? `<span class="spill ${e.status === "DIRECTIVE_DONE" ? "good" : ""}">${esc(st)}</span>` : ""}${single ? `<span class="spill bad">Single-reviewed</span>` : ""}${v}${time}${askBtn("step", e.n)}</div>
         ${longProse(key, e.summary)}
         ${poeMiniHtml(e.poe)}
@@ -117,7 +117,7 @@ function entryHtml(e) {
       return `<article class="fe cp${isNew}" data-cp-key="${esc(e.id)}"><div class="fhead"><span class="cpmark">Checkpoint ${esc(cpName(e.id))}</span>
           <span class="hint">${esc(e.reason || "")}</span>${e.plan === "COMPLETE" ? `<span class="spill good">Objective met</span>` : ""}${time}</div>
         ${longProse(key, e.digest)}
-        ${teams.length ? `<ul class="flist">${teams.map(([t, w]) => `<li><span class="fteam">${esc(t)}</span> <span title="${esc(w.workstream || "")}">${esc(w.plain || w.workstream || "")}</span> ${msChip(w.milestone)}</li>`).join("")}</ul>` : ""}
+        ${teams.length ? `<ul class="flist">${teams.map(([t, w]) => `<li><span class="fteam">${esc(teamName(t))}</span> <span title="${esc(w.workstream || "")}">${esc(w.plain || w.workstream || "")}</span> ${msChip(w.milestone)}</li>`).join("")}</ul>` : ""}
         ${(e.merge_notes || []).length ? `<ul class="flist hint">${e.merge_notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
         ${(e.record || []).length ? det(key + "r", `The project record: ${plural(e.record.length, "change")} applied`, `<ul class="flist">${e.record.map(l => `<li>${esc(recordLineText(l))}</li>`).join("")}</ul>`) : ""}
       </article>`;

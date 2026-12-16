@@ -1,9 +1,14 @@
 """Default settings, user config loader, and protocol/record constants."""
 from __future__ import annotations
 
+import json
 import logging
+import os
 import re
 import shutil
+import subprocess
+import threading
+import time
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -72,7 +77,15 @@ _DEFAULT_SETTINGS = {
 _DEFAULT_SETTINGS["TEAM_ROLES"] = {k: dict(v) for k, v in TEAM_ROLES.items()}
 _DEFAULT_SETTINGS["CHAT_MODELS"] = [dict(x) for x in CHAT_MODELS]
 
-# Settings the app's Settings dialog may safely inspect and edit (Mac-only)
+MODEL_SETTING_KEYS = (
+    "BRIEFING_MODEL",
+    "ADVISOR_MODEL",
+    "DATAVIZ_MODEL",
+    "PLAIN_MODEL",
+    "PLAIN_REVIEW_MODEL",
+)
+
+# Settings the app's Settings dialog and inline model pickers may safely inspect and edit (Mac-only)
 EDITABLE_KEYS = (
     "MAX_TEAMS",
     "CHECKPOINT_EVERY",
@@ -139,26 +152,163 @@ def _load_user_config() -> None:
         g["REPORTER"] = {**g["REPORTER"], "args": list(next((x for x in same if x), []))}
 
 
-def editable_config() -> dict:
-    """Current values of the settings the app's Settings dialog edits."""
+_MODEL_CAT_LOCK = threading.Lock()
+_MODEL_CAT_CACHE: dict = {"key": None, "t": 0.0, "data": None}
+_MODEL_CAT_TTL = 600.0
+_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,120}$")
+_CLAUDE_ALIASES = (
+    ("opus", "Claude Opus"),
+    ("sonnet", "Claude Sonnet"),
+    ("haiku", "Claude Haiku"),
+    ("fable", "Claude Fable"),
+)
+
+
+def _strip_model_flag(args: list) -> list:
+    out, skip = [], False
+    for a in args or []:
+        s = str(a)
+        if skip:
+            skip = False
+            continue
+        if s in ("--model", "-m"):
+            skip = True
+            continue
+        if s.startswith("--model=") or (s.startswith("-m") and len(s) > 2):
+            continue
+        out.append(s)
+    return out
+
+
+def _discover_cli_models(kind: str) -> list:
+    """Discover concrete selectable models for a CLI backend (cached via model_catalog)."""
+    items = []
+    seen = set()
+
+    def add(slug: str, label: str) -> None:
+        s = str(slug or "").strip()
+        if not s or not _MODEL_ID_RE.match(s) or s in seen:
+            return
+        seen.add(s)
+        items.append({"value": f"{kind}:{s}", "label": str(label or s).strip(), "model": s, "kind": kind})
+
+    if kind == "agy":
+        if shutil.which("agy"):
+            try:
+                p = subprocess.run(
+                    ["agy", "models"],
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=6,
+                )
+                if p.returncode == 0:
+                    for raw in (p.stdout or "").splitlines():
+                        line = raw.strip()
+                        if not line or "\t" not in line:
+                            continue
+                        slug, disp = line.split("\t", 1)
+                        slug, disp = slug.strip(), disp.strip()
+                        if _MODEL_ID_RE.match(slug) and disp and slug.lower() not in ("id", "model", "name"):
+                            add(slug, disp)
+            except (OSError, subprocess.SubprocessError):
+                pass
+    elif kind == "codex":
+        try:
+            cf = Path.home() / ".codex" / "models_cache.json"
+            if cf.is_file():
+                data = json.loads(cf.read_text(encoding="utf-8", errors="replace"))
+                rows = [m for m in (data.get("models") or []) if isinstance(m, dict) and m.get("visibility") == "list"]
+                rows.sort(key=lambda m: (int(m.get("priority") if m.get("priority") is not None else 999), str(m.get("slug") or "")))
+                for m in rows:
+                    add(str(m.get("slug") or ""), str(m.get("display_name") or m.get("slug") or ""))
+        except (OSError, ValueError, TypeError):
+            pass
+    elif kind == "claude":
+        for slug, label in _CLAUDE_ALIASES:
+            add(slug, label)
+        try:
+            sf = Path.home() / ".claude" / "settings.json"
+            if sf.is_file():
+                data = json.loads(sf.read_text(encoding="utf-8", errors="replace"))
+                cur = str(data.get("model") or "").strip()
+                if cur and cur not in seen and _MODEL_ID_RE.match(cur):
+                    add(cur, cur)
+        except (OSError, ValueError, TypeError):
+            pass
+    return items
+
+
+def model_catalog(force: bool = False) -> dict:
+    """Grouped concrete model catalog across configured CHAT_MODELS backends (cached per PATH/HOME)."""
     g = globals()
-    model_choices = [{"value": "", "label": "Auto (first installed)", "ok": True}]
-    for m in g.get("CHAT_MODELS") or []:
+    chat_models = list(g.get("CHAT_MODELS") or [])
+    cache_key = (
+        os.environ.get("PATH", ""),
+        str(Path.home()),
+        tuple((str(m.get("kind") or ""), str(m.get("name") or "")) for m in chat_models),
+    )
+    now = time.time()
+    with _MODEL_CAT_LOCK:
+        if not force and _MODEL_CAT_CACHE["data"] is not None and _MODEL_CAT_CACHE["key"] == cache_key \
+                and (now - _MODEL_CAT_CACHE["t"]) < _MODEL_CAT_TTL:
+            return _MODEL_CAT_CACHE["data"]
+
+    groups, labels = [], {}
+    seen_kinds = set()
+    for m in chat_models:
         kind = str(m.get("kind") or "")
         name = str(m.get("name") or kind)
-        ok = bool(shutil.which(kind))
-        model_choices.append({"value": name, "label": name + ("" if ok else " (not installed)"), "ok": ok})
+        ok = kind in ("claude", "codex", "agy") and bool(shutil.which(kind))
+        labels[name] = name
+        labels[kind] = name
+        opts = [{"value": name, "label": f"{name} (default)", "ok": ok}]
+        if kind in ("claude", "codex", "agy") and kind not in seen_kinds:
+            seen_kinds.add(kind)
+            for cm in _discover_cli_models(kind):
+                opts.append({"value": cm["value"], "label": cm["label"], "ok": ok})
+                labels[cm["value"]] = cm["label"]
+        groups.append({"kind": kind, "label": name, "ok": ok, "options": opts})
+
+    data = {"groups": groups, "labels": labels}
+    with _MODEL_CAT_LOCK:
+        _MODEL_CAT_CACHE.update(key=cache_key, t=now, data=data)
+    return data
+
+
+def model_display_name(spec: str, fallback: str = "") -> str:
+    """Human-readable label for a model spec ('agy:claude-opus-5-5-high', 'Claude Code', etc.)."""
+    s = str(spec or "").strip()
+    if not s:
+        return fallback or "Auto"
+    cat = model_catalog()
+    if s in cat["labels"]:
+        return cat["labels"][s]
+    if ":" in s:
+        kind, mid = s.split(":", 1)
+        cli = cat["labels"].get(kind.strip().lower(), kind.strip())
+        return f"{mid.strip()} ({cli})" if cli else mid.strip()
+    return fallback or s
+
+
+def editable_config() -> dict:
+    """Current values of the settings the app's Settings dialog and inline model pickers edit."""
+    g = globals()
+    cat = model_catalog()
+    flat_choices = [{"value": "", "label": "Auto (first installed)", "ok": True}]
+    for grp in cat["groups"]:
+        for opt in grp["options"]:
+            lbl = opt["label"] + ("" if opt["ok"] else " (not installed)")
+            flat_choices.append({"value": opt["value"], "label": lbl, "ok": opt["ok"]})
     return {
         "file": str(config_file()),
         "exists": config_file().exists(),
         "values": {k: g[k] for k in EDITABLE_KEYS},
         "defaults": {k: _DEFAULT_SETTINGS[k] for k in EDITABLE_KEYS},
+        "model_groups": cat["groups"],
         "choices": {
-            "BRIEFING_MODEL": model_choices,
-            "ADVISOR_MODEL": model_choices,
-            "DATAVIZ_MODEL": model_choices,
-            "PLAIN_MODEL": model_choices,
-            "PLAIN_REVIEW_MODEL": [dict(model_choices[0], label="Auto (another kind than the writer)")] + model_choices[1:],
+            "BRIEFING_MODEL": flat_choices,
+            "ADVISOR_MODEL": flat_choices,
+            "DATAVIZ_MODEL": flat_choices,
+            "PLAIN_MODEL": flat_choices,
+            "PLAIN_REVIEW_MODEL": [dict(flat_choices[0], label="Auto (other provider)")] + flat_choices[1:],
         },
     }
 
@@ -180,9 +330,10 @@ def available_chat_models() -> list:
 
 
 def resolve_model_setting(key: str, override: str = "") -> tuple:
-    """Resolve a model setting (BRIEFING_MODEL / ADVISOR_MODEL / DATAVIZ_MODEL / PLAIN_MODEL) against CHAT_MODELS.
-    Reads herdr_loop_config.py live so Settings edits apply immediately even to running processes.
-    Returns (model_dict_or_None, configured_name, effective_name, models_list).
+    """Resolve a model setting (BRIEFING_MODEL / ADVISOR_MODEL / DATAVIZ_MODEL / PLAIN_MODEL / PLAIN_REVIEW_MODEL)
+    against CHAT_MODELS, supporting concrete '<kind>:<model_id>' specs as well as legacy CLI names.
+    Reads herdr_loop_config.py live so inline model edits apply immediately even to running processes.
+    Returns (model_dict_or_None, configured_spec, effective_label, models_list).
     """
     configured = str(globals().get(key) or "")
     cf = config_file()
@@ -198,13 +349,33 @@ def resolve_model_setting(key: str, override: str = "") -> tuple:
     models = available_chat_models()
     chosen = None
     if want:
-        for m in models:
-            if m["name"] == want or m["kind"] == want:
-                chosen = m
-                break
+        if ":" in want:
+            wkind, mid = want.split(":", 1)
+            wkind, mid = wkind.strip().lower(), mid.strip()
+            base = next((m for m in models if m["kind"] == wkind), None)
+            if base is not None and mid and _MODEL_ID_RE.match(mid):
+                chosen = dict(base)
+                chosen["args"] = _strip_model_flag(base.get("args") or []) + ["--model", mid]
+                chosen["model_id"] = mid
+                chosen["spec"] = f"{wkind}:{mid}"
+                chosen["cli_name"] = base["name"]
+                chosen["name"] = model_display_name(chosen["spec"], fallback=f"{mid} ({base['name']})")
+        else:
+            for m in models:
+                if m["name"] == want or m["kind"] == want:
+                    chosen = dict(m)
+                    chosen["model_id"] = ""
+                    chosen["spec"] = m["name"]
+                    chosen["cli_name"] = m["name"]
+                    break
     if chosen is None and not want:
-        chosen = next((m for m in models if m["ok"]), models[0] if models else None)
-    eff = chosen["name"] if chosen else (want or "none")
+        base = next((m for m in models if m["ok"]), models[0] if models else None)
+        if base is not None:
+            chosen = dict(base)
+            chosen["model_id"] = ""
+            chosen["spec"] = base["name"]
+            chosen["cli_name"] = base["name"]
+    eff = chosen["name"] if chosen else (model_display_name(want) if want else "none")
     return chosen, configured, eff, models
 
 
@@ -244,11 +415,18 @@ def _coerce_setting(key: str, val):
         return items
     if isinstance(default, str):
         s = str(val or "").strip()
-        if key in ("BRIEFING_MODEL", "ADVISOR_MODEL", "DATAVIZ_MODEL", "PLAIN_MODEL", "PLAIN_REVIEW_MODEL"):
-            valid = {""} | {str(m.get("name") or m.get("kind") or "") for m in (globals().get("CHAT_MODELS") or [])} \
-                | {str(m.get("kind") or "") for m in (globals().get("CHAT_MODELS") or [])}
-            if s not in valid:
-                raise ValueError(f"unknown model '{s}' for {key}")
+        if key in MODEL_SETTING_KEYS:
+            chat_models = globals().get("CHAT_MODELS") or []
+            valid_kinds = {str(m.get("kind") or "") for m in chat_models} & {"claude", "codex", "agy"}
+            valid = {""} | {str(m.get("name") or m.get("kind") or "") for m in chat_models} | valid_kinds
+            if s in valid:
+                return s
+            if ":" in s:
+                k, mid = s.split(":", 1)
+                k, mid = k.strip().lower(), mid.strip()
+                if k in valid_kinds and mid and _MODEL_ID_RE.match(mid):
+                    return f"{k}:{mid}"
+            raise ValueError(f"unknown model '{s}' for {key}")
         return s
     raise ValueError(f"unsupported setting '{key}'")
 

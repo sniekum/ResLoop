@@ -22,6 +22,14 @@ def opt(name):
     return args[args.index(name) + 1] if name in args else ""
 
 
+if kind == "agy" and args == ["models"]:
+    print("claude-opus-5-5-high\tClaude Opus 5.5 (High)")
+    print("gemini-4-neon-high\tGemini 4 Neon (High)")
+    sys.exit(0)
+
+model_arg = opt("--model") or opt("-m")
+
+
 if kind == "claude":
     prompt, session = opt("-p"), opt("--resume")
 elif kind == "codex":
@@ -30,7 +38,7 @@ else:
     prompt, session = opt("-p"), opt("--conversation")
 if "# Project Brief" in prompt:
     with open(fd / "briefing-calls.jsonl", "a") as f:
-        f.write(json.dumps({"kind": kind, "cwd": os.getcwd()}) + "\n")
+        f.write(json.dumps({"kind": kind, "model": model_arg, "cwd": os.getcwd()}) + "\n")
     reply = (
         f"Baseline accuracy cleared its target on held-out data, though [M1](#M1) still awaits final replication "
         f"(synthesized by {kind}).\n\n"
@@ -70,7 +78,7 @@ if "# Plain words" in prompt:   # the Explorer's plain words (sloop/plain.py): a
     blocks = re.findall(r"```json\n(.*?)\n```", prompt, re.S)
     pieces = json.loads(blocks[-1]) if blocks else []
     with open(fd / "plain-calls.jsonl", "a") as f:
-        f.write(json.dumps({"kind": kind, "role": "review" if review else "write", "keys": [x["key"] for x in pieces],
+        f.write(json.dumps({"kind": kind, "model": model_arg, "role": "review" if review else "write", "keys": [x["key"] for x in pieces],
                             "cwd": os.getcwd()}) + "\n")
     out = {}
     for x in pieces:
@@ -122,7 +130,7 @@ if "# Explain term" in prompt:
     sys.exit(0)
 if "# Sloop DataViz" in prompt or "## Refinement requested by the researcher" in prompt:
     with open(fd / "viz-calls.jsonl", "a") as f:
-        f.write(json.dumps({"kind": kind, "session": session, "cwd": os.getcwd(), "refine": "## Refinement requested" in prompt}) + "\n")
+        f.write(json.dumps({"kind": kind, "model": model_arg, "session": session, "cwd": os.getcwd(), "refine": "## Refinement requested" in prompt}) + "\n")
     sid = session or str(uuid.uuid4())
     user_part = prompt.split("## Visualization request", 1)[-1].split("## Refinement requested", 1)[-1].lower()
     if "conceptual" in user_part or "explainer" in user_part:
@@ -211,7 +219,7 @@ if "# Sloop DataViz" in prompt or "## Refinement requested by the researcher" in
         print(json.dumps({"conversation_id": sid, "status": "SUCCESS", "response": reply}))
     sys.exit(0)
 with open(fd / "chat-calls.jsonl", "a") as f:
-    f.write(json.dumps({"kind": kind, "args": args[:-1] if kind == "codex" else [a for a in args if a != prompt],
+    f.write(json.dumps({"kind": kind, "model": model_arg, "args": args[:-1] if kind == "codex" else [a for a in args if a != prompt],
                         "session": session, "cwd": os.getcwd(),
                         "first": ("# A question about a research project" in prompt or "# Research Advisor" in prompt)}) + "\n")
 sd = fd / "chat"

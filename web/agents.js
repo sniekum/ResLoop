@@ -11,8 +11,8 @@ const agentsNow = () => ST ? (ST.running ? ST.state.agents_info || [] : ST.setup
 const selAgent = () => store.get("agent:" + SEL, "planner");
 
 function renderAgents() {
-  const rank = (a) => a.role === "planner" ? 0 : a.team ? 1 : 2;   // the planner, the teams, then the reporter
-  const list = [...agentsNow()].sort((a, b) => rank(a) - rank(b));
+  const rank = (a) => a.role === "planner" ? 0 : a.team ? 1 : 2;
+  const list = agentsNow().filter(a => a.role !== "reporter").sort((a, b) => rank(a) - rank(b));
   if (!list.length) {
     $("#alist").innerHTML = ""; $("#tname").textContent = "No agents yet"; $("#tact").textContent = ""; $("#tag-acts").innerHTML = "";
     $("#holdbar").innerHTML = `<span>They start with the run. Start or resume it from Command Center.</span>`; $("#holdbar").className = "holdbar";
@@ -21,7 +21,7 @@ function renderAgents() {
   let label = selAgent();
   if (!list.some(a => a.label === label)) label = list[0].label;
   const groups = [];
-  for (const a of list) { const g = a.team ? "Team " + a.team : nice[a.role] || a.role; if (!groups.length || groups[groups.length - 1][0] !== g) groups.push([g, []]); groups[groups.length - 1][1].push(a); }
+  for (const a of list) { const g = a.team ? teamName(a.team) : nice[a.role] || a.role; if (!groups.length || groups[groups.length - 1][0] !== g) groups.push([g, []]); groups[groups.length - 1][1].push(a); }
   const teamWs = {}; if (ST.running) for (const t of ST.state.teams) teamWs[t.id] = t.workstream;
   $("#alist").innerHTML = groups.map(([g, as]) => `<h3>${esc(g)}${as[0].team && teamWs[as[0].team] ? " · " + esc(teamWs[as[0].team]) : ""}</h3>` + as.map(a => {
     const act = ST.running ? (a.activity || "idle") : "", cls = !ST.running || act === "idle" ? "" : /held|waiting|blocked/.test(act) ? "waiting" : "working";

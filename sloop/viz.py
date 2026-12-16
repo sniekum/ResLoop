@@ -612,7 +612,7 @@ def create_viz_job(repo: Path, prompt: str, ref: dict = None, vid: str = "", mod
         return None, None, "Write a prompt describing what to visualize."
     chosen, _, eff_name, _ = cfg.resolve_model_setting("DATAVIZ_MODEL")
     if not chosen or not chosen.get("ok"):
-        return None, None, f"DataViz model '{eff_name}' isn't installed or available on PATH (configure in Settings)."
+        return None, None, f"DataViz model '{eff_name}' isn't installed or available on PATH."
     now = time.time()
     with VIZ_LOCK:
         idx = _load_index(repo)
@@ -702,7 +702,8 @@ def run_viz_job(repo: Path, vid: str, prompt: str, chosen: dict, is_refine: bool
         prev_extract = read_text(pdir / "extract.py")
         prev_html = read_text(pdir / "view.html")
 
-    session = sessions.get(chosen["name"], "") if is_refine else ""
+    sess_key = str(chosen.get("spec") or chosen["name"])
+    session = sessions.get(sess_key, "") if is_refine else ""
     full_prompt = _build_prompt(repo, prompt, ref, is_refine, prev_ver, prev_extract, prev_html, first_turn=not session)
 
     text, sid, err = _run_model(repo, chosen, full_prompt, session, env, on_proc, is_stopped)
@@ -812,7 +813,7 @@ def run_viz_job(repo: Path, vid: str, prompt: str, chosen: dict, is_refine: bool
         }
         save_json(vdir / "version.json", ver_meta)
         if sid:
-            it.setdefault("sessions", {})[chosen["name"]] = sid
+            it.setdefault("sessions", {})[sess_key] = sid
         it.update(
             title=title,
             caption=caption,

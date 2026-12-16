@@ -127,9 +127,12 @@
     </div>
    </div>
    <aside id="chat" class="chat" hidden aria-label="Research Advisor (read-only)">
-    <div class="chat-head"><strong>Research Advisor</strong><span id="chat-model-lbl" class="hint">read-only</span>
+    <div class="chat-head"><strong>Research Advisor</strong><span class="hint">read-only</span>
      <button class="quiet" id="chat-new">New</button><button class="quiet" id="chat-close" aria-label="Close the advisor">✕</button></div>
-    <select id="chat-thread" aria-label="Conversation"></select>
+    <div class="chat-bar">
+     <select id="chat-thread" aria-label="Conversation"></select>
+     <span id="chat-model-slot" class="chat-model-slot"></span>
+    </div>
     <div id="chat-msgs" class="chat-msgs"></div>
     <form id="chat-form">
      <div id="chat-about" class="chat-about" hidden></div>

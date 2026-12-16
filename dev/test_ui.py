@@ -149,7 +149,7 @@ flowchart LR
 `code with $dollars$` and a [link](https://example.com).
 """
 
-PLANTED_DECK = """<section class="slide"><h2>Attack</h2>
+PLANTED_DECK = """<section class="slide" data-section="method" data-evil="dropme"><h2>Attack</h2>
 <script>window.__pwned = 21</script><img src=x onerror="window.__pwned = 22"><a href="javascript:window.__pwned=23">x</a>
 <svg viewBox="0 0 10 10"><script>window.__pwned = 24</script><foreignObject><div onclick="window.__pwned=25">f</div></foreignObject>
 <use href="https://tracker.example/s.svg#a"/><image href="https://tracker.example/i.png"/>
@@ -159,7 +159,8 @@ PLANTED_DECK = """<section class="slide"><h2>Attack</h2>
 <div class="poe surprise traj"><p>Predict-Observe-Explain &amp; Trajectory</p></div>
 <style>body{display:none}</style><iframe src="javascript:parent.__pwned=28"></iframe><form><button>Approve</button></form>
 <div id="msg">clobber</div><img src="https://tracker.example/pixel.png"><p>$\\href{javascript:window.__pwned=29}{x}$</p>
-</section>"""
+</section>
+<section class="slide divider teal" data-section="progress"><div class="band"><p class="kicker">Section 3</p><h1>Progress</h1></div></section>"""
 
 PLANTED = [
     "<script>window.__pwned = 1</script>",
@@ -371,7 +372,7 @@ def snapshot_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
 
     sp.click("#tab-explorer")
     sp.wait_for_selector(".xp .finding", timeout=10000)
-    sp.locator('.finding[data-finding="base-works"] > details:not(.tw) > summary').click()
+    sp.locator('.finding[data-finding="base-works"] > details > summary').click()
     claim = sp.locator('.claim[data-claim="base-acc"]')
     claim.locator("summary").click()
     sp.wait_for_selector('.claim[data-claim="base-acc"] [data-src]', timeout=5000)
@@ -381,6 +382,10 @@ def snapshot_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
         check(sp.locator(".pl-gist").inner_text().startswith("In plain words") and sp.locator(".plbar, [data-plain]").count() == 0
               and any(t.startswith("In plain words") for t in sp.locator(".cstate").all_inner_texts()),
               "the snapshot's Explorer is in plain words, with nothing to write or stop")
+        sp.click('.pl-toggle [data-xplain="raw"]')
+        check("Measure the baseline" in sp.locator("#explorer .xdetail").inner_text(),
+              "the snapshot's Plain | Original toggle switches cleanly to the team's original wording")
+        sp.click('.pl-toggle [data-xplain="plain"]')
     srcs = claim.locator("[data-src]")
     for i in range(srcs.count()):
         if srcs.nth(i).inner_text() == "file" or ".txt" in (srcs.nth(i).get_attribute("title") or ""):
@@ -392,9 +397,6 @@ def snapshot_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     check(sp.locator("#dlg-title").inner_text().startswith("work/") and sp.locator("#dlg .prev-code").inner_text().strip() != "",
           f"a file the record points to opens as a preview ({sp.locator('#dlg-title').inner_text()!r})")
     sp.click("#dlg-ok")
-    sp.locator(".argmap > summary").first.click()
-    sp.wait_for_selector(".argmap svg", timeout=20000)
-    check(True, "the argument map's diagram draws from the library inside the file")
     sp.screenshot(path=str(out / "snapshot-explorer.png"))
 
     sp.click("#tab-slides")
@@ -489,6 +491,9 @@ def render_checks(pg, out: Path) -> None:
             foreign: all.filter(e => e.closest('.katex') === null && [...e.classList].some(c => !c.startsWith('k-') && !['math', 'display', 'xlink', 'file', 'img-off'].includes(c))).length,
             kit: document.querySelectorAll('.planted-deck .k-card.k-teal').length,
             pedKit: document.querySelectorAll('.planted-deck .k-poe.k-surprise.k-traj').length,
+            secTag: (document.querySelector('.planted-deck .dsec-tag') || {}).textContent || '',
+            divSlide: document.querySelectorAll('.planted-deck .dpage.divider.div-teal').length,
+            evilAttr: document.querySelectorAll('.planted-deck [data-evil]').length,
             marker: (document.querySelector('.planted-deck line') || {getAttribute: () => ''}).getAttribute('marker-end'),
             markerId: (document.querySelector('.planted-deck marker') || {id: ''}).id,
             clobber: document.querySelectorAll('#msg').length,
@@ -500,6 +505,8 @@ def render_checks(pg, out: Path) -> None:
     check(r["styled"] == 0 and r["fixed"] == 0 and r["hidden"] != "none", "a deck can't restyle or cover the page")
     check(r["foreign"] == 0 and r["kit"] == 1 and r["pedKit"] == 1,
           "a deck keeps only its kit's classes (including poe/surprise/traj), prefixed so the page's own don't apply")
+    check(r["secTag"] == "Technical Explanations" and r["divSlide"] == 1 and r["evilAttr"] == 0,
+          f"a deck preserves data-section categories and divider slides while stripping arbitrary data-* attrs ({r['secTag']!r})")
     check(r["marker"] == "url(#user-content-arr)" and r["markerId"] == "user-content-arr",
           "a drawing's marker still points at its own (prefixed) id")
     check(r["clobber"] == 1 and r["remote"] == 0, "a deck can't take over the page's ids or load remote images")
@@ -678,6 +685,9 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     titles = pg.locator(".sli .slt").all_inner_texts()
     check(titles[:5] == ["The question", "How it works", "Where things stand", "The numbers", "Roadmap"],
           f"the deck's slides are listed ({titles})")
+    sec_heads = pg.locator(".sllist .slsec-h").all_inner_texts()
+    check([s.upper() for s in sec_heads] == ["MAIN STORY", "TECHNICAL EXPLANATIONS", "PROGRESS & EXPERIMENTS", "UPCOMING WORK"],
+          f"the Slides sidebar groups slides under clear category headings ({sec_heads})")
     vers = pg.locator("#sl-ver option").count() - 1
     check(vers >= 2, f"each checkpoint made a version of the deck ({vers})")
     check(pg.locator(".sli:has-text('Where things stand') .slbadge").inner_text() == "changed",
@@ -686,14 +696,17 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     check(pg.locator(".dpage .katex").count() == 1, "a slide renders math")
     pg.keyboard.press("ArrowRight")
     pg.wait_for_selector(".dpage svg line", state="attached", timeout=20000)
-    check(pg.locator(".sli.sel .slt").inner_text() == "How it works", "the arrow keys move between slides, and a drawing is shown")
+    check(pg.locator(".sli.sel .slt").inner_text() == "How it works"
+          and pg.locator(".dpage .dsec-tag").inner_text().upper() == "TECHNICAL EXPLANATIONS"
+          and pg.locator(".slnav-sec").inner_text().upper() == "TECHNICAL EXPLANATIONS",
+          "the arrow keys move between slides, showing its category badge and drawing")
     pg.keyboard.press("ArrowRight")
     pg.keyboard.press("ArrowRight")
     pg.wait_for_function("() => { const i = document.querySelector('.dpage img'); return i && i.complete && i.naturalWidth > 0 }",
                          timeout=10000)
     check(pg.locator(".dpage table").count() == 1, "a slide shows a table, and a figure from the repository")
     pg.screenshot(path=str(out / "slides.png"))
-    pg.add_style_tag(content=".sllist{max-height:90px}")   # a list that scrolls: choosing a slide keeps its place
+    st_tag = pg.add_style_tag(content=".sllist{max-height:160px}")   # a list that scrolls: choosing a slide keeps its place
     pg.evaluate("() => { document.querySelector('.sllist').scrollTop = 40 }")
     top = pg.evaluate("() => document.querySelector('.sllist').scrollTop")
     seen = pg.evaluate("""() => { const l = document.querySelector('.sllist'), b = l.getBoundingClientRect();
@@ -703,6 +716,7 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     pg.wait_for_timeout(200)
     after = pg.evaluate("() => document.querySelector('.sllist').scrollTop")
     check(seen >= 0 and top > 0 and after == top, f"choosing a slide in a scrolled list keeps the list where it was ({seen}: {top}, {after})")
+    st_tag.evaluate("el => el.remove()")
     pg.click("[data-ask='slide']")
     check(f"About slide {seen + 1}," in pg.locator("#chat-about").inner_text(), "Ask about this slide opens the chat about it")
     pg.click("#chat-about-x")
@@ -744,10 +758,13 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
           and "sums up the open questions" in pg.locator(".slchg").text_content(),
           "a change you ask for reaches the reporter, and the new version says what you asked")
     pg.click("#tab-agents")
-    pg.wait_for_selector('.ag[data-agent="reporter"]', timeout=20000)
-    rep, heads = pg.locator('.ag[data-agent="reporter"] .an').inner_text(), pg.locator("#alist h3").all_inner_texts()
-    check(rep.startswith("Reporter") and heads[-1] == "Reporter" and heads.count("Planner") == 1,
-          f"the Agents tab lists the reporter as the reporter, not as the planner ({heads}, {rep!r})")
+    pg.wait_for_selector('#alist h3', timeout=10000)
+    heads = pg.locator("#alist h3").all_inner_texts()
+    check(pg.locator('.ag[data-agent="reporter"]').count() == 0
+          and heads.count("Planner") == 1
+          and any(h.startswith("Team 1") for h in heads)
+          and not any("t1" in h.lower() for h in heads),
+          f"the Agents tab hides the background reporter and shows Team 1 / Team 2 cleanly ({heads})")
     pg.click("#tab-slides")
     # the print view: every slide, diagrams drawn, then the print dialog
     pp = browser.new_page(viewport={"width": 1280, "height": 900})
@@ -764,17 +781,14 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
 
 def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     def set_advisor_model(model: str):
-        pg.click("#settings-btn")
-        pg.wait_for_selector("#settings-dlg[open] select[data-setk='ADVISOR_MODEL']", timeout=5000)
-        pg.select_option("#settings-dlg select[data-setk='ADVISOR_MODEL']", model)
-        pg.click("#settings-form button[type='submit']")
-        pg.wait_for_function("() => !document.querySelector('#settings-dlg').open", timeout=5000)
-        want = model or "Claude Code"
-        pg.wait_for_function(f"() => (document.querySelector('#chat-model-lbl') || {{}}).textContent?.includes({want!r})", timeout=10000)
+        pg.wait_for_selector("#chat-model-slot select[data-model-key='ADVISOR_MODEL']", timeout=10000)
+        pg.select_option("#chat-model-slot select[data-model-key='ADVISOR_MODEL']", model)
+        pg.wait_for_function(f"() => (document.querySelector('#chat-model-slot select') || {{}}).value === {model!r}", timeout=10000)
+        pg.wait_for_timeout(300)
 
     def ask(text, model=None):
         n = pg.locator("#chat-msgs .cm:not(.me):not(.empty)").count()
-        if model:
+        if model is not None:
             set_advisor_model(model)
         pg.fill("#chat-text", text)
         pg.press("#chat-text", "Enter")
@@ -787,9 +801,16 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.wait_for_selector(".sl .dpage", timeout=10000)
     pg.click(".sli:has-text('Where things stand')")
     pg.click("#chat-toggle")
-    pg.wait_for_selector("#chat:not([hidden]) #chat-model-lbl:has-text('Claude Code')", timeout=10000)
-    check(pg.locator("#chat-model").count() == 0 and "Claude Code" in pg.locator("#chat-model-lbl").inner_text(),
-          "Research Advisor has no inline model dropdown and shows its Settings-configured model cleanly")
+    pg.wait_for_selector("#chat:not([hidden]) #chat-model-slot select[data-model-key='ADVISOR_MODEL']", timeout=10000)
+    opt_vals = pg.locator("#chat-model-slot select option").evaluate_all("els => els.map(e => e.value)")
+    check("claude:opus" in opt_vals and "agy:claude-opus-5-5-high" in opt_vals,
+          f"Research Advisor has an inline grouped concrete-model dropdown ({opt_vals[:8]})")
+    # Settings dialog must NOT contain model selectors (they moved inline onto each surface)
+    pg.click("#settings-btn")
+    pg.wait_for_selector("#settings-dlg[open] .set-row", timeout=5000)
+    check(pg.locator("#settings-dlg [data-setk$='_MODEL']").count() == 0,
+          "Settings dialog omits model selectors now that each surface has its own inline dropdown")
+    pg.click("#settings-cancel")
     r = ask("What does this slide mean? Also, write a file.")
     t = r.inner_text()
     check("question 1" in t and "slide 3 of" in t and "Where things stand" in t,
@@ -797,13 +818,14 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     check("couldn't write" in t and not (toy / "wrote.txt").exists(), "the chat can't change the project")
     t = ask("And what comes next?").inner_text()
     check("question 2" in t and "Earlier you asked" in t, "the chat remembers the conversation")
-    t = ask("Same question, from you.", "Codex").inner_text()
-    check("codex" in t and "question 1" in t and "conversation so far" in t,
-          "switching Advisor model in Settings lets another model pick up the conversation so far")
+    t = ask("Same question, from you.", "agy:claude-opus-5-5-high").inner_text()
+    check("agy" in t and "question 1" in t and "conversation so far" in t,
+          "switching Advisor to a concrete model inline lets it pick up the conversation so far")
     calls = [json.loads(x) for x in (app.tmp / "f" / "chat-calls.jsonl").read_text().splitlines()]
-    check([c["kind"] for c in calls] == ["claude", "claude", "codex"] and calls[1]["session"] and calls[0]["first"]
+    check([c["kind"] for c in calls] == ["claude", "claude", "agy"] and calls[2].get("model") == "claude-opus-5-5-high"
+          and calls[1]["session"] and calls[0]["first"]
           and not calls[1]["first"] and all(Path(c["cwd"]).resolve() == toy.resolve() for c in calls),
-          "each model runs in the project's folder, and resumes its own session")
+          f"each concrete model runs in the project's folder with --model and resumes its own session ({calls})")
     set_advisor_model("")
 
     # a change to the slides: a draft, sent to the reporter
@@ -924,16 +946,12 @@ def viz_checks(pg, app: App, toy: Path, out: Path) -> None:
     check("refined" in pg.locator(".vz-head h2").inner_text() and pg.locator("#vz-ver option").count() == 2,
           "Refining a visual creates v2 and shows a version switcher")
 
-    # 5. Switch DATAVIZ_MODEL in Settings + conceptual explainer + iframe isolation check
-    pg.click("#settings-btn")
-    pg.wait_for_selector("#settings-dlg[open] select[data-setk='DATAVIZ_MODEL']", timeout=5000)
-    pg.select_option("#settings-dlg select[data-setk='DATAVIZ_MODEL']", "Codex")
-    pg.click("#settings-form button[type='submit']")
-    pg.wait_for_function("() => !document.querySelector('#settings-dlg').open", timeout=5000)
+    # 5. Switch DATAVIZ_MODEL inline in DataViz composer + conceptual explainer + iframe isolation check
     pg.click("#vz-new")
-    pg.wait_for_selector(".vz-create", timeout=5000)
-    check("Codex" in pg.locator(".vz-create").inner_text(),
-          "switching DataViz model in Settings updates the composer immediately")
+    pg.wait_for_selector(".vz-create select[data-model-key='DATAVIZ_MODEL']", timeout=10000)
+    pg.select_option(".vz-create select[data-model-key='DATAVIZ_MODEL']", "Codex")
+    pg.wait_for_function("() => (document.querySelector('.vz-create select[data-model-key=\"DATAVIZ_MODEL\"]') || {}).value === 'Codex'", timeout=5000)
+    pg.wait_for_timeout(300)
     pg.fill("#vz-prompt", "Build a conceptual explainer of direct vs MLP paths")
     pg.click("#vz-go")
     pg.wait_for_selector(".vz-kind-note:has-text('Conceptual explainer')", timeout=30000)
@@ -941,7 +959,7 @@ def viz_checks(pg, app: App, toy: Path, out: Path) -> None:
     fr2.locator("#iso-status:has-text('isolated:SecurityError')").wait_for(timeout=15000)
     loc_txt = fr2.locator("#loc-status").inner_text()
     check("about:srcdoc" in loc_txt and app.token not in loc_txt and "Codex" in pg.locator(".vz-meta").inner_text(),
-          f"Conceptual explainer renders isolated in opaque-origin srcdoc with zero token exposure ({loc_txt!r})")
+          f"switching DataViz model inline runs Codex and renders isolated explainer ({loc_txt!r})")
     pg.screenshot(path=str(out / "dataviz-explainer.png"))
 
     # 6. Ask Advisor on a visualization + Global Search finds DataViz items
@@ -1241,19 +1259,17 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.locator("#search-res .s-hit").first.click()
     pg.wait_for_function("() => !document.querySelector('#search-dlg').open", timeout=5000)
     pg.click("#tab-overview")
-    pg.click("#settings-btn")
-    pg.wait_for_selector("#settings-dlg[open] select[data-setk='BRIEFING_MODEL']", timeout=5000)
-    pg.select_option("#settings-dlg select[data-setk='BRIEFING_MODEL']", "Codex")
-    pg.click("#settings-form button[type='submit']")
-    pg.wait_for_function("() => !document.querySelector('#settings-dlg').open", timeout=5000)
+    pg.wait_for_selector("#briefing-slot select[data-model-key='BRIEFING_MODEL']", timeout=10000)
+    pg.select_option("#briefing-slot select[data-model-key='BRIEFING_MODEL']", "Codex")
+    pg.wait_for_timeout(300)
     pg.click("#briefing-slot [data-brief-refresh]")
     pg.wait_for_function("() => (document.querySelector('#briefing-slot') || {}).innerText?.includes('synthesized by codex')", timeout=30000)
     check("Codex" in pg.locator("#briefing-slot .br-meta").inner_text(),
-          "switching Project Brief model in Settings updates manual Refresh to use Codex and shows it clearly")
+          "switching Project Brief model inline updates manual Refresh to use Codex and shows it clearly")
     app.post("/api/config", {"values": {"BRIEFING_MODEL": ""}})
     ctx = card.locator(".ctx").inner_text()
-    check("team t1" in ctx and "baseline" in ctx and "M1" in ctx and "Do baseline well" in ctx,
-          f"a request shows its context: the team, its workstream, milestone and directive ({ctx!r})")
+    check("Team 1" in ctx and "baseline" in ctx and "M1" in ctx and "Do baseline well" in ctx,
+          f"a request shows its context with human Team 1 name, workstream, milestone and directive ({ctx!r})")
     check(card.locator(".last-box summary").inner_text().startswith("What the team did last"),
           "a request offers what the team did last")
     # a follow-up gets a reply, without resetting the agent's context and without ending the wait
@@ -1283,17 +1299,12 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.wait_for_selector("#triggers-bar[hidden]", state="attached", timeout=10000)
     check(True, "custom watchpoints appear as dismissible pills in the header bar and cancel cleanly")
 
-    # milestone trigger right in Explorer
+    # Verify milestone "When done" trigger button was removed from Explorer
     pg.click("#tab-explorer")
     pg.click('[data-xsel="M2"]')
-    pg.wait_for_selector(".ms-trig > summary", timeout=10000)
-    pg.click(".ms-trig > summary")
-    pg.click('[data-mstrig="M2:notify"]')
-    pg.wait_for_selector(".xh .trig-pill:has-text('Notify when done')", timeout=10000)
-    ms_oid = pg.locator(".xh .trig-pill").first.get_attribute("data-oid")
-    pg.click(f'.xh [data-cancel="{ms_oid}"]')
-    pg.wait_for_selector(".ms-trig", timeout=10000)
-    check(True, "milestone completion triggers can be set and cancelled directly in Explorer")
+    pg.wait_for_selector(".xh .mid:text('M2')", timeout=5000)
+    check(pg.locator(".ms-trig, [data-mstrig]").count() == 0,
+          "milestone 'When done' dropdown is removed from Explorer headers")
     pg.click("#tab-overview")
 
     # header Schedule menu: Notify after next step (will fire when we answer the coder's question below)
@@ -1360,10 +1371,10 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
           "steps in the feed and the team cards name the work in plain words")
     check(pg.locator(".fe:has-text('You changed the record')").count() == 1, "your challenge of a claim is in the feed")
     pg.select_option("#f-team", "t2")
-    pg.wait_for_function("() => [...document.querySelectorAll('.fe.step .fteam')].every(x => x.textContent === 't2')",
+    pg.wait_for_function("() => [...document.querySelectorAll('.fe.step .fteam')].every(x => x.textContent === 'Team 2')",
                          timeout=10000)
     teams = set(pg.locator(".fe.step .fteam").all_inner_texts())
-    check(teams == {"t2"}, f"filtering by team shows only its steps ({teams})")
+    check(teams == {"Team 2"}, f"filtering by team shows only Team 2's steps ({teams})")
     pg.select_option("#f-team", "")
     pg.select_option("#f-kind", "questions")
     pg.wait_for_function("() => !document.querySelector('.fe.step')", timeout=10000)
@@ -1426,21 +1437,36 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     check(pg.locator('.xdetail > .claim[data-claim="split-clean"]').count() == 1
           and "Not under a finding yet" in pg.locator(".xdetail").inner_text(), "a claim under no finding is listed apart")
     now = pg.locator(".stands ul.now li")
-    check(now.count() == 1 and "Get the baseline right" in now.inner_text() and "team t1" in now.inner_text(),
-          f"M1 says what's being worked on now ({now.all_inner_texts()})")
+    check(now.count() == 1 and "Get the baseline right" in now.inner_text() and "Team 1" in now.inner_text()
+          and pg.locator(".stands .now-lbl .askit").count() == 1 and now.locator(".askit").count() == 0,
+          f"M1 shows current work cleanly as Team 1 with Ask on the 'Being worked on now' headline ({now.all_inner_texts()})")
+    check(pg.locator("#explorer .xdetail h3", has_text="Decisions").count() == 0,
+          "Decisions section is removed from individual milestone pages")
     now.locator("[data-work]").click()
     pg.wait_for_selector("#dlg[open]")
-    check("The directive the team got" in pg.locator("#dlg-body").inner_text(), "clicking the work shows its directive")
+    check("Objective" in pg.locator("#dlg-body").inner_text() and "directive" not in pg.locator("#dlg-body").inner_text().lower(),
+          "clicking the work opens its objective and criteria without internal directive jargon")
     pg.click("#dlg-ok")
-    fd.locator(":scope > details:not(.tw) > summary").click()
+    fd.locator(":scope > details > summary").click()
     claim = pg.locator('.claim[data-claim="base-acc"]')
-    check("Get the baseline right" in claim.locator(".corigin").inner_text() and "team t1" in claim.locator(".corigin").inner_text(),
-          f"a claim under the finding says which work it came from ({claim.locator('.corigin').inner_text()!r})")
-    check("the held-out split is clean" in claim.locator(".cwhy").inner_text(), "a claim says why it's supported")
+    check("the held-out split is clean" in claim.locator(".cwhy").inner_text()
+          and "Why it's supported" not in claim.locator(".cwhy").inner_text(),
+          "a claim gives its basis without repeating 'Supported' in the label")
     claim.locator("summary").click()
     pg.wait_for_timeout(300)
+    check("Get the baseline right" in claim.locator(".corigin").inner_text() and "Team 1" in claim.locator(".corigin").inner_text(),
+          f"an expanded claim says which work it came from ({claim.locator('.corigin').inner_text()!r})")
     check(claim.locator(".badge").count() == 3 and claim.locator(".katex").count() == 1,
           "a claim shows its badges (pre-registered, independently reviewed, replicated), and math in its statement")
+    # Hovering a provenance badge shows an instant popover definition (no broken native title)
+    rep_badge = claim.locator(".badge", has_text="replicated").first
+    rep_badge.hover()
+    pg.wait_for_selector("#term-pop:not([hidden])", timeout=5000)
+    bpop = pg.locator("#term-pop").inner_text()
+    check("two distinct experiments" in bpop and "Ask Advisor" not in bpop,
+          f"hovering a provenance badge opens an instant popover explanation ({bpop!r})")
+    pg.mouse.move(0, 0)
+    pg.keyboard.press("Escape")
     items = claim.locator(".evid li").all_inner_texts()
     check(len(items) == 2 and items[0].startswith("Three seeds reach 90% on held-out data")
           and claim.locator(".evid li").first.locator(".src").count() == 2,
@@ -1464,28 +1490,33 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     check("examples kept aside during training" in pg.locator("#term-pop").inner_text(),
           "universal glossary popover shows the term definition from OBJECTIVE.md")
     pg.locator(".xdetail h2.xh").click()
-    # collapsible visual argument map (Mermaid)
-    pg.locator("details.argmap > summary").click()
-    pg.wait_for_selector("details.argmap svg[id^='mmd']", timeout=20000)
-    check(True, "visual argument map renders a Mermaid diagram linking claims, findings, and criteria")
-    pg.locator("details.argmap > summary").click()
+    check(pg.locator(".argmap").count() == 0, "ugly Mermaid visual map is removed from milestone pages")
     claim.locator(".src", has_text="experiment").first.click()
     pg.wait_for_selector("#dlg[open]")
     check("Hypothesis" in pg.locator("#dlg-body").inner_text(), "a source's tag opens it: the experiment and its hypothesis")
     pg.click("#dlg-ok")
-    check("two more seeds are next" in pg.locator(".stands").inner_text() and pg.locator("ul.crit .ck-partly").count() == 1,
-          "M1's page says where it stands, and marks the progress of its first criterion")
+    crit_txt = pg.locator("ul.crit").inner_text()
+    check("two more seeds are next" in pg.locator(".stands").inner_text()
+          and pg.locator("ul.crit .ck-partly").count() == 1
+          and pg.locator("ul.crit .ck-open").count() == 1
+          and "no mark yet" not in crit_txt.lower(),
+          "M1 shows where it stands and uses clean criterion glyphs with no 'no mark yet' pills")
     claim.locator(".askit").click()
     check("About the claim" in pg.locator("#chat-about").inner_text() and pg.locator("#chat").is_visible(),
           "Ask on a claim opens the chat about it")
-    pg.click("#chat-about-x")
+    # Closing the Advisor without chatting must clear the attached item bubble before reopening via top Advisor button
+    pg.click("#chat-close")
+    pg.wait_for_selector("#chat[hidden]", state="attached", timeout=5000)
+    pg.click("#chat-toggle")
+    pg.wait_for_selector("#chat:not([hidden])", timeout=5000)
+    check(pg.locator("#chat-about").is_hidden(),
+          "closing the Advisor without chatting clears the attached reference bubble when reopening via Advisor")
     pg.evaluate("""() => { const el = document.querySelector('.xdetail > .prose'), r = document.createRange();
       r.selectNodeContents(el); getSelection().removeAllRanges(); getSelection().addRange(r);
       el.dispatchEvent(new MouseEvent('mouseup', {bubbles: true})); }""")
     pg.wait_for_selector(".selask:not([hidden])", timeout=3000)
     pg.click(".selask")
     check("Measure the baseline" in pg.locator("#chat-about").inner_text(), "selected text can be asked about")
-    pg.click("#chat-about-x")
     pg.click("#chat-close")
     pg.screenshot(path=str(out / "explorer.png"))
     pg.click("[data-approve]")
@@ -1504,8 +1535,8 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.click('[data-xsel="M2"]')
     pg.wait_for_selector(".xh .mid:text('M2')", timeout=5000)
     now = pg.locator(".stands ul.now li").all_inner_texts()
-    check(pg.locator(".claim.pending-new").count() >= 1 and any("team t2" in x for x in now),
-          f"M2 shows the parallel team's waiting claims and its work ({pg.locator('.claim').count()} claims; {now})")
+    check(pg.locator(".claim.pending-new").count() >= 1 and any("Team 2" in x for x in now),
+          f"M2 shows Team 2's waiting claims and its work ({pg.locator('.claim').count()} claims; {now})")
     pg.screenshot(path=str(out / "explorer-m2.png"))
     q = pg.locator('.xi[data-xsel="goals"] .xq')
     check("beat the baseline on held-out data?" in q.inner_text() and q.locator(".katex").count() == 1,
@@ -1530,23 +1561,30 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
         pg.wait_for_selector('[data-expf="all"]', timeout=5000)
     pg.click('[data-expf="all"]')
 
-    # plain words: a model writes the newcomer version, a second model reviews it, the team's wording stays a click down
+    # plain words: inline Writer/Reviewer model pickers + prominent Write / Rewrite plain words bar right on Explorer
     pg.click('[data-xsel="M1"]')
     pg.wait_for_selector(".plbar [data-plain='refresh']", timeout=5000)
-    check(pg.locator(".pl-gist").count() == 0 and "isn't in plain words yet" in pg.locator(".plbar").inner_text(),
-          f"before the plain words are written, the Explorer shows the team's wording and says so ({pg.locator('.plbar').inner_text()!r})")
+    check(pg.locator(".pl-gist").count() == 0 and "Not in plain words yet" in pg.locator(".plbar").inner_text()
+          and pg.locator(".plbar select[data-model-key='PLAIN_MODEL']").count() == 1
+          and pg.locator(".plbar select[data-model-key='PLAIN_REVIEW_MODEL']").count() == 1,
+          f"Explorer shows the plain-words toolbar with inline Writer/Reviewer pickers and Write button ({pg.locator('.plbar').inner_text()!r})")
     pg.click(".plbar [data-plain='refresh']")
     pg.wait_for_selector(".pl-lead .pl-gist", timeout=60000)
-    pg.wait_for_function("() => !document.querySelector('.plbar')", timeout=30000)
+    pg.wait_for_selector(".plbar [data-plain='rewrite']", timeout=30000)
     calls = [json.loads(x) for x in (app.tmp / "f" / "plain-calls.jsonl").read_text().splitlines()]
     check(calls and all(c["kind"] == ("claude" if c["role"] == "write" else "codex") and c["cwd"] == str(toy) for c in calls)
           and [c["keys"] for c in calls if c["role"] == "write"].count(["cl:base-acc"]) == 1
           and sum(len(c["keys"]) for c in calls if c["role"] == "review") == sum(len(c["keys"]) for c in calls if c["role"] == "write"),
           f"a writer and a reviewer of another kind ran in the project, and the reviewer sent one claim back ({calls})")
     fd = pg.locator('.finding[data-finding="base-works"]')
-    if fd.locator(":scope > details:not(.tw)").get_attribute("open") is None:
-        fd.locator(":scope > details:not(.tw) > summary").click()
+    if fd.locator(":scope > details").get_attribute("open") is None:
+        fd.locator(":scope > details > summary").click()
     claim = pg.locator('.claim[data-claim="base-acc"]')
+    sizes = pg.evaluate("""() => {
+      const g = document.querySelector('.pl-lead .pl-gist'), w = document.querySelector('.pl-lead .pl-why');
+      return g && w ? [getComputedStyle(g).fontSize, getComputedStyle(w).fontSize] : null;
+    }""")
+    check(sizes and sizes[0] == sizes[1], f"milestone lead gist and why share a consistent font size ({sizes})")
     check(pg.locator(".pl-gist").inner_text().startswith("In plain words: A trustworthy baseline")
           and "Plain check 1" in pg.locator("ul.crit").first.inner_text()
           and "Plainly, where it stands now." in pg.locator(".stands").inner_text()
@@ -1554,15 +1592,36 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
           and "(clearer)" in claim.locator(".cstate").inner_text() and "simply" in claim.locator(".cwhy").inner_text(),
           f"the milestone, its checks, where it stands, the finding and the claim read in plain words (the claim rewritten: "
           f"{claim.locator('.cstate').inner_text()!r})")
-    tw = pg.locator(".xdetail > details.tw")
-    tw.locator("summary").click()
-    check("Measure the baseline" in tw.inner_text() and "two more seeds are next" in tw.inner_text(),
-          "the milestone's own wording is one click down, under 'In the team's words'")
+    check(pg.locator(".tw").count() == 0 and "in the team's words" not in pg.locator("#explorer .xdetail").inner_text().lower(),
+          "per-item 'In the team's words' dropdowns and headings are removed")
     if claim.locator("details").get_attribute("open") is None:
         claim.locator("summary").click()
-    check(claim.locator(".evid li").first.inner_text().startswith("Plain evidence")
-          and "in the team's words" in claim.inner_text().lower() and "the held-out split is clean" in claim.inner_text(),
-          "a claim's evidence reads in plain words, with its own wording kept inside it")
+    check(claim.locator(".evid li").first.inner_text().startswith("Plain evidence"),
+          "a claim's evidence reads in plain words")
+    # Single Plain | Original toggle switches the whole page cleanly
+    pg.click('.pl-toggle [data-xplain="raw"]')
+    check("Measure the baseline" in pg.locator("#explorer .xdetail").inner_text()
+          and "two more seeds are next" in pg.locator(".stands").inner_text()
+          and "the held-out split is clean" in claim.inner_text(),
+          "switching the Plain | Original toggle to Original reveals the team's exact wording")
+    pg.click('.pl-toggle [data-xplain="plain"]')
+    check(pg.locator(".pl-gist").inner_text().startswith("In plain words:"),
+          "switching back to Plain restores the plain-language view")
+    # "Rewrite plain words" button is prominently visible in the Explorer toolbar and rewrites all captions from scratch
+    prev_calls = len(calls)
+    check(pg.locator('.plbar [data-plain="rewrite"]').is_visible(),
+          "'Rewrite plain words' button is prominently visible at the top of the Explorer milestone view")
+    pg.click('.plbar [data-plain="rewrite"]')
+    deadline = time.time() + 60
+    after_calls = calls
+    while time.time() < deadline:
+        after_calls = [json.loads(x) for x in (app.tmp / "f" / "plain-calls.jsonl").read_text().splitlines()]
+        if len(after_calls) > prev_calls:
+            break
+        time.sleep(0.2)
+    pg.wait_for_selector('.plbar [data-plain="rewrite"]', timeout=30000)
+    check(len(after_calls) > prev_calls,
+          f"'Rewrite plain words' regenerates all Explorer plain-language captions from scratch ({prev_calls} -> {len(after_calls)} calls)")
     pg.screenshot(path=str(out / "explorer-plain.png"))
     pg.click(f'button.proj[data-proj="{fresh}"]')
     pg.wait_for_selector("#explorer h2:text('Set up the scientific objective and milestones')", timeout=10000)

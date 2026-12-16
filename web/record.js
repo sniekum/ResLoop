@@ -60,8 +60,8 @@ function renderRecordEditor() {
   $("#record-ed").innerHTML = `<div class="re${conv ? "" : " solo"}">
     ${conv ? `<section class="re-conv">
       <div class="chat-head"><strong>${RE.task === "import" ? "Importing, with a model" : RE.task === "edit" ? "Changing them, with a model" : "Drafting, with a model"}</strong>
-       <span id="re-model-lbl" class="hint"></span>
        <button class="quiet" id="re-new">New conversation</button></div>
+      <div id="re-model-slot" class="re-model-slot"></div>
       <div id="re-msgs" class="chat-msgs"></div>
       <form id="re-form"><textarea id="re-text" rows="3" placeholder="Answer its questions, or ask for changes to the drafts"></textarea>
        <div class="row end"><span id="re-busy" class="busy"></span><button type="submit" class="primary" id="re-send">Send</button></div></form>
@@ -145,8 +145,11 @@ async function reAsk(text, files = []) {
 }
 function renderRecordChat() {
   if (!RC || !$("#re-msgs")) return;
-  const lbl = $("#re-model-lbl");
-  if (lbl) lbl.textContent = RC.model_effective || "";
+  const mSlot = $("#re-model-slot");
+  if (mSlot) {
+    const mHtml = modelSelectHtml("ADVISOR_MODEL", RC.model_configured, {ariaLabel: "Drafting model"});
+    if (mSlot.dataset.sig !== mHtml) { mSlot.dataset.sig = mHtml; mSlot.innerHTML = mHtml; }
+  }
   const msgs = RC.thread ? RC.thread.msgs : [], busy = msgs.some(m => m.busy), last = msgs.length - 1;
   // a fresh draft goes straight into the editor, unless you've changed the editor since the last one
   if (!busy && last >= 0 && !RE.touched) (msgs[last].drafts || []).forEach((d, j) => { if (!d.sent) putDraft(last, j, true); });

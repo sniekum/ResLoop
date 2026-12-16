@@ -2,8 +2,17 @@
   The building blocks of a Sloop slide deck. The reporter reads this file before writing the deck; each slide below
   shows some of the blocks, with notes on when to use them. Copy the markup; use no class that isn't here.
 
-  The deck file holds only <section class="slide"> elements. Each is a fixed 1280×720 page: a title bar (the <h2> and
-  its <p class="sub">), the body, and a footer the app adds. The body's blocks are stacked vertically and centered.
+  The deck file holds only <section class="slide" data-section="..."> elements. Each is a fixed 1280×720 page:
+  a title bar (the <h2>, its category tag from data-section, and its <p class="sub">), the body, and a footer the app
+  adds. The body's blocks are stacked vertically and centered.
+
+  Slide categories (REQUIRED data-section attribute on every <section class="slide">):
+    data-section="main"      Main Story (navy)             data-section="method"    Technical Explanations (teal)
+    data-section="progress"  Progress & Experiments (sage) data-section="upcoming"  Upcoming Work (amber)
+    data-section="appendix"  Appendix (slate, optional)
+    (Optional custom category: data-section="slug:Display Label", styled in plum.)
+  Use <section class="slide divider teal|sage|amber|navy|slate" data-section="..."> between categories to announce
+  section transitions cleanly.
 
   Colors (for classes and for drawings):
     navy #16324F (structure, headings)   teal #087F8C (the method, emphasis)   sage #2A7B5B (works, supported)
@@ -21,7 +30,7 @@
 -->
 
 <!-- THE COVER: the deck's first slide. The kicker is a short line above the title; then a roadmap of the briefing. -->
-<section class="slide cover">
+<section class="slide cover" data-section="main">
   <div class="band">
     <p class="kicker">Research briefing · December 14, 2026</p>
     <h1>Do Small Language Models Learn to Count?</h1>
@@ -29,16 +38,16 @@
   </div>
   <h3>Roadmap of this briefing</h3>
   <div class="cols">
-    <div class="box navy fill"><h3>1. The question</h3><p class="small">What we want to know, and what would count as an answer.</p></div>
-    <div class="box teal fill"><h3>2. The method</h3><p class="small">How a hypothesis is proposed, tested and revised.</p></div>
-    <div class="box sage fill"><h3>3. What works</h3><p class="small">Results that held up, with their evidence.</p></div>
-    <div class="box amber fill"><h3>4. What's open</h3><p class="small">What failed, why, and what comes next.</p></div>
+    <div class="box navy fill"><h3>1. Main Story</h3><p class="small">The question, why accuracy misleads, and our running example.</p></div>
+    <div class="box teal fill"><h3>2. Technical Explanations</h3><p class="small">Model anatomy and each stage of the method, step by step.</p></div>
+    <div class="box sage fill"><h3>3. Progress &amp; Experiments</h3><p class="small">What held up, what surprised us, and why long strings broke.</p></div>
+    <div class="box amber fill"><h3>4. Upcoming Work</h3><p class="small">Open questions, active runs, and the phased roadmap.</p></div>
   </div>
 </section>
 
 <!-- CARDS: a colored header bar over a light panel; the workhorse for two or three side-by-side ideas.
      A NOTE: a full-width takeaway at the bottom, starting with a bold lead. -->
-<section class="slide">
+<section class="slide" data-section="main">
   <h2>Why Accuracy Alone Is Not Enough</h2>
   <p class="sub">A model can get the answer right for the wrong reason</p>
   <div class="cols">
@@ -63,7 +72,7 @@
 <!-- BOXES IN A FLOW: a sequence of stages or levels joined by arrows. A box is an outlined panel: an optional pill
      label, an <h3> in its color, then a line or two. "fill" gives it a light background. A flow of 3 to 5 boxes
      reads best; add "down" for a vertical flow. A CALLOUT: a worked or running example, set apart (plum by default). -->
-<section class="slide">
+<section class="slide" data-section="main">
   <h2>Four Levels of Understanding</h2>
   <p class="sub">Each level asks more of an explanation than the one before</p>
   <div class="flow">
@@ -75,9 +84,24 @@
   <div class="callout"><span class="pill plum">Running example</span><b>Level 1</b> says layer 2 matters for "a a b a → 3". <b>Level 3</b> says layer 2 stores a count of a's in two directions, and swapping them in from "a b b b" turns the answer into 1.</div>
 </section>
 
+<!-- SECTION DIVIDER: marks the transition into a new category (teal for method, sage for progress, amber for upcoming,
+     slate for appendix). Include a short kicker, the section heading, a framing subtitle, and 3-4 preview items. -->
+<section class="slide divider teal" data-section="method">
+  <div class="band">
+    <p class="kicker">Section 2 · Technical Explanations</p>
+    <h1>How the Discovery Method Works</h1>
+    <p class="sub">From raw layer activations to a verified, causal counting variable — traced step by step</p>
+  </div>
+  <div class="cols">
+    <div class="box teal fill"><h3>Model anatomy</h3><p class="small">Where attention heads and feed-forward layers write into the stream.</p></div>
+    <div class="box teal fill"><h3>Step-by-step pipeline</h3><p class="small">Each stage explained on one slide with our running example.</p></div>
+    <div class="box teal fill"><h3>Verification checks</h3><p class="small">How we prove a direction carries the effect instead of correlating.</p></div>
+  </div>
+</section>
+
 <!-- PREDICT -> OBSERVE -> EXPLAIN (POE): highlights pre-registered expectations vs. actual reality.
      Add class="surprise" on the Observed box when reality contradicted the prediction! -->
-<section class="slide">
+<section class="slide" data-section="progress">
   <h2>A Surprise on Longer Strings Changed Our Hypothesis</h2>
   <p class="sub">Adding more directions did not rescue unseen lengths — fitting range was the bottleneck</p>
   <div class="poe">
@@ -101,7 +125,7 @@
 </section>
 
 <!-- RESEARCH TRAJECTORY (traj): traces how the project's beliefs evolved across pivots and milestones. -->
-<section class="slide">
+<section class="slide" data-section="progress">
   <h2>How Our Understanding Evolved</h2>
   <p class="sub">Three pivots from naive accuracy to a verified causal counter</p>
   <div class="traj">
@@ -114,7 +138,7 @@
 
 <!-- STEPS STRIP: where a slide sits in a multi-step method ("done" for earlier steps, "now" for this one).
      Then the step's detail, often as two cards. -->
-<section class="slide">
+<section class="slide" data-section="method">
   <h2>Step 2: Find Where the Count Is Stored</h2>
   <p class="sub">Search for a few directions inside the layer that carry the count</p>
   <div class="steps"><span class="done">1. Find the layer</span><span class="now">2. Find the directions</span><span>3. Fit the rule</span><span>4. Test on new cases</span></div>
@@ -126,7 +150,7 @@
 
 <!-- BIG NUMBERS (stats) and BARS AGAINST A TARGET (meters). A meter's --v is the value and --t the target line,
      both as a percentage of the bar; leave --t out for no target. Use them for the few numbers that matter most. -->
-<section class="slide">
+<section class="slide" data-section="progress">
   <h2>The Count Survives on New Lengths, but Not on Long Ones</h2>
   <p class="sub">Share of the effect carried by the two directions, by string length</p>
   <div class="stats">
@@ -144,7 +168,7 @@
 
 <!-- A COMPACT TABLE with claim STATUS CHIPS: highlight the few decisive claims (6–7 rows max) and link to Explorer.
      chip supported | proposed | contested | refuted | retracted; milestone chip done | active | planned | blocked | dropped. -->
-<section class="slide">
+<section class="slide" data-section="appendix">
   <h2>Key Claims at a Glance</h2>
   <p class="sub">The decisive claims behind our findings (open Explorer for the complete record)</p>
   <table>
@@ -159,7 +183,7 @@
 
 <!-- A DRAWING: inline SVG for a schematic, a small chart or a diagram that boxes can't show. Give it a viewBox and
      draw in the palette's colors; text inherits the deck's font. Marker ids must be unique to their slide. -->
-<section class="slide">
+<section class="slide" data-section="progress">
   <h2>Why More Directions Don't Close the Gap</h2>
   <p class="sub">Seen lengths pass at any size; unseen lengths stay below the bar</p>
   <div class="cols w3-2 middle">
@@ -182,7 +206,7 @@
 </section>
 
 <!-- MATH: $...$ inline, $$...$$ for a displayed equation (LaTeX). Write &lt; &gt; &amp; for <, > and &. -->
-<section class="slide">
+<section class="slide" data-section="method">
   <h2>The Rule the Next Layer Applies</h2>
   <p class="sub">A two-variable formula predicts the output from the stored count</p>
   <p class="lead center">$$\hat{y} = \operatorname{round}\big(w \cdot c_{\text{a}} + b\big), \qquad c_{\text{a}} = \#\{i : x_i = \text{a}\}$$</p>
@@ -197,7 +221,7 @@
      since this file has no repository.) -->
 
 <!-- THE SCORECARD: what works, what's uncertain, what failed, side by side. -->
-<section class="slide">
+<section class="slide" data-section="progress">
   <h2>Honest Scorecard</h2>
   <p class="sub">What the evidence supports today, and what it doesn't</p>
   <div class="cols top">
@@ -208,7 +232,7 @@
 </section>
 
 <!-- THE ROADMAP: milestones as a flow of boxes with status chips, linked to the Explorer. -->
-<section class="slide">
+<section class="slide" data-section="upcoming">
   <h2>Roadmap: From One Model to Many</h2>
   <p class="sub">Each milestone builds on the one before</p>
   <div class="flow tight">

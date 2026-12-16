@@ -38,7 +38,7 @@ function aboutItem(kind, id) {
     L.push(`Claim \`${c.id}\` under milestone ${c.milestone}${m ? ` (“${m.title}”)` : ""}. Status: ${c.status}.`, `Statement: ${c.statement}`);
     if (c.evidence.length) L.push("Evidence:", ...c.evidence.map(e => `- ${e.kind} \`${e.ref}\`${e.shows ? `: ${e.shows}` : ""}`));
     L.push("History:", ...c.history.map(h => `- ${h.status}, by ${whoName(h.by)}${where(h)}, ${when(h.t)}${h.why ? `: ${h.why}` : ""}`));
-    if ((c.origin || []).length) L.push("It came from:", ...c.origin.map(o => `- “${o.title}” (team ${o.team}'s work, directive file .herdr-loop/directives/${o.work}.md${o.steps.length ? `, steps ${o.steps.join(", ")}` : ""})`));
+    if ((c.origin || []).length) L.push("It came from:", ...c.origin.map(o => `- “${o.title}” (${teamName(o.team)}'s work, directive file .herdr-loop/directives/${o.work}.md${o.steps.length ? `, steps ${o.steps.join(", ")}` : ""})`));
     const under = Object.values(XP.findings || {}).filter(f => f.claims.includes(c.id));
     if (under.length) L.push("It supports the findings:", ...under.map(f => `- [${f.status}] ${f.statement}`));
     return {kind, label: `the claim “${clip(c.statement, 70)}”`, detail: L.join("\n")};
@@ -69,12 +69,23 @@ function aboutItem(kind, id) {
   if (kind === "goals" && XP) return {kind, label: "the project's scientific objective", detail: "The scientific objective, from research/OBJECTIVE.md:\n\n" + XP.goals};
   if (kind === "subgoal" && XP && XP.subgoals[id]) {
     const s = XP.subgoals[id];
-    L.push(`A piece of the teams' work: team ${s.team}'s directive ${s.directive} (workstream \`${s.workstream || "?"}\`) toward milestone ${s.milestone || "none"}. Status: ${s.status}; ${s.steps} steps so far.`,
+    L.push(`A piece of the teams' work: ${teamName(s.team)}'s directive ${s.directive} (workstream \`${s.workstream || "?"}\`) toward milestone ${s.milestone || "none"}. Status: ${s.status}; ${s.steps} steps so far.`,
       `The directive is in .herdr-loop/directives/${s.id}.md.`);
     if (s.summary) L.push(`In plain words: ${s.summary}`);
     if (s.objective) L.push(`Objective: ${s.objective}`);
     if (s.done_when) L.push(`Done when:\n${s.done_when}`);
     return {kind, label: `the work “${clip(s.title || s.workstream || s.directive, 60)}”`, detail: L.join("\n")};
+  }
+  if (kind === "now" && XP) {
+    const m = XP.milestones.find(x => x.id === id);
+    if (!m || !(m.now || []).length) return null;
+    L.push(`Active work right now toward milestone ${m.id} (“${m.title}”):`);
+    for (const k of m.now) {
+      const s = XP.subgoals[k]; if (!s) continue;
+      L.push(`- ${teamName(s.team)} — ${s.title || s.workstream || s.directive} (${s.steps} steps; .herdr-loop/directives/${s.id}.md)${s.summary ? `: ${s.summary}` : ""}`);
+      if (s.objective) L.push(`  Objective: ${s.objective}`);
+    }
+    return {kind: "subgoal", label: `current work on ${m.id}`, detail: L.join("\n")};
   }
   if (kind === "slide" && SL) {
     const sl = slList(SL), x = sl[+id]; if (!x) return null;
@@ -83,11 +94,11 @@ function aboutItem(kind, id) {
   }
   if (kind === "step" && FD) {
     const e = FD.entries.find(x => String(x.n) === String(id)); if (!e) return null;
-    L.push(`Step ${e.step} of team ${e.team} (workstream \`${e.workstream || "?"}\`${e.milestone ? `, toward ${e.milestone}` : ""}), ${when(e.t)}. Status: ${e.status || "?"}.`,
+    L.push(`Step ${e.step} of ${teamName(e.team)} (workstream \`${e.workstream || "?"}\`${e.milestone ? `, toward ${e.milestone}` : ""}), ${when(e.t)}. Status: ${e.status || "?"}.`,
       `Its reports are in .herdr-loop/steps/ (or archived). Summary:\n\n${e.summary || ""}`);
     if ((e.commits || []).length) L.push("Commits:", ...e.commits.map(c => "- " + c));
     if ((e.results || []).length) L.push("Experiments:", ...e.results.map(r => `- ${typeof r === "string" ? r : r.id}`));
-    return {kind, label: `step ${e.step} of team ${e.team}`, detail: L.join("\n")};
+    return {kind, label: `step ${e.step} of ${teamName(e.team)}`, detail: L.join("\n")};
   }
   if (kind === "briefing" && BR && BR.brief && BR.brief.text) {
     return {kind: "other", label: "the Project Brief",
@@ -102,7 +113,7 @@ function aboutItem(kind, id) {
   if (kind === "request" && ST && ST.running) {
     const q = (ST.state.requests || []).find(x => x.id === id); if (!q) return null;
     L.push(`A question to the researcher from ${whoIs(q.agent)} (${q.id}), still waiting for an answer.`);
-    if (q.team) L.push(`Team ${q.team} is working on \`${q.workstream || "its directive"}\`${q.milestone ? ` toward ${q.milestone}` : ""}${q.step ? `, step ${q.step}` : ""}.`);
+    if (q.team) L.push(`${teamName(q.team)} is working on \`${q.workstream || "its directive"}\`${q.milestone ? ` toward ${q.milestone}` : ""}${q.step ? `, step ${q.step}` : ""}.`);
     if (q.objective) L.push(`Its directive: ${q.objective}`);
     L.push(`The question:\n\n${q.question}`);
     if (q.report && q.report.trim() !== q.question.trim()) L.push(`Its report so far:\n\n${clip(q.report, 3000)}`);
@@ -189,6 +200,8 @@ function selectionToAsk() {
 document.addEventListener("mouseup", (e) => {
   if (e.target === selAsk) return;
   setTimeout(() => {
+    const ep = $("#explain-pill");
+    if (ep && !ep.hidden) { selAsk.hidden = true; return; }
     const x = selectionToAsk();
     if (!x) { selAsk.hidden = true; return; }
     selAsk.style.left = Math.max(8, Math.min(window.innerWidth - 130, x.rect.right - 60)) + "px";
@@ -207,6 +220,7 @@ selAsk.onclick = () => {
 function setChatOpen(on) {
   chOpen = on; store.set("chatOpen", on);
   $("#chat").hidden = !on; $("#chat-toggle").setAttribute("aria-pressed", on);
+  if (!on && chAbout) { chAbout = null; renderAbout(); }
   renderDepth(); renderChips();
   if (on) { loadChat(); $("#chat-text").focus(); } else clearTimeout(chPoll);
 }
@@ -299,8 +313,11 @@ function draftHtml(d, i, j) {
 function renderChat() {
   if (!CH) return;
   renderDepth(); renderChips();
-  const lbl = $("#chat-model-lbl");
-  if (lbl) lbl.textContent = CH.model_effective ? `${CH.model_effective} · read-only` : "read-only";
+  const mSlot = $("#chat-model-slot");
+  if (mSlot) {
+    const mHtml = modelSelectHtml("ADVISOR_MODEL", CH.model_configured, {ariaLabel: "Research Advisor model"});
+    if (mSlot.dataset.sig !== mHtml) { mSlot.dataset.sig = mHtml; mSlot.innerHTML = mHtml; }
+  }
   const th = CH.thread, msgs = th ? th.msgs : [], busy = msgs.some(m => m.busy);
   const ts = $("#chat-thread"), opts = `<option value="">New conversation</option>` + CH.threads.map(t =>
     `<option value="${esc(t.id)}">${esc(new Date(t.t * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"}))}: ${esc(t.title)}</option>`).join("");
@@ -322,7 +339,7 @@ function renderChat() {
     box.dataset.seen = "1";
   }
   $("#chat-send").disabled = busy || !CH.model_ok;
-  $("#chat-busy").textContent = !CH.model_ok ? `${CH.model_effective || "Configured model"} isn't installed (change in Settings).` : "";
+  $("#chat-busy").textContent = !CH.model_ok ? `${CH.model_effective || "Selected model"} isn't installed — pick another above.` : "";
 }
 
 async function sendDraft(i, j, text, {asAnswerQid = ""} = {}) {
@@ -360,7 +377,7 @@ $("#chat-chips")?.addEventListener("click", (e) => {
 $("#chat-form").onsubmit = async (e) => {
   e.preventDefault();
   const text = $("#chat-text").value.trim(); if (!text || !SEL) return;
-  if (CH && !CH.model_ok) { $("#chat-busy").textContent = "Configure an installed Research Advisor model in Settings."; return; }
+  if (CH && !CH.model_ok) { $("#chat-busy").textContent = "Choose an installed model above."; return; }
   $("#chat-send").disabled = true;
   const r = await post("/api/chat", {repo: SEL, op: "ask", thread: (CH && chRepo === SEL && CH.current) || "", text, depth: chDepth, looking: chatLooking(), about: chAbout});
   if (r.ok) { $("#chat-text").value = ""; chAbout = null; renderAbout(); delete $("#chat-msgs").dataset.seen; loadChat(); }

@@ -182,23 +182,28 @@ function positionTermPop(rect) {
   const top = (rect.bottom + 8 + ph < window.innerHeight) ? (rect.bottom + 8) : Math.max(10, rect.top - ph - 8);
   pop.style.left = left + "px"; pop.style.top = top + "px";
 }
-function showTermPopContent(term, def, rect, ex = "", loading = false, isErr = false) {
+function showTermPopContent(term, def, rect, ex = "", loading = false, isErr = false, showAsk = true) {
   const pop = $("#term-pop"); if (!pop || !rect) return;
   clearTimeout(popHideTimer);
-  const ask = !loading && !isErr && def
+  const ask = showAsk && !SNAP && !loading && !isErr && def
     ? `<button type="button" class="quiet" data-ask-term="${esc(term)}" data-ask-def="${esc(def)}">Ask Advisor</button>`
     : "";
   const body = loading ? `<div class="tp-b hint">${esc(def || "Explaining…")}</div>`
     : `<div class="tp-b${isErr ? " err" : ""}">${esc(def)}</div>${ex ? `<div class="tp-ex">Example: ${esc(ex)}</div>` : ""}`;
-  pop.innerHTML = `<div class="tp-h"><strong>${esc(term)}</strong>${ask}</div>${body}`;
+  pop.innerHTML = (term || ask ? `<div class="tp-h"><strong>${esc(term)}</strong>${ask}</div>` : "") + body;
   pop.hidden = false;
   positionTermPop(rect);
 }
 function showTermPop(el) {
   if (!el) return;
+  if (el.dataset.tip) {
+    const title = el.dataset.tipTitle || "";
+    showTermPopContent(title, el.dataset.tip, el.getBoundingClientRect(), "", false, false, false);
+    return;
+  }
   const term = el.dataset.term || el.textContent, def = el.dataset.def || "";
   if (!def) return;
-  showTermPopContent(term, def, el.getBoundingClientRect(), el.dataset.ex || "");
+  showTermPopContent(term, def, el.getBoundingClientRect(), el.dataset.ex || "", false, false, true);
 }
 function hideTermPop(delay = 0) {
   const pop = $("#term-pop"); if (!pop) return;
@@ -252,6 +257,7 @@ function showExplainPillForSelection() {
   const left = Math.max(10, Math.min(window.innerWidth - pw - 10, rect.left + (rect.width - pw) / 2));
   const top = rect.top - ph - 8 > 8 ? rect.top - ph - 8 : rect.bottom + 8;
   pill.style.left = left + "px"; pill.style.top = top + "px";
+  const sa = $(".selask"); if (sa) sa.hidden = true;
 }
 async function explainTermAt(term, context, rect) {
   if (!SEL || !term || SNAP) return;
@@ -288,9 +294,10 @@ function wordAtPoint(x, y) {
   const wr = document.createRange(); wr.setStart(node, i); wr.setEnd(node, j);
   return {term: word, context: selectionContext(node, word), rect: wr.getBoundingClientRect()};
 }
-document.addEventListener("mouseover", e => { const t = e.target.closest(".term"); if (t) showTermPop(t); });
-document.addEventListener("mouseout", e => { if (e.target.closest(".term") && !e.relatedTarget?.closest?.("#term-pop")) hideTermPop(180); });
-document.addEventListener("focusin", e => { const t = e.target.closest(".term"); if (t) showTermPop(t); });
+document.addEventListener("mouseover", e => { const t = e.target.closest(".term, [data-tip]"); if (t) showTermPop(t); });
+document.addEventListener("mouseout", e => { if (e.target.closest(".term, [data-tip]") && !e.relatedTarget?.closest?.("#term-pop")) hideTermPop(180); });
+document.addEventListener("focusin", e => { const t = e.target.closest(".term, [data-tip]"); if (t) showTermPop(t); });
+document.addEventListener("focusout", e => { if (e.target.closest(".term, [data-tip]") && !e.relatedTarget?.closest?.("#term-pop")) hideTermPop(120); });
 document.addEventListener("mouseup", e => {
   if (e.target.closest("#explain-pill, #term-pop")) return;
   setTimeout(showExplainPillForSelection, 0);
@@ -312,8 +319,8 @@ document.addEventListener("click", e => {
     if (typeof askAbout === "function") askAbout({kind: "term", label: `the term “${askT.dataset.askTerm}”`, detail: `Glossary term: **${askT.dataset.askTerm}** — ${askT.dataset.askDef}`});
     return;
   }
-  const t = e.target.closest(".term");
-  if (t) { showTermPop(t); return; }
+  const t = e.target.closest(".term, [data-tip]");
+  if (t && !t.matches("button, a")) { showTermPop(t); return; }
   if (e.altKey && !e.target.closest("a, button, input, textarea, select, code, pre, #term-pop, .side")
       && e.target.closest("#v-overview, #v-explorer, #v-slides, #v-viz, #v-code, #chat-msgs")) {
     const hit = wordAtPoint(e.clientX, e.clientY);
@@ -364,9 +371,81 @@ async function openPreview(kind, ref) {
   }
 }
 
+// ── inline concrete-model selectors (per-surface, synced via /api/models & /api/config) ──
+let MODEL_CAT = null, modelCatLoading = false;
+async function ensureModels(force = false) {
+  if (SNAP || modelCatLoading || (MODEL_CAT && !force)) return MODEL_CAT;
+  modelCatLoading = true;
+  try {
+    const r = await get("/api/models" + (force ? "?refresh=1" : ""));
+    if (r && Array.isArray(r.groups)) {
+      MODEL_CAT = r;
+      if (typeof renderBriefing === "function" && typeof BR !== "undefined" && BR) renderBriefing();
+      if (typeof renderChat === "function" && typeof chOpen !== "undefined" && chOpen && typeof CH !== "undefined" && CH) renderChat();
+      if (typeof renderRecordChat === "function" && typeof RE !== "undefined" && RE && typeof RC !== "undefined" && RC) renderRecordChat();
+      if (typeof renderViz === "function" && VIEW === "viz" && typeof VZ !== "undefined" && VZ) renderViz();
+      if (typeof renderExplorer === "function" && VIEW === "explorer" && typeof XP !== "undefined" && XP) renderExplorer();
+    }
+  } catch (e) {} finally { modelCatLoading = false; }
+  return MODEL_CAT;
+}
+function modelSelectHtml(settingKey, currentVal, {ariaLabel = "Model", autoLabel = "", cls = ""} = {}) {
+  if (SNAP) return "";
+  const val = currentVal !== undefined && currentVal !== null
+    ? String(currentVal)
+    : String((MODEL_CAT && MODEL_CAT.values && MODEL_CAT.values[settingKey]) || "");
+  const defAuto = autoLabel || (settingKey === "PLAIN_REVIEW_MODEL" ? "Auto (other provider)" : "Auto");
+  let matched = val === "";
+  let opts = `<option value=""${val === "" ? " selected" : ""}>${esc(defAuto)}</option>`;
+  for (const grp of (MODEL_CAT && MODEL_CAT.groups) || []) {
+    const gLabel = grp.label + (grp.ok ? "" : " (not installed)");
+    opts += `<optgroup label="${esc(gLabel)}">` + (grp.options || []).map(o => {
+      const sel = o.value === val;
+      if (sel) matched = true;
+      return `<option value="${esc(o.value)}"${sel ? " selected" : ""}${o.ok === false && !sel ? " disabled" : ""}>${esc(o.label)}</option>`;
+    }).join("") + `</optgroup>`;
+  }
+  if (!matched && val) {
+    const lbl = (MODEL_CAT && MODEL_CAT.labels && MODEL_CAT.labels[val]) || val;
+    opts += `<option value="${esc(val)}" selected>${esc(lbl)}</option>`;
+  }
+  return `<select class="msel${cls ? " " + esc(cls) : ""}" data-model-key="${esc(settingKey)}" aria-label="${esc(ariaLabel)}" title="${esc(ariaLabel)}">${opts}</select>`;
+}
+document.addEventListener("change", async (e) => {
+  const sel = e.target && e.target.closest && e.target.closest("select[data-model-key]");
+  if (!sel || SNAP) return;
+  const key = sel.dataset.modelKey, val = sel.value;
+  const prev = (MODEL_CAT && MODEL_CAT.values && MODEL_CAT.values[key]) ?? "";
+  sel.disabled = true;
+  const r = await post("/api/config", {values: {[key]: val}});
+  sel.disabled = false;
+  if (!r || !r.ok) {
+    sel.value = prev;
+    tell("Couldn't change model", `<p>${esc((r && r.msg) || "Failed to save model setting.")}</p>`);
+    return;
+  }
+  if (MODEL_CAT && MODEL_CAT.values) MODEL_CAT.values[key] = val;
+  for (const other of document.querySelectorAll(`select[data-model-key="${CSS.escape(key)}"]`)) {
+    if (other !== sel) other.value = val;
+  }
+  toast("Model updated");
+  if (key === "BRIEFING_MODEL" && typeof loadBriefing === "function") loadBriefing(true);
+  if (key === "ADVISOR_MODEL") {
+    if (typeof loadChat === "function" && typeof chOpen !== "undefined" && chOpen) loadChat();
+    if (typeof loadRecordChat === "function" && typeof RE !== "undefined" && RE) loadRecordChat();
+  }
+  if (key === "DATAVIZ_MODEL" && typeof loadViz === "function" && VIEW === "viz") loadViz(true);
+  if ((key === "PLAIN_MODEL" || key === "PLAIN_REVIEW_MODEL") && typeof loadExplorer === "function" && VIEW === "explorer") loadExplorer(true);
+});
+
 // ── state ──
 let OV = null, SEL = SNAP ? SNAP.repo : store.get("sel", null), VIEW = store.get("view", "overview"), ST = null, startSig = "", seenQ = new Set(), firstLoad = true;
 const nice = {coder: "Coder", bugs: "Bug reviewer", science: "Science reviewer", planner: "Planner", reporter: "Reporter"};
 const kindName = {agy: "Antigravity", codex: "Codex", claude: "Claude Code"};
 const phaseText = {coder: "coding", review: "reviewing", wait: "waiting on a job"};
-const agentTitle = (a) => a.team ? `${a.team} · ${nice[a.role] || a.role}` : nice[a.role] || a.role;
+function teamName(tid) {
+  const s = String(tid || "").trim();
+  const m = /^t(\d+)$/i.exec(s);
+  return m ? `Team ${m[1]}` : s;
+}
+const agentTitle = (a) => a.team ? `${teamName(a.team)} · ${nice[a.role] || a.role}` : nice[a.role] || a.role;
