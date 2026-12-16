@@ -39,7 +39,7 @@ Default UI should be **calm, typographic, and borderless**. Pills, colored borde
 
 The interface is for a researcher steering science, not debugging the loop's internal state machine.
 
-- **Keep the header clean.** Show project name, high-level status (`Running`, `Paused`, `Waiting for you`, `Review outage`), and primary controls (`Pause` · `Schedule` · `Stop` + `Search` · `Settings` · `Show in Finder`). Never clutter the header with internal trivia like `Plan P026, last checkpoint c25, checkpoints every 5 steps`.
+- **Keep the header clean.** Show project name, high-level status (`Running`, `Paused`, `Waiting for you`, `Review outage`), and primary controls (`Pause` · `Resume` · `Schedule` · `Stop` + `Search` · `Settings` · `Show in Finder`). The run's controls stay in place when the run is paused or stopped, greyed out when they can't act, so the header doesn't shift; `Resume` continues a paused or stopped run. Never clutter the header with internal trivia like `Plan P026, last checkpoint c25, checkpoints every 5 steps`.
 - **Use plain human concepts, never internal loop jargon.**
   - Prefer *Command Center*, *Project Brief*, *Direct the Planner*, *Standing Rules*, *Schedule*, *assignment/work*.
   - Avoid leaking internal words like *directive*, *sub-goal*, *standing orders*, or IDs like `new directive D003` into primary labels.

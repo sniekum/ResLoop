@@ -207,6 +207,15 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
         check(pg.locator("#teams [data-restart], #teams [data-respawn], #planner [data-restart]").count() == 0,
               "Command Center Teams card has no redundant Reset/Restart action buttons")
         check(pg.locator(QSEL).count() == 1, "the question shows on Command Center")
+        check(pg.locator("#pause").is_enabled() and pg.locator("#resume").is_disabled() and pg.locator("#controls .menu.off").count() == 0,
+              "while the run goes, Pause, Schedule and Stop work, and Resume is greyed out")
+        pg.click("#pause")
+        pg.wait_for_selector("#resume:not([disabled])", timeout=15000)
+        check(pg.locator("#pause").is_disabled() and pg.locator("#state").inner_text() == "Paused",
+              f"Pause pauses the run, then is greyed out while Resume isn't ({pg.locator('#state').inner_text()!r})")
+        pg.click("#resume")
+        pg.wait_for_selector("#pause:not([disabled])", timeout=15000)
+        check(pg.locator("#resume").is_disabled(), "Resume carries the paused run on")
         if pg.locator("#reqs").count():
             check(pg.locator('#reqs [data-key="p:mp1"]').count() == 1, "the milestone proposal is a request too")
         pg.click("#tab-agents")
@@ -244,6 +253,17 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
         pg.wait_for_timeout(500)
         pg.screenshot(path=str(out / "start.png"))
         check(pg.locator("#kick").count() == 1, "a project with no run shows the start form")
+        check(pg.locator("#controls").is_visible() and pg.locator("#pause").is_disabled() and pg.locator("#resume").is_disabled()
+              and pg.locator("#schedmenu.off").count() == 1 and pg.locator("#stopmenu.off").count() == 1,
+              "with no run, Pause, Resume, Schedule and Stop stay in the header, greyed out")
+        pg.click("#schedmenu > summary")
+        check(pg.locator("#schedmenu[open]").count() == 0, "a greyed-out menu doesn't open")
+        got = pg.evaluate("""() => { const keep = ST, r = [];
+          ST = {...keep, setup: {...keep.setup, run: {id: "20261216-1200", phase: "plan", teams: []}, starting: false, old_loop: false}};
+          renderHeader(); r.push($("#pause").disabled, $("#resume").disabled, $("#stopmenu").classList.contains("off"));
+          ST = {...ST, setup: {...ST.setup, run: {...ST.setup.run, phase: "done"}}}; renderHeader(); r.push($("#resume").disabled);
+          ST = keep; renderHeader(); return r; }""")
+        check(got == [True, False, True, True], f"a stopped run can be resumed from the header, a finished one can't ({got})")
         ctx2 = b.new_context(viewport={"width": 1440, "height": 900}, color_scheme="dark")
         pg2 = ctx2.new_page()
         pg2.goto(app.url)

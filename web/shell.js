@@ -78,14 +78,17 @@ function renderHeader() {
   }
   const [t, c] = headerState();
   $("#state").textContent = t; $("#state").className = "state " + c;
-  if (ST.running) {
-    const s = ST.state;
-    $("#sub").textContent = s.starting ? "Setting up agents…" : "";
-    $("#pause").textContent = s.paused ? "Resume" : "Pause";
-  } else {
-    $("#sub").textContent = "";
+  // the run's controls stay in place, greyed out when they can't act; Resume continues a paused or stopped run, or
+  // a team an error stopped
+  const s = ST.running ? ST.state : null, u = ST.setup || {};
+  $("#sub").textContent = s && s.starting ? "Setting up agents…" : "";
+  $("#pause").disabled = !s || !!s.paused;
+  $("#resume").disabled = s ? !(s.paused || (s.teams || []).some(t => t.error)) : !(u.run && u.run.phase !== "done" && !u.starting && !u.old_loop);
+  for (const m of [$("#schedmenu"), $("#stopmenu")]) {
+    m.classList.toggle("off", !s); m.querySelector("summary").setAttribute("aria-disabled", String(!s));
+    if (!s) m.open = false;
   }
-  $("#controls").hidden = !ST.running; $("#controls-off").hidden = false;
+  $("#controls").hidden = false; $("#controls-off").hidden = false;
   $("#reveal").textContent = navigator.platform.startsWith("Mac") ? "Show in Finder" : "Open folder";
 }
 
@@ -144,7 +147,17 @@ document.addEventListener("click", async (e) => {
   if (d.rollback && await ask({title: `Roll back to ${d.rollback}?`, body: "<p>Everything returns to that checkpoint. Work after it is kept under git tags, and the planner re-plans.</p>", ok: "Roll back", danger: true})) {
     const r = await runCmd("rollback", [d.rollback]); await tell(r.ok ? "Rolling back" : "Couldn't roll back", `<p>${esc(r.msg)}</p>`); }
 });
-$("#pause").onclick = () => runCmd(ST && ST.running && ST.state.paused ? "resume" : "pause");
+$("#pause").onclick = () => runCmd("pause");
+$("#resume").onclick = async () => {   // a paused run carries on; a stopped one starts again, as Command Center's Resume run
+  if (ST && ST.running) return runCmd("resume");
+  $("#resume").disabled = true;
+  toast("Resuming. This can take a minute while herdr starts the agents.");
+  const r = await post("/api/start", {repo: SEL, mode: "resume"});
+  if (!r.ok) tell("Couldn't resume the run", `<p>${esc(r.msg || "Something went wrong.")}</p>`);
+  startSig = ""; await refreshAll();
+};
+for (const m of [$("#schedmenu"), $("#stopmenu")])   // greyed out while no run is going
+  m.querySelector("summary").addEventListener("click", (e) => { if (m.classList.contains("off")) e.preventDefault(); });
 $("#replan").onclick = async () => {
   $("#schedmenu").open = false;
   const r = await runCmd("checkpoint", []); setBusy(r.msg, !r.ok); toast(r.ok ? "Checkpoint scheduled" : "Couldn't schedule checkpoint"); };
