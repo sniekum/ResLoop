@@ -34,15 +34,21 @@ executive-grade briefing. Use this exact structure:
 
 1. **Lead takeaway (first paragraph, NO heading):** 1–2 plain sentences capturing both the biggest recent progress AND
    the main snag, tension, or open risk.
-2. `### Big picture` — 1–2 tight flowing narrative paragraphs (4–7 sentences total; do NOT dump a bulleted field list
-   restating `OBJECTIVE.md` or `MILESTONES.md` verbatim). Give the researcher a clear sense of *why* this work is being
-   done right now by tracing the causal chain outward in order:
-   - Start with how the recent progress and current work fit into the **immediate goal(s)** (what immediate question or
-     obstacle is being resolved right now, and why).
-   - Explain why clearing that immediate goal is necessary for—and what it unlocks in—the **active milestone(s)**
-     (reference milestones inline as `[M5](#M5)`, noting what still stands between here and clearing the milestone).
-   - Connect that milestone to the **broader scientific objective**: explain how completing this stage enables, tests,
-     or unlocks the overarching research aim rather than simply repeating the objective statement.
+2. `### Big picture` — where today's work sits in the project, from the top down, as three short paragraphs that
+   each start with a bold label. Write them for a smart reader from outside the field: describe each thing
+   intuitively, in everyday words, with no technical details, jargon, file names, step numbers or directive IDs (link
+   milestones as `[M5](#M5)`).
+   - `**Current milestone:**` what the active milestone is trying to achieve, in plain terms; how achieving it serves
+     the project's main scientific objective (don't just restate the objective); and where it fits in the overall
+     project: what the earlier milestones established, and what this one opens the way to. 2–3 sentences.
+   - `**Current subgoal:**` what the team is trying to get done now (its current directive, in
+     `.herdr-loop/directives/`; `.herdr-loop/state.json` says which one each team is on), and how that moves the
+     milestone forward. 1–2 sentences.
+   - `**Current work:**` what the team did most recently and what it's doing next, and how that serves the subgoal.
+     1–2 sentences.
+   When several teams are active, give each its own `**Current subgoal (team t2):**` and
+   `**Current work (team t2):**` paragraphs, after the milestone they serve; if they serve different milestones,
+   repeat the three parts for each milestone.
 3. `### Recent progress` — 2–4 concrete bullets on what was accomplished scientifically and technically. Ground
    abstract ideas in the project's concrete running examples (from `OBJECTIVE.md` when present), reference milestones
    as `[M2](#M2)` and claims as `[claim-id](#claim-id)` where helpful, and state key caveats honestly inline.
@@ -313,6 +319,7 @@ def _briefing_context(repo: Path) -> dict:
         met = sum(1 for c in crit if (checks.get(c) or {}).get("state") == "met")
         milestones.append({
             "id": m["id"],
+            "n": ms_list.index(m) + 1,  # where it falls in the project's plan
             "title": m.get("title", ""),
             "objective": clip_words(m.get("objective") or "", 180),
             "stands": clip_words(m.get("stands") or "", 180),
@@ -320,18 +327,25 @@ def _briefing_context(repo: Path) -> dict:
             "total": len(crit),
         })
     st = load_json(p.state, {}) or {}
+    steps = [e for e in jsonl_dicts(p.feed) if e.get("kind") == "step"]
     work = []
     for tid, t in sorted((st.get("teams") or {}).items()):
         if not t.get("active"):
             continue
         plain = directive_plain(p.root, t.get("directive"), tid)
+        last = next((e for e in reversed(steps) if e.get("team") == tid), {})
+        lines = [re.sub(r"^\s*(?:[-*+]|\d+\.)\s+", "", x) for x in str(last.get("summary") or "").splitlines()
+                 if x.strip() and not x.lstrip().startswith("#")]  # its report's first line of text
+        did = re.sub(r"[*_`]", "", lines[0]) if lines else ""
         work.append({
             "team": tid,
             "milestone": t.get("milestone") or "",
             "title": plain.get("title") or t.get("workstream") or "",
             "summary": clip_words(plain.get("summary") or "", 160),
+            "last": clip_words(did.strip(), 160),  # what its latest step did
         })
-    return {"question": question, "milestones": milestones, "work": work}
+    return {"question": question, "milestones": milestones, "work": work, "total": len(ms_list),
+            "done": [m["id"] for m in ms_list if m.get("status") == "done"]}
 
 
 def briefing_view(repo: Path, since: float = 0.0) -> dict:

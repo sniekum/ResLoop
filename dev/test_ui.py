@@ -1182,10 +1182,17 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
           "Project Brief Big picture context starts collapsed cleanly")
     pg.click("#br-ctx > summary")
     ctx_txt = pg.locator("#br-ctx").inner_text()
-    check(pg.locator("#br-ctx").get_attribute("open") is not None
-          and pg.locator("#br-ctx ul").count() == 0
-          and "gates M1" in ctx_txt and "unlocks" in ctx_txt and "held-out generalization" in ctx_txt,
-          f"expanding Big picture flows as narrative prose linking recent work -> milestone -> scientific objective ({ctx_txt[:120]!r})")
+    at = [ctx_txt.find(x) for x in ("Current milestone:", "Current subgoal:", "Current work:")]
+    check(pg.locator("#br-ctx").get_attribute("open") is not None and pg.locator("#br-ctx ul").count() == 0
+          and -1 not in at and at == sorted(at) and "fair bar" in ctx_txt,
+          f"expanding Big picture goes from the current milestone to its subgoal to the current work ({ctx_txt[:120]!r})")
+    pg.locator("#br-ctx").screenshot(path=str(out / "big-picture.png"))
+    fb = pg.evaluate("() => { const b = document.querySelector('#br-ctx .br-ctx-body'); b.innerHTML = fallbackContextHtml(BR.context, true); return b.innerText; }")
+    pg.locator("#br-ctx").screenshot(path=str(out / "big-picture-record.png"))
+    pg.evaluate("renderBriefing()")
+    at = [fb.find(x) for x in ("Current milestone", "Current subgoal", "Current work")]
+    check(-1 not in at and at == sorted(at) and re.search(r"milestone \d of \d", fb) and "Refresh" in fb,
+          f"until the brief's model writes it, the record gives the same three parts ({fb!r})")
     pg.click("#br-ctx > summary")
     pg.click("#briefing-slot [data-ask='briefing']")
     check("About the Project Brief" in pg.locator("#chat-about").inner_text() and pg.locator("#chat").is_visible(),

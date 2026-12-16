@@ -44,32 +44,28 @@ function splitBriefText(text) {
   if (h && h.index > 0) return {lead: s.slice(0, h.index).trim(), bigPic: "", rest: s.slice(h.index).trim()};
   return {lead: "", bigPic: "", rest: s};
 }
-function fallbackContextHtml(ctx, olderBrief = false) {
+function fallbackContextHtml(ctx, olderBrief = false) {   // the Big picture from the record, until the brief's model writes it
   if (!ctx) return "";
-  const sents = [];
-  const work = (ctx.work || []).filter(w => w.title);
-  if (work.length) {
-    const bits = work.map(w => {
-      const ms = w.milestone ? ` toward <button class="link" data-xms="${esc(w.milestone)}">${esc(w.milestone)}</button>` : "";
-      const why = w.summary ? ` (${mdInline(w.summary.replace(/\.$/, ""))})` : "";
-      return `<strong>${esc(w.title)}</strong>${ms}${why}`;
-    });
-    sents.push(`Right now, active work is focused on ${bits.join(" and ")}.`);
-  }
-  const ms = ctx.milestones || [];
-  if (ms.length) {
-    const bits = ms.map(m => {
-      const prog = m.total ? `, ${m.met}/${m.total} criteria met` : "";
-      const detail = m.stands || m.objective;
-      return `<button class="link" data-xms="${esc(m.id)}">${esc(m.id)}</button> (${esc(m.title)}${esc(prog)})${detail ? ` — ${mdInline(detail.replace(/\.$/, ""))}` : ""}`;
-    });
-    sents.push(`${work.length ? "That immediate work feeds into" : "Current focus is"} ${bits.join("; ")}.`);
-  }
-  if (ctx.question) {
-    sents.push(`Clearing this stage enables the broader scientific objective: ${mdInline(ctx.question)}`);
-  }
-  if (!sents.length) return "";
-  return `<p>${sents.join(" ")}</p>` + (olderBrief && !SNAP ? `<p class="hint">Click <strong>Refresh</strong> to generate a full narrative connection tailored to the latest progress.</p>` : "");
+  const msLink = (id) => `<button class="link" data-xms="${esc(id)}">${esc(id)}</button>`;
+  const end = (t) => /[.!?…]$/.test(t) ? t : t + ".";
+  const work = (ctx.work || []).filter(w => w.title), many = work.length > 1, done = ctx.done || [];
+  const ms = [...(ctx.milestones || [])];
+  for (const w of work) if (w.milestone && !ms.some(m => m.id === w.milestone)) ms.push({id: w.milestone});
+  const label = (l, w) => `<strong>${l}${many ? ` (team ${esc(w.team)})` : ""}:</strong>`;
+  const workParas = (ws) => ws.flatMap(w => [
+    `<p>${label("Current subgoal", w)} ${mdInline(end(w.title))}${w.summary ? " " + mdInline(end(w.summary)) : ""}</p>`,
+    w.last ? `<p>${label("Current work", w)} ${mdInline(end(w.last))}</p>` : ""]);
+  const paras = [];
+  ms.forEach((m, i) => {
+    const where = m.n && ctx.total ? ` It's milestone ${m.n} of ${ctx.total}${done.length ? ` (${done.map(msLink).join(", ")} ${done.length === 1 ? "is" : "are"} done)` : ""}.` : "";
+    paras.push(`<p><strong>Current milestone:</strong> ${msLink(m.id)}${m.title ? " " + esc(m.title) : ""}${m.objective ? ": " + mdInline(end(m.objective)) : "."}${where}`
+      + `${i === 0 && ctx.question ? ` It serves the project's question: ${mdInline(end(ctx.question))}` : ""}</p>`);
+    paras.push(...workParas(work.filter(w => w.milestone === m.id)));
+  });
+  paras.push(...workParas(work.filter(w => !w.milestone)));
+  if (!paras.length && ctx.question) paras.push(`<p>The project's question: ${mdInline(end(ctx.question))}</p>`);
+  if (!paras.length) return "";
+  return paras.join("") + (olderBrief && !SNAP ? `<p class="hint">Click <strong>Refresh</strong> to have these described in plain words.</p>` : "");
 }
 function renderBriefing() {
   const slot = $("#briefing-slot"); if (!slot) return;
@@ -104,7 +100,7 @@ function renderBriefing() {
   let bodyHtml;
   if (hasText) {
     const parts = splitBriefText(b.text);
-    const ctxInner = parts.bigPic ? md(parts.bigPic) : fallbackContextHtml(ctx, true);
+    const ctxInner = /current milestone/i.test(parts.bigPic) ? md(parts.bigPic) : fallbackContextHtml(ctx, true);   // an older brief's isn't in three parts
     const ctxBlock = ctxInner
       ? `<details class="br-ctx" id="br-ctx"${ctxOpen ? " open" : ""}><summary>Big picture<span class="hint">${esc(ctxHint)}</span></summary><div class="prose br-ctx-body">${ctxInner}</div></details>`
       : "";
