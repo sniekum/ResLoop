@@ -697,3 +697,11 @@ dialog.wide{width:min(860px,95vw)}
  .set-row{flex-direction:column;align-items:flex-start}
  .set-row input[type="text"]{width:100%}
 }
+/* An exported snapshot (body.snap; see web/snapshot.js): read-only, so nothing that acts, asks the Advisor or reaches the agents */
+body.snap .app{grid-template-columns:minmax(0,1fr)}
+body.snap .app > aside,body.snap #controls,body.snap #controls-off,body.snap #tab-code,body.snap #tab-agents,
+body.snap #chat-toggle,body.snap .askit,body.snap [data-ask],body.snap [data-ask-term],body.snap [data-reedit],
+body.snap [data-resetup],body.snap [data-code],body.snap [data-viz],body.snap [data-brief-refresh],
+body.snap [data-brief-stop],body.snap [data-slupdate],body.snap [data-slask],body.snap [data-slexport],
+body.snap [data-slprint],body.snap #vz-new,body.snap #vz-refine-btn,body.snap .vz-acts .btn-link,
+body.snap [data-vz-del],body.snap [data-vz-rerun],body.snap #vz-retry,body.snap .selask{display:none !important}

@@ -54,7 +54,7 @@ function joinPath(base, rel) {   // a path inside the project, or null if it wou
   }
   return out.join("/");
 }
-const fileUrl = (repo, path) => withT("/api/file?repo=" + encodeURIComponent(repo) + "&path=" + encodeURIComponent(path));
+const fileUrl = (repo, path) => SNAP ? snapFile(path) : withT("/api/file?repo=" + encodeURIComponent(repo) + "&path=" + encodeURIComponent(path));
 const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 
 function fixLinks(root, repo, base) {
@@ -117,7 +117,7 @@ const MMD = new Map();   // source -> SVG, or {error}
 let mermaidLoad = null, mmdSeq = 0;
 function loadMermaid() {
   if (!mermaidLoad) mermaidLoad = new Promise((res, rej) => {
-    const s = document.createElement("script"); s.src = "/vendor/mermaid.tiny.js";
+    const s = document.createElement("script");
     s.onload = () => {
       const dark = matchMedia("(prefers-color-scheme: dark)").matches;
       mermaid.initialize({startOnLoad: false, securityLevel: "strict", theme: dark ? "dark" : "neutral",
@@ -126,6 +126,9 @@ function loadMermaid() {
       res();
     };
     s.onerror = () => { mermaidLoad = null; rej(new Error("couldn't load the diagram library")); };
+    if (SNAP) return snapLib("mermaid").then(code => {   // the snapshot's copy: inline, so it runs at once
+      s.textContent = code; document.head.appendChild(s); window.mermaid ? s.onload() : s.onerror(); }, () => s.onerror());
+    s.src = "/vendor/mermaid.tiny.js";
     document.head.appendChild(s);
   });
   return mermaidLoad;

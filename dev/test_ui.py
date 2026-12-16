@@ -9,7 +9,10 @@ touches your loops, the app or herdr. --ref copies the code from a git commit in
 "before" screenshots); --python picks the interpreter for the app and the loop; --out keeps the screenshots there.
 """
 import argparse
+import base64
+import gzip
 import json
+import re
 import os
 import shutil
 import signal
@@ -60,9 +63,9 @@ def make_repo(path: Path, files: dict) -> None:
 class App:
     def __init__(self, tmp: Path, code: Path, py: str, rules: dict):
         self.tmp, self.code = tmp, code
-        for d in ("s", "c", "f"):
-            (tmp / d).mkdir()
-        self.env = dict(os.environ, PATH=f"{code / 'dev' / 'fake-herdr'}{os.pathsep}{os.environ['PATH']}",
+        for d in ("s", "c", "f", "home/Downloads"):
+            (tmp / d).mkdir(parents=True)
+        self.env = dict(os.environ, PATH=f"{code / 'dev' / 'fake-herdr'}{os.pathsep}{os.environ['PATH']}", HOME=str(tmp / "home"),
                         FAKE_DIR=str(tmp / "f"), XDG_STATE_HOME=str(tmp / "s"), XDG_CONFIG_HOME=str(tmp / "c"),
                         HERDR_SOCKET_PATH=str(tmp / "c" / "herdr" / "herdr.sock"), FAKE_DELAY="0.2",
                         FAKE_RULES=json.dumps(rules), FAKE_NL=json.dumps(NL))
@@ -261,6 +264,8 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
             overview_checks(pg, app, toy, out)
         if pg.evaluate("typeof openRecordEditor") == "function":
             record_checks(pg, app, toy, fresh, out)
+        if pg.locator("#snapshot-btn").count():
+            snapshot_checks(pg, app, toy, out, b)
         if pg.evaluate("typeof renderContent") == "function":
             render_checks(pg, out)
         else:
@@ -271,6 +276,126 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
         check(not rest, "no failed requests" + (": " + " | ".join(rest[:6]) if rest else ""))
         check(not outside, "the page never contacts anything but the app" + (": " + " | ".join(outside[:4]) if outside else ""))
         b.close()
+
+
+def snapshot_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
+    """Export a snapshot from the app, then open the file on its own, as whoever gets it would."""
+    pg.click(f'button.proj[data-proj="{toy}"]')
+    pg.click("#tab-overview")
+    pg.click("#snapshot-btn")
+    pg.wait_for_selector("#dlg[open] #dlg-body:has-text('It includes')", timeout=60000)
+    body = pg.locator("#dlg-body").inner_text()
+    check("Research Feed" in body and "milestones" in body and "DataViz chart" in body and "slides" in body
+          and "It leaves out" in body and "can't take it back" in body,
+          f"Export snapshot says what the file includes and leaves out ({body[:300]!r})")
+    pg.screenshot(path=str(out / "snapshot-dialog.png"))
+    pg.click("#dlg-ok")
+    pg.wait_for_selector("#dlg[open] #dlg-title:has-text('Snapshot saved')", timeout=30000)
+    pg.click("#dlg-cancel")
+    saved = sorted((app.tmp / "home" / "Downloads").glob("toy-snapshot-*.html"))
+    check(len(saved) == 1, f"Save puts one file in Downloads ({[f.name for f in saved]})")
+    if not saved:
+        return
+    again = app.post("/api/snapshot", {"repo": str(toy), "op": "save"})
+    check(again.get("ok") and again.get("name", "").endswith("-2.html")
+          and len(list((app.tmp / "home" / "Downloads").glob("toy-snapshot-*.html"))) == 2,
+          f"saving again never overwrites the first file ({again})")
+    doc = saved[0].read_text()
+    packed = re.search(r'<script type="text/plain" id="snap-data">([^<]+)</script>', doc)
+    text = doc + (gzip.decompress(base64.b64decode(packed.group(1))).decode() if packed else "")
+    check(packed and "work/t1-coder-1.txt" in text and app.token not in text and str(toy) not in text
+          and str(app.tmp / "home") not in text, "the file holds neither the app's token nor this computer's paths")
+    check(saved[0].stat().st_size < 4_000_000, f"its data and big libraries are packed ({saved[0].stat().st_size} bytes)")
+    markup = re.sub(r"<script\b[^>]*>.*?</script>", "<script></script>", doc, flags=re.S)  # the page, not its scripts' text
+    check(not re.search(r'(src|href)="/', markup) and "url(fonts/" not in doc and markup.count("<script>") > 10,
+          "every script, style, font and image is inside the file")
+
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900}, color_scheme="light")
+    sp = ctx.new_page()
+    errors, outside = [], []
+    sp.on("pageerror", lambda e: errors.append(str(e)))
+    sp.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+    sp.on("request", lambda r: outside.append(r.url) if not r.url.startswith(("file:", "data:", "about:", "blob:")) else None)
+    sp.goto(saved[0].as_uri())
+    sp.wait_for_selector("#feed .fe", timeout=20000)
+    sp.wait_for_selector("#briefing-slot .briefing", timeout=10000)
+    sp.screenshot(path=str(out / "snapshot-overview.png"))
+    check(sp.locator("#pname").inner_text() == "toy" and sp.locator("#state").inner_text() == "Read-only snapshot"
+          and sp.locator("#sub").inner_text().startswith("taken "), "the snapshot opens on its own, saying what it is")
+    hidden = ["aside #projects", "#tab-agents", "#tab-code", "#chat-toggle", "#controls-off", "#dash", "#start", "#snapshot-btn"]
+    check(not [h for h in hidden if sp.locator(h).first.is_visible()] and sp.locator("#tab-explorer").is_visible()
+          and sp.locator("#tab-slides").is_visible() and sp.locator("#tab-viz").is_visible(),
+          f"it shows the brief, the feed, the Explorer, the slides and the charts, and none of the app's controls "
+          f"({[h for h in hidden if sp.locator(h).first.is_visible()]})")
+    n_all = sp.locator("#feed .fe").count()
+    sp.select_option("#f-kind", "checkpoints")
+    sp.wait_for_function("n => document.querySelectorAll('#feed .fe').length < n", arg=n_all, timeout=5000)
+    check(sp.locator("#feed .fe.step").count() == 0 and sp.locator("#feed .fe").count() > 0,
+          "the feed's filters work in the snapshot")
+    sp.select_option("#f-kind", "")
+    check(sp.evaluate("post('/api/cmd', {cmd: 'stop'}).then(r => r.ok)") is False, "nothing in it can act")
+    sp.wait_for_selector("#briefing-slot .term", timeout=10000)
+    sp.locator("#briefing-slot .term").first.hover()
+    sp.wait_for_selector("#term-pop:not([hidden])", timeout=5000)
+    pop = sp.locator("#term-pop").inner_text()
+    sp.evaluate("""() => { const n = document.querySelector('#briefing-slot .br-lead'); const r = document.createRange();
+      r.selectNodeContents(n.querySelector('.term') || n); getSelection().removeAllRanges(); getSelection().addRange(r);
+      n.dispatchEvent(new MouseEvent('mouseup', {bubbles: true})); }""")
+    sp.wait_for_timeout(300)
+    check(bool(pop.strip()) and sp.locator("#term-pop [data-ask-term]:visible, #explain-pill:visible").count() == 0,
+          f"the glossary explains terms on hover, with no Ask Advisor or Explain ({pop[:60]!r})")
+    sp.mouse.move(0, 0)
+    sp.keyboard.press("Escape")
+
+    sp.click("#tab-explorer")
+    sp.wait_for_selector(".xp .finding", timeout=10000)
+    sp.locator('.finding[data-finding="base-works"] > details > summary').click()
+    claim = sp.locator('.claim[data-claim="base-acc"]')
+    claim.locator("summary").click()
+    sp.wait_for_selector('.claim[data-claim="base-acc"] [data-src]', timeout=5000)
+    check(sp.locator(".xdetail .askit:visible, .xdetail [data-code]:visible, .xdetail [data-viz]:visible, [data-reedit]:visible").count() == 0,
+          "the Explorer has no Ask, Code, Visualize or Edit buttons")
+    srcs = claim.locator("[data-src]")
+    for i in range(srcs.count()):
+        if srcs.nth(i).inner_text() == "file" or ".txt" in (srcs.nth(i).get_attribute("title") or ""):
+            srcs.nth(i).click()
+            break
+    sp.wait_for_selector("#dlg[open]", timeout=5000)
+    sp.locator("#dlg-body [data-preview-file]").first.click()
+    sp.wait_for_selector("#dlg[open] .prev-code", timeout=5000)
+    check(sp.locator("#dlg-title").inner_text().startswith("work/") and sp.locator("#dlg .prev-code").inner_text().strip() != "",
+          f"a file the record points to opens as a preview ({sp.locator('#dlg-title').inner_text()!r})")
+    sp.click("#dlg-ok")
+    sp.locator(".argmap > summary").first.click()
+    sp.wait_for_selector(".argmap svg", timeout=20000)
+    check(True, "the argument map's diagram draws from the library inside the file")
+    sp.screenshot(path=str(out / "snapshot-explorer.png"))
+
+    sp.click("#tab-slides")
+    sp.wait_for_selector(".sl .dpage", timeout=20000)
+    sp.click(".sli:has-text('The numbers')")
+    sp.wait_for_function("() => { const i = document.querySelector('.dpage img'); return i && i.complete && i.naturalWidth > 0 }",
+                         timeout=10000)
+    check(sp.locator("#sl-ver option").count() >= 2, "the slides show, with their figure and every version")
+    sp.screenshot(path=str(out / "snapshot-slides.png"))
+
+    sp.click("#tab-viz")
+    sp.click("[data-vz-sel]:has-text('Experiment accuracy comparison')")
+    sp.wait_for_selector("#vz-stage iframe.viz-frame", timeout=10000)
+    sp.frame_locator("#vz-stage iframe.viz-frame").locator("#viz-plot .main-svg").first.wait_for(timeout=20000)
+    check(sp.locator(".vz-acts button:visible, #vz-new:visible").count() == 0 and sp.locator("#vz-ver option").count() == 2,
+          "a chart draws inside the file, with its versions and no Refine, Delete or New buttons")
+    sp.select_option("#vz-ver", sp.locator("#vz-ver option").nth(1).get_attribute("value"))
+    sp.wait_for_function("() => !(document.querySelector('.vz-head h2') || {}).textContent.includes('refined')", timeout=10000)
+    sp.frame_locator("#vz-stage iframe.viz-frame").locator("#viz-plot .main-svg").first.wait_for(timeout=20000)
+    check(True, "and its earlier version draws too")
+    sp.screenshot(path=str(out / "snapshot-viz.png"))
+    sp.reload()
+    sp.wait_for_selector("#vz-stage iframe.viz-frame", timeout=10000)
+    check(True, "a reload comes back to the same tab")
+    check(not errors, "no errors in the snapshot" + (": " + " | ".join(errors[:5]) if errors else ""))
+    check(not outside, "the snapshot never reaches the network" + (": " + " | ".join(outside[:4]) if outside else ""))
+    ctx.close()
 
 
 def render_checks(pg, out: Path) -> None:

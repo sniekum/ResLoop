@@ -7,7 +7,7 @@ let vzRef = null, vzDraftPrompt = "", vzRefineOpen = false, vzFrameKey = "", vzL
 const vzDark = () => matchMedia("(prefers-color-scheme: dark)").matches;
 function vzAge(t) {
   if (!t) return "";
-  const s = Math.max(0, Math.round(Date.now() / 1000 - t));
+  const s = Math.max(0, Math.round((SNAP ? SNAP.taken : Date.now() / 1000) - t));   // a snapshot: as of when it was taken
   if (s < 60) return "just now";
   const m = Math.round(s / 60);
   if (m < 60) return `${m}m ago`;
@@ -221,11 +221,14 @@ async function mountVizFrame(d) {
   if (iframe && vzFrameKey === key) return;
   vzFrameKey = key;
   try {
-    const url = withT(`/api/viz/frame?repo=${encodeURIComponent(SEL)}&id=${encodeURIComponent(d.id)}&v=${encodeURIComponent(d.v)}&theme=${theme}`);
-    const resp = await fetch(url);
-    if (!resp.ok || vzFrameKey !== key) return;
-    const docHtml = await resp.text();
-    if (vzFrameKey !== key) return;
+    let docHtml = SNAP && await snapFrame(d.id, d.v, theme);
+    if (!SNAP) {
+      const url = withT(`/api/viz/frame?repo=${encodeURIComponent(SEL)}&id=${encodeURIComponent(d.id)}&v=${encodeURIComponent(d.v)}&theme=${theme}`);
+      const resp = await fetch(url);
+      if (!resp.ok || vzFrameKey !== key) return;
+      docHtml = await resp.text();
+    }
+    if (!docHtml || vzFrameKey !== key) return;
     iframe = document.createElement("iframe");
     iframe.className = "viz-frame";
     iframe.setAttribute("sandbox", "allow-scripts allow-downloads");

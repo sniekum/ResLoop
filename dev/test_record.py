@@ -638,6 +638,28 @@ def unit(code: Path) -> None:
               and not f.st["teams"]["t1"]["integrate"] and not (repo / ".git" / "MERGE_HEAD").exists(),
               "a merge that would overwrite an untracked file is skipped, not sent to t1 as a conflict")
 
+    # commit_summaries (a snapshot's commits, in two git calls) says what commit_diff says, merges included
+    with tempfile.TemporaryDirectory() as t:
+        repo = Path(t)
+        for args in (["init", "-q", "-b", "main"], ["config", "user.name", "t"], ["config", "user.email", "t@x"]):
+            H.git(repo, *args)
+        for i, (branch, f) in enumerate([("main", "a.txt"), ("side", "b.txt"), ("main", "c.txt")]):
+            if i == 1:
+                H.git(repo, "checkout", "-q", "-b", "side")
+            elif i == 2:
+                H.git(repo, "checkout", "-q", "main")
+            (repo / f).write_text(f"{f}\n")
+            H.git(repo, "add", "-A")
+            H.git(repo, "commit", "-q", "-m", f"add {f}")
+        H.git(repo, "merge", "-q", "--no-ff", "-m", "merge side", "side")
+        shas = H.git(repo, "log", "--all", "--format=%h").split()
+        got = H.commit_summaries(repo, shas + ["deadbeef", "a.txt"])
+        same = all({k: got[s][k] for k in ("sha", "short", "author", "date", "subject", "stat")}
+                   == {k: H.commit_diff(repo, s)[k] for k in ("sha", "short", "author", "date", "subject", "stat")}
+                   for s in shas)
+        check(sorted(got) == sorted(shas) and same and "b.txt" in got[shas[0]]["stat"],
+              "commit summaries, for many commits at once, match commit_diff's (a merge's files included)")
+
     # deterministic guards: MILESTONE_STATUS: done, PLAN: COMPLETE, and DIRECTIVE_DONE review gate
     with tempfile.TemporaryDirectory() as td:
         repo = Path(td)

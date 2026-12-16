@@ -4,8 +4,10 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&
 const store = {get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
                set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }};
 const withT = (p) => p + (p.includes("?") ? "&" : "?") + "t=" + encodeURIComponent(TOKEN);
-async function get(path) { const r = await fetch(withT(path), {cache: "no-store"}); return r.json(); }
+const SNAP = typeof SNAPSHOT === "undefined" ? null : SNAPSHOT;   // an exported, read-only snapshot (web/snapshot.js)
+async function get(path) { if (SNAP) return snapGet(path); const r = await fetch(withT(path), {cache: "no-store"}); return r.json(); }
 async function post(path, body) {
+  if (SNAP) return {ok: false, msg: "This is a read-only snapshot."};
   const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json", "X-Token": TOKEN}, body: JSON.stringify(body || {})});
   try { return await r.json(); } catch (e) { return {ok: false, msg: "HTTP " + r.status}; }
 }
@@ -228,7 +230,7 @@ function selectionContext(node, term) {
   return raw.slice(Math.max(0, idx - 120), Math.min(raw.length, idx + term.length + 140));
 }
 function showExplainPillForSelection() {
-  if (!SEL) { hideExplainPill(); return; }
+  if (!SEL || SNAP) { hideExplainPill(); return; }   // a snapshot can't ask for an explanation
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || sel.rangeCount === 0) { hideExplainPill(); return; }
   const range = sel.getRangeAt(0), anc = range.commonAncestorContainer;
@@ -252,7 +254,7 @@ function showExplainPillForSelection() {
   pill.style.left = left + "px"; pill.style.top = top + "px";
 }
 async function explainTermAt(term, context, rect) {
-  if (!SEL || !term) return;
+  if (!SEL || !term || SNAP) return;
   hideExplainPill();
   const repo = SEL;
   showTermPopContent(term, "Explaining in project context…", rect, "", true);
@@ -363,7 +365,7 @@ async function openPreview(kind, ref) {
 }
 
 // ── state ──
-let OV = null, SEL = store.get("sel", null), VIEW = store.get("view", "overview"), ST = null, startSig = "", seenQ = new Set(), firstLoad = true;
+let OV = null, SEL = SNAP ? SNAP.repo : store.get("sel", null), VIEW = store.get("view", "overview"), ST = null, startSig = "", seenQ = new Set(), firstLoad = true;
 const nice = {coder: "Coder", bugs: "Bug reviewer", science: "Science reviewer", planner: "Planner", reporter: "Reporter"};
 const kindName = {agy: "Antigravity", codex: "Codex", claude: "Claude Code"};
 const phaseText = {coder: "coding", review: "reviewing", wait: "waiting on a job"};

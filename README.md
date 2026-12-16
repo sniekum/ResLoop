@@ -136,6 +136,12 @@ System notifications come only for what needs you: questions, review outages, pr
 - **Changes come back as drafts.** Ask for a change to the slides, and the reply ends with a request for the reporter. Ask for a change to the milestones or the work, and it ends with a message for the planner. Ask for a plot or diagram, and it can suggest a one-click *Open in DataViz* draft. *Send* passes a loop draft on, and *Edit and send* lets you reword it first.
 - **Conversations are kept**, per project, in the app's state folder, not in the project. Each tool resumes its own session. If you switch models partway, the new one gets the conversation so far. *New conversation* starts afresh, and the drop-down at the top goes back to an earlier one.
 
+**Sharing a snapshot.** *Export snapshot*, in the header, saves a read-only copy of the project as one HTML file in your Downloads folder, to email or share however you like. It opens offline, with nothing to install, in any recent web browser (Chrome, Safari, Edge or Firefox from 2023 on).
+- **What it shows:** the Project Brief and Research Feed, the Explorer, the slides and the DataViz charts, as they were when you exported. Whoever opens it can look around, but can't change or run anything.
+- **What's in it besides:** previews of the files the record points to and the images it shows. Commits keep their message and list of changed files.
+- **What it leaves out:** the agents, the Advisor, the Code tab and source code, search, the app's token, and your computer's file paths.
+- Before saving, the dialog lists what's in it and how big the file is. A typical project is 3 to 5 MB, small enough to email. Anyone who gets the file can read everything in it and pass it on.
+
 The app follows your system's light or dark mode. Its server listens on your machine only (127.0.0.1) and needs a secret token, kept in `~/.local/state/herdr-loop/app.json`.
 
 ## From a terminal (optional)

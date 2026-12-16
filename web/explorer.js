@@ -129,7 +129,7 @@ function proposalsHtml() {
     <ul class="plain">${p.diff.map(d => `<li><strong>${esc(d.id)}</strong><span class="grow">${d.change === "added" ? "New: " : d.change === "removed" ? "Removed: " : "Changed: "}${esc(d.title)}${d.fields.length ? ` <span class="hint">(${esc(d.fields.map(f => f.replace("_", " ")).join(", "))})</span>` : ""}</span></li>`).join("") || `<li class="hint">No visible change.</li>`}</ul>
     <details><summary>The proposed milestones in full</summary><div class="prose">${md(p.text)}</div></details>
     <div class="row">${running() ? `<button class="primary" data-approve="${esc(p.id)}">Approve</button><button data-reject="${esc(p.id)}">Reject…</button>
-      <span class="hint">Approved milestones take effect at the next checkpoint.</span>` : `<span class="hint">Resume the run to approve or reject it.</span>`}</div></section>`).join("");
+      <span class="hint">Approved milestones take effect at the next checkpoint.</span>` : SNAP ? "" : `<span class="hint">Resume the run to approve or reject it.</span>`}</div></section>`).join("");
 }
 function pendingHtml() {
   const n = XP.pending.length;
@@ -419,15 +419,15 @@ function sourceHtml(e, claimId = "", evIdx = -1) {
     h += row("Experiment", `<code>${esc(e.ref)}</code> <button type="button" class="quiet" data-xexp="${esc(e.ref)}">Open in Experiments</button> <button type="button" class="quiet" data-code="experiment" data-codeid="${esc(e.ref)}">Code</button> <button type="button" class="quiet" data-viz="experiment" data-vizid="${esc(e.ref)}">Visualize in DataViz</button>`) + (!r ? `<p class="hint">It's no longer in the experiment registry.</p>`
       : row("Hypothesis", esc(r.hypothesis)) + row("Expected", esc(r.expected)) + row("Measured", r.metrics && `<code>${esc(r.metrics)}</code>`)
         + row("Notes", esc(r.notes)) + row("Command", r.command && `<code>${esc(r.command)}</code>`)
-        + row("Commit", r.commit && `<button type="button" class="link" data-preview-commit="${esc(String(r.commit))}"><code>${esc(String(r.commit).slice(0, 10))}</code> (open diff in Code)</button>`));
+        + row("Commit", r.commit && `<button type="button" class="link" data-preview-commit="${esc(String(r.commit))}"><code>${esc(String(r.commit).slice(0, 10))}</code>${SNAP ? "" : " (open diff in Code)"}</button>`));
   } else if (e.kind === "commit") {
     h += row("Commit", `<code>${esc(e.ref)}</code>`) + row("Message", e.subject ? esc(e.subject) : `<span class="hint">not found in this repository</span>`)
-      + (e.subject ? `<div style="margin:8px 0"><button type="button" data-preview-commit="${esc(e.ref)}">Open diff in Code</button></div>` : "");
+      + (e.subject ? `<div style="margin:8px 0"><button type="button" data-preview-commit="${esc(e.ref)}">${SNAP ? "Show the commit" : "Open diff in Code"}</button></div>` : "");
   } else {
     const vizAttr = claimId && evIdx >= 0 ? `data-viz="evidence" data-vizid="${esc(claimId + ":" + evIdx)}"` : `data-viz="file" data-vizid="${esc(e.ref)}"`;
     h += row("File", `<code>${esc(e.ref)}</code>${e.exists === false ? ` <span class="hint">(missing now)</span>` : ""}`)
       + (e.image && e.exists ? `<div><img class="thumb" alt="" src="${esc(fileUrl(SEL, e.ref))}"></div>`
-        : e.exists !== false ? `<div class="row" style="margin:8px 0"><button type="button" data-preview-file="${esc(e.ref)}">Open in Code</button><button type="button" class="quiet" ${vizAttr}>Visualize in DataViz</button></div>` : "");
+        : e.exists !== false ? `<div class="row" style="margin:8px 0"><button type="button" data-preview-file="${esc(e.ref)}">${SNAP ? "Open" : "Open in Code"}</button><button type="button" class="quiet" ${vizAttr}>Visualize in DataViz</button></div>` : "");
   }
   return h + row("Linked by", esc(whoName(e.by)) + (by ? ` <span class="hint">(${by})</span>` : "") + `, ${esc(when(e.t))}`);
 }

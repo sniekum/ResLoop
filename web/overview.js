@@ -2,7 +2,7 @@
 // ── overview: running dashboard ──
 const whoIs = (label) => { if (!label || label === "planner") return "The planner";
   const [t, r] = label.split("-"); return `${nice[r] || r} (${t})`; };
-const ago = (t) => { const m = Math.round((Date.now() / 1000 - t) / 60); return m < 1 ? "just now" : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
+const ago = (t) => { const m = Math.round(((SNAP ? SNAP.taken : Date.now() / 1000) - t) / 60); return m < 1 ? "just now" : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
 const clock = (t) => new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
 const sigOf = (v) => JSON.stringify(v);
 function setHtml(el, html) { if (el.dataset.sig !== html) { el.dataset.sig = html; el.innerHTML = html; return true; } return false; }
@@ -69,7 +69,7 @@ function fallbackContextHtml(ctx, olderBrief = false) {
     sents.push(`Clearing this stage enables the broader scientific objective: ${mdInline(ctx.question)}`);
   }
   if (!sents.length) return "";
-  return `<p>${sents.join(" ")}</p>` + (olderBrief ? `<p class="hint">Click <strong>Refresh</strong> to generate a full narrative connection tailored to the latest progress.</p>` : "");
+  return `<p>${sents.join(" ")}</p>` + (olderBrief && !SNAP ? `<p class="hint">Click <strong>Refresh</strong> to generate a full narrative connection tailored to the latest progress.</p>` : "");
 }
 function renderBriefing() {
   const slot = $("#briefing-slot"); if (!slot) return;
@@ -117,7 +117,7 @@ function renderBriefing() {
       ? `<details class="br-ctx" id="br-ctx"${ctxOpen ? " open" : ""}><summary>Big picture<span class="hint">${esc(ctxHint)}</span></summary><div class="prose br-ctx-body">${ctxInner}</div></details>`
       : "";
     bodyHtml = `${BR.latest_digest ? `<p class="br-dig">${esc(BR.latest_digest)}</p>` : ""}${ctxBlock}
-      <p class="hint">No synthesized brief yet. Click <strong>Generate brief</strong> for a candid summary of recent progress, sticking points, overruled reviewer concerns, and what's coming next${BR.auto_refresh ? " (auto-refreshes after each checkpoint)" : ""}.</p>${errNote}`;
+      ${SNAP ? "" : `<p class="hint">No synthesized brief yet. Click <strong>Generate brief</strong> for a candid summary of recent progress, sticking points, overruled reviewer concerns, and what's coming next${BR.auto_refresh ? " (auto-refreshes after each checkpoint)" : ""}.</p>`}${errNote}`;
   }
   const preview = (hasText && b.headline) ? `<div class="br-preview">${esc(b.headline)}</div>` : "";
   slot.innerHTML = `<section class="briefing"><details id="br-det"${open ? " open" : ""}>

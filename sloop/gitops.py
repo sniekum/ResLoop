@@ -269,3 +269,25 @@ def commit_diff(repo: Path, ref: str, max_chars: int = 40_000) -> dict:
         "patch": patch[:max_chars],
         "truncated": truncated,
     }
+
+
+def commit_summaries(repo: Path, refs) -> dict:
+    """commit_diff without the diff, for many commits in two git calls: {ref: summary} for the refs that are commits."""
+    refs = sorted({str(r).strip() for r in refs if re.fullmatch(r"[0-9a-fA-F]{6,40}", str(r).strip())})
+    if not refs or not is_git(repo):
+        return {}
+    p = subprocess.run(["git", "cat-file", "--batch-check=%(objectname)"], cwd=repo, capture_output=True, text=True,
+                       input="".join(r + "^{commit}\n" for r in refs))
+    full = {r: x for r, x in zip(refs, p.stdout.splitlines()) if re.fullmatch(r"[0-9a-f]{40}", x)} if not p.returncode else {}
+    if not full:
+        return {}
+    p = subprocess.run(["git", "log", "--no-walk=unsorted", "--stdin", "--stat", "-m", "--first-parent", "--date=short",
+                        "--format=%x1e%H%n%h%n%an%n%ad%n%s"], cwd=repo, capture_output=True, text=True,
+                       input="".join(x + "\n" for x in sorted(set(full.values()))))
+    by_sha = {}
+    for chunk in p.stdout.split("\x1e")[1:] if not p.returncode else []:
+        lines = chunk.split("\n")
+        if len(lines) >= 5:
+            by_sha[lines[0]] = {"kind": "commit", "sha": lines[0], "short": lines[1], "author": lines[2], "date": lines[3],
+                                "subject": lines[4], "stat": "\n".join(lines[5:]).strip(), "patch": "", "truncated": False}
+    return {r: dict(by_sha[x]) for r, x in full.items() if x in by_sha}

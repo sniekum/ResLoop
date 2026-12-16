@@ -17,6 +17,7 @@ function projState(p) {
   return ["No run yet", ""];
 }
 function renderSidebar() {
+  if (SNAP) return;   // a snapshot has no project list
   const ul = $("#projects");
   ul.innerHTML = OV.projects.map(p => {
     const [txt, cls] = projState(p);
@@ -70,6 +71,11 @@ function headerState() {
 function renderHeader() {
   const p = OV.projects.find(x => x.path === SEL);
   $("#pname").textContent = p ? p.name : SEL.split("/").pop();
+  if (SNAP) {
+    $("#state").textContent = "Read-only snapshot"; $("#state").className = "state stopped";
+    $("#sub").textContent = "taken " + new Date(SNAP.taken * 1000).toLocaleString([], {dateStyle: "medium", timeStyle: "short"});
+    return;
+  }
   const [t, c] = headerState();
   $("#state").textContent = t; $("#state").className = "state " + c;
   if (ST.running) {
@@ -104,15 +110,15 @@ document.addEventListener("click", (e) => {
 document.addEventListener("click", async (e) => {
   const b = e.target.closest("button,[data-preview-file],[data-preview-commit]"); if (!b) return;
   const d = b.dataset;
-  if (d.previewFile) {
+  if (d.previewFile) {   // a snapshot has no Code tab: its previews are the text the record points to
     if ($("#dlg").open) $("#dlg").close();
-    if (/\.(png|jpe?g|gif|webp|svg)$/i.test(d.previewFile) || typeof openCode !== "function") openPreview("file", d.previewFile);
+    if (SNAP || /\.(png|jpe?g|gif|webp|svg)$/i.test(d.previewFile) || typeof openCode !== "function") openPreview("file", d.previewFile);
     else openCode({file: d.previewFile});
     return;
   }
   if (d.previewCommit) {
     if ($("#dlg").open) $("#dlg").close();
-    if (typeof openCode === "function") openCode({commit: d.previewCommit});
+    if (typeof openCode === "function" && !SNAP) openCode({commit: d.previewCommit});
     else openPreview("commit", d.previewCommit);
     return;
   }
@@ -161,7 +167,7 @@ $("#msg").onkeydown = (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)
 // ── Global Search (Cmd-K / Ctrl-K) ──
 let searchTimer = null;
 function openSearch() {
-  if (!SEL) return;
+  if (!SEL || SNAP) return;
   const dlg = $("#search-dlg"), inp = $("#search-q"), res = $("#search-res");
   inp.value = "";
   res.innerHTML = `<div class="hint">Type to search milestones, findings, claims, experiments, decisions, feed entries, and slides.</div>`;
@@ -291,6 +297,43 @@ $("#settings-form")?.addEventListener("submit", async (e) => {
   else { busy.className = "busy err"; busy.textContent = r.msg || "Couldn't save."; }
 });
 
+// ── Export snapshot: a read-only copy of the project in one file, to send (the snapshot section of herdr_app.py) ──
+async function exportSnapshot() {
+  const repo = SEL, btn = $("#snapshot-btn");
+  if (!repo || btn.disabled) return;
+  btn.disabled = true; toast("Building the snapshot…");
+  let r = null;
+  try { r = await get("/api/snapshot?repo=" + encodeURIComponent(repo)); } catch (e) {} finally { btn.disabled = false; }
+  if (!r || !r.ok) return tell("Couldn't build the snapshot", `<p>${esc((r && r.msg) || "Something went wrong while building it.")}</p>`);
+  const n = (x, one, many) => `${x} ${x === 1 ? one : many}`;
+  const rec = [r.milestones && n(r.milestones, "milestone", "milestones"), r.findings && n(r.findings, "finding", "findings"),
+               r.claims && n(r.claims, "claim", "claims"), r.experiments && n(r.experiments, "experiment", "experiments")].filter(Boolean);
+  const has = [
+    (r.brief || r.feed) && [r.brief && "The Project Brief", r.feed && `the Research Feed (${n(r.feed, "entry", "entries")})`].filter(Boolean).join(" and "),
+    rec.length && `The scientific objective, ${rec.length > 1 ? rec.slice(0, -1).join(", ") + " and " + rec[rec.length - 1] : rec[0]}, with their evidence`,
+    r.slides && `The slides (${n(r.slides, "slide", "slides")}${r.versions > 1 ? `, and all ${r.versions} versions` : ""})`,
+    r.charts && n(r.charts, "DataViz chart", "DataViz charts"),
+    (r.files || r.images) && [r.files && `Previews of ${n(r.files, "file", "files")} the record points to`, r.images && n(r.images, "image", "images")].filter(Boolean).join(", and "),
+    r.commits && `The message and list of changed files of ${n(r.commits, "commit", "commits")}, not the code changes`,
+  ].filter(Boolean);
+  const mb = r.size >= 1e6 ? (r.size / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(r.size / 1e3)) + " KB";
+  const ok = await ask({title: `Export a snapshot of ${r.name}?`, wide: true, ok: "Save to Downloads", body: `
+    <p>It's one file (${mb}) that opens in any recent web browser, with nothing to install. Whoever opens it can look around but can't change or run anything.</p>
+    <p><strong>It includes</strong></p><ul>${has.map(x => `<li>${x}</li>`).join("")}</ul>
+    <p><strong>It leaves out</strong> the agents and their terminals, the Advisor and its conversations, the Code tab and source code${r.code ? ` (including ${n(r.code, "file", "files")} the record points to)` : ""}, search, and this computer's file paths.</p>
+    ${r.images_left ? `<p>${n(r.images_left, "image was", "images were")} left out because the images together would be too big.</p>` : ""}
+    ${r.size > 20e6 ? `<p>That's bigger than many email services accept (often 20 to 25 MB), so you may need to share it another way.</p>` : ""}
+    <p class="hint">Anyone who gets the file can read all of this and pass it on. Once it's sent, you can't take it back.</p>`});
+  if (!ok) return;
+  const s = await post("/api/snapshot", {repo, op: "save"});
+  if (!s.ok) return tell("Couldn't save the snapshot", `<p>${esc(s.msg || "Something went wrong while saving it.")}</p>`);
+  const mac = navigator.platform.startsWith("Mac");
+  if (await ask({title: "Snapshot saved", ok: mac ? "Show in Finder" : "Open the folder", cancel: "Close",
+                 body: `<p>It's in your ${s.folder === "Downloads" ? "Downloads" : "home"} folder as <code>${esc(s.name)}</code>. Attach it to an email, or share it however you like.</p>`}))
+    post("/api/snapshot", {repo, op: "reveal"});
+}
+$("#snapshot-btn").onclick = exportSnapshot;
+
 async function addProject() {
   let path = null;
   if (inWindow()) path = await window.pywebview.api.pick_folder();
@@ -306,6 +349,7 @@ $("#addp").onclick = addProject; $("#addp2").onclick = addProject;
 let sseSrc = null, sseRepo = null, ssePrev = {};
 window.SSE_OK = false;
 function connectEvents(repo) {
+  if (SNAP) { window.SSE_OK = true; return; }   // nothing changes in a snapshot, so nothing polls either
   if (sseRepo === repo && sseSrc && sseSrc.readyState !== 2) return;
   if (sseSrc) { try { sseSrc.close(); } catch (e) {} sseSrc = null; }
   window.SSE_OK = false; sseRepo = repo; ssePrev = {};
@@ -334,6 +378,7 @@ function connectEvents(repo) {
 
 // ── views and refresh ──
 function setView(v) {
+  if (SNAP && !SNAP.tabs.includes(v)) v = "overview";
   VIEW = v; store.set("view", v);
   for (const x of ["overview", "explorer", "slides", "viz", "code", "agents"]) { $("#tab-" + x).setAttribute("aria-selected", v === x); $("#v-" + x).hidden = v !== x; }
   if (v === "explorer") loadExplorer(true);
@@ -365,8 +410,8 @@ function renderProject() {
   const banners = [];
   if (ST.running && ST.state.starting) banners.push(`<div class="banner wait">Starting the agents in herdr. This takes a minute the first time.</div>`);
   $("#banners").innerHTML = banners.join("");
-  $("#dash").hidden = !ST.running; $("#start").hidden = ST.running;
-  if (ST.running) { startSig = ""; renderDash(ST.state); } else { $("#requests").hidden = true; $("#reqs").innerHTML = ""; renderStart(ST.setup); }
+  $("#dash").hidden = !ST.running; $("#start").hidden = ST.running || !!SNAP;   // a snapshot shows the brief and the feed
+  if (ST.running) { startSig = ""; renderDash(ST.state); } else { $("#requests").hidden = true; $("#reqs").innerHTML = ""; if (!SNAP) renderStart(ST.setup); }
   if (VIEW === "agents") renderAgents();
   if (VIEW === "explorer" && xpRepo !== SEL) loadExplorer(true);
   else if (VIEW === "explorer" && XP && XP.on) syncExplorerTriggers();
@@ -391,7 +436,16 @@ async function refreshAll() {
   if (SEL) { ensureGlossary(SEL); connectEvents(SEL); await refreshProject(); }
 }
 const PRINT = new URLSearchParams(location.search);
-if (PRINT.get("print") === "slides") printDeck(PRINT.get("repo") || "");
+if (SNAP && typeof DecompressionStream === "undefined") {   // the snapshot's data is gzip'd (web/snapshot.js)
+  document.body.classList.add("snap"); $("#pname").textContent = SNAP.name;
+  $("#project").hidden = false; $("#project").style.display = "flex"; $(".tabs").hidden = true;
+  $(".pbody").innerHTML = `<div class="empty-state"><h2>This browser can't open the snapshot</h2>
+    <p class="prose">Open the file in a recent version of Chrome, Safari, Edge or Firefox.</p></div>`;
+} else if (SNAP) {
+  document.body.classList.add("snap");
+  for (const x of ["explorer", "slides", "viz"]) $("#tab-" + x).hidden = !SNAP.tabs.includes(x);
+  setView(VIEW); setChatOpen(false); refreshAll();
+} else if (PRINT.get("print") === "slides") printDeck(PRINT.get("repo") || "");
 else {
   setView(VIEW); setChatOpen(chOpen); refreshAll();
   setInterval(() => { if (!window.SSE_OK) refreshAll(); }, 3000);
