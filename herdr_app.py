@@ -337,6 +337,44 @@ def mark_up(repo: Path) -> None:
         p.up = True
 
 
+_HERDR_SESS_CACHE = {"t": 0.0, "by_name": {}}
+
+
+def herdr_agent_sessions() -> dict:
+    """Cached map of live herdr agent name -> session id (15s TTL) so the Agents tab can resolve live models."""
+    now = time.time()
+    if now - _HERDR_SESS_CACHE["t"] < 15.0:
+        return _HERDR_SESS_CACHE["by_name"]
+    by_name = {}
+    if shutil.which("herdr"):
+        try:
+            p = subprocess.run(["herdr", "agent", "list"], stdin=subprocess.DEVNULL, capture_output=True,
+                               text=True, timeout=3, env=child_env())
+            if p.returncode == 0 and p.stdout.strip():
+                data = json.loads(p.stdout)
+                for a in (data.get("result") or {}).get("agents") or []:
+                    nm = a.get("name")
+                    sid = (a.get("agent_session") or {}).get("value") if isinstance(a.get("agent_session"), dict) else ""
+                    if nm and sid:
+                        by_name[nm] = str(sid)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    _HERDR_SESS_CACHE["t"] = now
+    _HERDR_SESS_CACHE["by_name"] = by_name
+    return by_name
+
+
+def enrich_agents_models(agents: list) -> list:
+    """Ensure every agent dict carries its resolved concrete model label (works even for already-running loops)."""
+    sess = herdr_agent_sessions() if any(a.get("kind") == "claude" for a in agents or []) else {}
+    for a in agents or []:
+        sid = sess.get(a.get("name") or "", "")
+        lbl = H._config.agent_model_label(a.get("kind") or "", a.get("role") or "", session_id=sid)
+        if lbl or not a.get("model"):
+            a["model"] = lbl
+    return agents
+
+
 def agents_from_state(st: dict) -> list:
     out = []
     teams = st.get("teams", {})
@@ -346,7 +384,7 @@ def agents_from_state(st: dict) -> list:
             continue
         out.append({"label": aid.replace(".", "-"), "name": a.get("name"), "role": a.get("role"), "team": team,
                     "kind": a.get("kind"), "activity": "", "min": 0, "held": None})
-    return out
+    return enrich_agents_models(out)
 
 
 def project_summary(repo: Path) -> dict:
@@ -1623,10 +1661,18 @@ def make_handler(conf: dict):
                     return self.terminal(q)
                 if u.path == "/api/config":  # safe settings editor for herdr_loop_config.py
                     return self._json(H._config.editable_config())
-                if u.path == "/api/models":  # grouped concrete models discovered across installed CLIs
+                if u.path == "/api/models":  # grouped base models + ordered thinking efforts across installed CLIs
                     cat = H._config.model_catalog(force=q.get("refresh") == "1")
                     vals = {k: getattr(H._config, k, "") for k in H._config.MODEL_SETTING_KEYS}
-                    return self._json({"ok": True, **cat, "values": vals})
+                    return self._json({
+                        "ok": True,
+                        "groups": cat["groups"],
+                        "efforts": cat["efforts"],
+                        "effort_order": cat["effort_order"],
+                        "labels": cat["labels"],
+                        "agy_reverse": cat["agy_reverse"],
+                        "values": vals,
+                    })
                 if u.path == "/api/events":  # Server-Sent Events stream of lightweight file fingerprints
                     repo = known_project(q.get("repo", "")) if q.get("repo") else None
                     return self.sse_events(repo)
@@ -1645,6 +1691,7 @@ def make_handler(conf: dict):
                         try:
                             r = ask(Path(info["sock"]), "state", [], timeout=5)
                             if r.get("ok"):
+                                enrich_agents_models(r["state"].get("agents_info") or [])
                                 return self._json({"running": True, "state": r["state"]})
                             old = "unknown command" in str(r.get("msg", ""))  # a loop from before the app
                         except (OSError, ValueError) as e:

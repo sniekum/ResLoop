@@ -371,8 +371,39 @@ async function openPreview(kind, ref) {
   }
 }
 
-// ── inline concrete-model selectors (per-surface, synced via /api/models & /api/config) ──
+// ── inline Model + Thinking Effort pickers (per-surface, synced via /api/models & /api/config) ──
 let MODEL_CAT = null, modelCatLoading = false;
+const EFFORT_LABELS_FALLBACK = {persistent: "Persistent", ultra: "Ultra", max: "Max", xhigh: "XHigh", high: "High", medium: "Medium", low: "Low"};
+function effortLabel(e) {
+  const k = String(e || "").toLowerCase();
+  return (MODEL_CAT && MODEL_CAT.efforts && MODEL_CAT.efforts[k]) || EFFORT_LABELS_FALLBACK[k] || e;
+}
+function splitModelSpec(raw) {
+  let s = String(raw || "").trim();
+  if (MODEL_CAT && MODEL_CAT.agy_reverse && MODEL_CAT.agy_reverse[s]) s = MODEL_CAT.agy_reverse[s];
+  const at = s.lastIndexOf("@");
+  if (at > 0) {
+    const eff = s.slice(at + 1).trim().toLowerCase();
+    if (EFFORT_LABELS_FALLBACK[eff] || (MODEL_CAT && MODEL_CAT.efforts && MODEL_CAT.efforts[eff])) {
+      return {base: s.slice(0, at).trim(), effort: eff};
+    }
+  }
+  return {base: s, effort: ""};
+}
+function findModelOption(base) {
+  if (!base || !MODEL_CAT || !Array.isArray(MODEL_CAT.groups)) return null;
+  for (const grp of MODEL_CAT.groups) {
+    for (const o of grp.options || []) if (o.value === base) return o;
+  }
+  return null;
+}
+function refreshModelPickers() {
+  if (typeof renderBriefing === "function" && typeof BR !== "undefined" && BR) renderBriefing();
+  if (typeof renderChat === "function" && typeof chOpen !== "undefined" && chOpen && typeof CH !== "undefined" && CH) renderChat();
+  if (typeof renderRecordChat === "function" && typeof RE !== "undefined" && RE && typeof RC !== "undefined" && RC) renderRecordChat();
+  if (typeof renderViz === "function" && VIEW === "viz" && typeof VZ !== "undefined" && VZ) renderViz();
+  if (typeof renderExplorer === "function" && VIEW === "explorer" && typeof XP !== "undefined" && XP) renderExplorer();
+}
 async function ensureModels(force = false) {
   if (SNAP || modelCatLoading || (MODEL_CAT && !force)) return MODEL_CAT;
   modelCatLoading = true;
@@ -380,53 +411,77 @@ async function ensureModels(force = false) {
     const r = await get("/api/models" + (force ? "?refresh=1" : ""));
     if (r && Array.isArray(r.groups)) {
       MODEL_CAT = r;
-      if (typeof renderBriefing === "function" && typeof BR !== "undefined" && BR) renderBriefing();
-      if (typeof renderChat === "function" && typeof chOpen !== "undefined" && chOpen && typeof CH !== "undefined" && CH) renderChat();
-      if (typeof renderRecordChat === "function" && typeof RE !== "undefined" && RE && typeof RC !== "undefined" && RC) renderRecordChat();
-      if (typeof renderViz === "function" && VIEW === "viz" && typeof VZ !== "undefined" && VZ) renderViz();
-      if (typeof renderExplorer === "function" && VIEW === "explorer" && typeof XP !== "undefined" && XP) renderExplorer();
+      refreshModelPickers();
     }
   } catch (e) {} finally { modelCatLoading = false; }
   return MODEL_CAT;
 }
 function modelSelectHtml(settingKey, currentVal, {ariaLabel = "Model", autoLabel = "", cls = ""} = {}) {
   if (SNAP) return "";
-  const val = currentVal !== undefined && currentVal !== null
+  const raw = currentVal !== undefined && currentVal !== null
     ? String(currentVal)
     : String((MODEL_CAT && MODEL_CAT.values && MODEL_CAT.values[settingKey]) || "");
+  const {base, effort} = splitModelSpec(raw);
   const defAuto = autoLabel || (settingKey === "PLAIN_REVIEW_MODEL" ? "Auto (other provider)" : "Auto");
-  let matched = val === "";
-  let opts = `<option value=""${val === "" ? " selected" : ""}>${esc(defAuto)}</option>`;
+  let matched = base === "";
+  let opts = `<option value=""${base === "" ? " selected" : ""}>${esc(defAuto)}</option>`;
   for (const grp of (MODEL_CAT && MODEL_CAT.groups) || []) {
     const gLabel = grp.label + (grp.ok ? "" : " (not installed)");
     opts += `<optgroup label="${esc(gLabel)}">` + (grp.options || []).map(o => {
-      const sel = o.value === val;
+      const sel = o.value === base;
       if (sel) matched = true;
       return `<option value="${esc(o.value)}"${sel ? " selected" : ""}${o.ok === false && !sel ? " disabled" : ""}>${esc(o.label)}</option>`;
     }).join("") + `</optgroup>`;
   }
-  if (!matched && val) {
-    const lbl = (MODEL_CAT && MODEL_CAT.labels && MODEL_CAT.labels[val]) || val;
-    opts += `<option value="${esc(val)}" selected>${esc(lbl)}</option>`;
+  if (!matched && base) {
+    const lbl = (MODEL_CAT && MODEL_CAT.labels && MODEL_CAT.labels[base]) || base;
+    opts += `<option value="${esc(base)}" selected>${esc(lbl)}</option>`;
   }
-  return `<select class="msel${cls ? " " + esc(cls) : ""}" data-model-key="${esc(settingKey)}" aria-label="${esc(ariaLabel)}" title="${esc(ariaLabel)}">${opts}</select>`;
+  const opt = findModelOption(base);
+  const effs = (opt && opt.efforts) || [];
+  let effHtml = "";
+  if (effs.length) {
+    const defTip = opt.default_effort ? `Thinking effort (default: ${effortLabel(opt.default_effort)})` : "Thinking effort";
+    const effOpts = `<option value=""${effort === "" ? " selected" : ""}>Default</option>` + effs.map(e =>
+      `<option value="${esc(e)}"${effort === e ? " selected" : ""}>${esc(effortLabel(e))}</option>`).join("");
+    effHtml = `<select class="msel msel-eff" data-effort-key="${esc(settingKey)}" aria-label="${esc(ariaLabel)} thinking effort" title="${esc(defTip)}">${effOpts}</select>`;
+  }
+  return `<span class="mpick${effHtml ? " has-eff" : ""}${cls ? " " + esc(cls) : ""}" data-mpick-key="${esc(settingKey)}" data-mpick-aria="${esc(ariaLabel)}" data-mpick-auto="${esc(autoLabel)}" data-mpick-cls="${esc(cls)}">`
+    + `<select class="msel" data-model-key="${esc(settingKey)}" aria-label="${esc(ariaLabel)}" title="${esc(ariaLabel)}">${opts}</select>${effHtml}</span>`;
 }
 document.addEventListener("change", async (e) => {
-  const sel = e.target && e.target.closest && e.target.closest("select[data-model-key]");
-  if (!sel || SNAP) return;
-  const key = sel.dataset.modelKey, val = sel.value;
-  const prev = (MODEL_CAT && MODEL_CAT.values && MODEL_CAT.values[key]) ?? "";
-  sel.disabled = true;
-  const r = await post("/api/config", {values: {[key]: val}});
-  sel.disabled = false;
+  const mSel = e.target && e.target.closest && e.target.closest("select[data-model-key]");
+  const eSel = !mSel && e.target && e.target.closest && e.target.closest("select[data-effort-key]");
+  if ((!mSel && !eSel) || SNAP) return;
+  const sel = mSel || eSel;
+  const wrap = sel.closest(".mpick");
+  const key = mSel ? mSel.dataset.modelKey : eSel.dataset.effortKey;
+  const prev = String((MODEL_CAT && MODEL_CAT.values && MODEL_CAT.values[key]) ?? "");
+  let nextVal = "";
+  if (mSel) {
+    const newBase = mSel.value;
+    const prevEff = splitModelSpec(prev).effort;
+    const opt = findModelOption(newBase);
+    const keepEff = newBase && prevEff && opt && Array.isArray(opt.efforts) && opt.efforts.includes(prevEff) ? prevEff : "";
+    nextVal = newBase ? (keepEff ? `${newBase}@${keepEff}` : newBase) : "";
+  } else {
+    const curBase = (wrap && wrap.querySelector("select[data-model-key]")?.value) || splitModelSpec(prev).base;
+    const newEff = eSel.value;
+    nextVal = curBase ? (newEff ? `${curBase}@${newEff}` : curBase) : "";
+  }
+  if (wrap) for (const s of wrap.querySelectorAll("select")) s.disabled = true;
+  const r = await post("/api/config", {values: {[key]: nextVal}});
+  if (wrap) for (const s of wrap.querySelectorAll("select")) s.disabled = false;
   if (!r || !r.ok) {
-    sel.value = prev;
+    refreshModelPickers();
     tell("Couldn't change model", `<p>${esc((r && r.msg) || "Failed to save model setting.")}</p>`);
     return;
   }
-  if (MODEL_CAT && MODEL_CAT.values) MODEL_CAT.values[key] = val;
-  for (const other of document.querySelectorAll(`select[data-model-key="${CSS.escape(key)}"]`)) {
-    if (other !== sel) other.value = val;
+  if (MODEL_CAT && MODEL_CAT.values) MODEL_CAT.values[key] = nextVal;
+  for (const p of document.querySelectorAll(`.mpick[data-mpick-key="${CSS.escape(key)}"]`)) {
+    const tmp = document.createElement("div");
+    tmp.innerHTML = modelSelectHtml(key, nextVal, {ariaLabel: p.dataset.mpickAria, autoLabel: p.dataset.mpickAuto, cls: p.dataset.mpickCls});
+    if (tmp.firstElementChild) p.replaceWith(tmp.firstElementChild);
   }
   toast("Model updated");
   if (key === "BRIEFING_MODEL" && typeof loadBriefing === "function") loadBriefing(true);

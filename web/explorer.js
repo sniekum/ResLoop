@@ -1,7 +1,7 @@
 // The Explorer tab: where the project stands by its scientific objective, milestones, findings, claims, and experiments.
 // Data comes from /api/record (files only, so it works when no loop is running); decisions go through the loop.
 
-let XP = null, xpSig = "", xpRepo = null, xpSel = null, xpOpen = new Set(), xpLoading = false, xpExpFilter = "all", xpRaw = false;
+let XP = null, xpSig = "", xpRepo = null, xpSel = null, xpOpen = new Set(), xpLoading = false, xpExpFilter = "all";
 const MS_STATUS = {planned: "Planned", active: "Active", done: "Done", blocked: "Blocked", dropped: "Dropped"};
 const CL_STATUS = {proposed: "Proposed", supported: "Supported", contested: "Contested", refuted: "Refuted", retracted: "Retracted"};
 const SUB_STATUS = {scheduled: "Scheduled", active: "In progress", done: "Done", replaced: "Replaced by newer work", ended: "Ended"};
@@ -59,7 +59,7 @@ function openMilestone(id) { xpSel = id; store.set("xp:" + SEL, id); setView("ex
 let xpFocus = null, xpExpFocus = null;
 function openClaim(id) { xpFocus = id; setView("explorer"); }
 function openExperiment(id) { xpSel = "experiments"; xpExpFocus = id; store.set("xp:" + SEL, xpSel); setView("explorer"); }
-function resetExplorer() { XP = null; xpSig = ""; xpRepo = null; xpRaw = false; $("#explorer").innerHTML = ""; }
+function resetExplorer() { XP = null; xpSig = ""; xpRepo = null; $("#explorer").innerHTML = ""; }
 
 function renderExplorer() {
   const box = $("#explorer");
@@ -110,7 +110,7 @@ function renderExplorer() {
       <button class="xi${xpSel === "experiments" ? " sel" : ""}" data-xsel="experiments"><span class="xt">Experiments</span><span class="xs">${nExp ? nExp + " run" + (nExp === 1 ? "" : "s") : "none yet"}</span></button>
       ${showUnlinked ? `<button class="xi${xpSel === "unlinked" ? " sel" : ""}" data-xsel="unlinked"><span class="xt">Not tied to a milestone</span><span class="xs">${nUn ? nUn + " item" + (nUn === 1 ? "" : "s") : "nothing"}</span></button>` : ""}
       <button class="xi${xpSel === "decisions" ? " sel" : ""}" data-xsel="decisions"><span class="xt">Your decisions</span><span class="xs">${XP.decisions.length || "none yet"}</span></button>
-    </div>${footBtns}</nav><div class="xdetail">${showPlainBar ? plainBar(isMs ? XP.milestones.find(x => x.id === xpSel) : null) : ""}${proposalsHtml()}${pendingHtml()}${detailHtml()}</div></div>`;
+    </div>${footBtns}</nav><div class="xdetail">${showPlainBar ? plainBar() : ""}${proposalsHtml()}${pendingHtml()}${detailHtml()}</div></div>`;
   if (xpSel !== "goals") markTerms(box.querySelector(".xdetail"));
   box.querySelector(".xdetail").scrollTop = scroll;
   for (const d of box.querySelectorAll("details[data-open]")) {
@@ -126,43 +126,30 @@ function renderExplorer() {
 }
 
 // ── plain words (sloop/plain.py): a model's newcomer-friendly version of each piece, reviewed by a second model ──
-const plainOf = (key) => { if (xpRaw) return null; const it = XP && XP.plain && XP.plain.items[key]; return it ? it.plain : null; };
-const plainDoubt = (key) => { if (xpRaw) return null; const it = XP && XP.plain && XP.plain.items[key]; return it && it.review && it.review.pass === false ? it.review.notes || "" : null; };
+const plainOf = (key) => { const it = XP && XP.plain && XP.plain.items[key]; return it ? it.plain : null; };
+const plainDoubt = (key) => { const it = XP && XP.plain && XP.plain.items[key]; return it && it.review && it.review.pass === false ? it.review.notes || "" : null; };
 function doubtChip(key) {
   const note = plainDoubt(key);
   if (note === null) return "";
-  return `<div class="pl-doubt-row"><button type="button" class="quiet pl-doubt" data-xplain="raw" data-tip="${esc(note || "A second model found this plain summary hard to follow.")}" data-tip-title="Plain summary flagged">Plain summary flagged · view original</button></div>`;
+  return `<div class="pl-doubt-row"><span class="pl-doubt" tabindex="0" data-tip="${esc(note || "A second model flagged this summary as hard to follow.")}" data-tip-title="Reviewer note">Summary flagged</span></div>`;
 }
-function hasPlainForMilestone(m) {
-  const items = XP && XP.plain && XP.plain.items;
-  if (!items) return false;
-  if (items["ms:" + m.id]) return true;
-  if ((m.findings || []).some(id => items["fd:" + id])) return true;
-  return (m.claims || []).some(id => items["cl:" + id]);
-}
-function plainToggleHtml(show) {
-  if (!show) return "";
-  return `<div class="depth-toggle pl-toggle" role="group" aria-label="Wording"><button type="button" data-xplain="plain" aria-pressed="${!xpRaw}">Plain</button><button type="button" data-xplain="raw" aria-pressed="${xpRaw}">Original</button></div>`;
-}
-function plainBar(m) {
+function plainBar() {
   const P = XP.plain;
   if (!P || SNAP) return "";
-  if (P.busy) return `<div class="plbar plbar-busy"><span class="dot working"></span><span>Writing plain-language summaries${P.busy.total ? ` (${P.busy.done} of ${P.busy.total}${P.busy.stage === "reviewing" ? ", reviewing" : P.busy.stage === "rewriting" ? ", revising" : ""})` : ""}…</span><button type="button" class="quiet" data-plain="stop">Stop</button></div>`;
+  if (P.busy) return `<div class="plbar plbar-busy"><span class="dot working"></span><span>Rewriting summaries${P.busy.total ? ` (${P.busy.done} of ${P.busy.total}${P.busy.stage === "reviewing" ? ", reviewing" : P.busy.stage === "rewriting" ? ", revising" : ""})` : ""}…</span><button type="button" class="quiet" data-plain="stop">Stop</button></div>`;
   const hasAny = !!Object.keys(P.items || {}).length;
-  const hasThis = !!(m && hasPlainForMilestone(m));
-  const toggle = plainToggleHtml(hasThis);
-  const status = !hasAny ? `<span class="plbar-note">Not in plain words yet</span>`
+  const status = !hasAny ? `<span class="plbar-note">Not written yet</span>`
     : P.stale ? `<span class="plbar-note">${P.stale} part${P.stale === 1 ? "" : "s"} out of date</span>`
     : "";
-  const writerSel = `<label class="msel-lbl"><span>Writer</span>${modelSelectHtml("PLAIN_MODEL", P.model_configured, {ariaLabel: "Plain words writer model"})}</label>`;
-  const revSel = `<label class="msel-lbl"><span>Reviewer</span>${modelSelectHtml("PLAIN_REVIEW_MODEL", P.review_configured, {ariaLabel: "Plain words reviewer model", autoLabel: "Auto (other provider)"})}</label>`;
+  const writerSel = `<label class="msel-lbl"><span>Writer</span>${modelSelectHtml("PLAIN_MODEL", P.model_configured, {ariaLabel: "Writer model"})}</label>`;
+  const revSel = `<label class="msel-lbl"><span>Reviewer</span>${modelSelectHtml("PLAIN_REVIEW_MODEL", P.review_configured, {ariaLabel: "Reviewer model", autoLabel: "Auto (other provider)"})}</label>`;
   const btn = !hasAny
-    ? `<button type="button" data-plain="refresh"${P.model_ok ? "" : " disabled"}>Write plain words</button>`
+    ? `<button type="button" data-plain="refresh"${P.model_ok ? "" : " disabled"}>Rewrite</button>`
     : P.stale
-      ? `<button type="button" data-plain="refresh"${P.model_ok ? "" : " disabled"}>Update (${P.stale})</button><button type="button" class="quiet" data-plain="rewrite"${P.model_ok ? "" : " disabled"}>Rewrite all</button>`
-      : `<button type="button" data-plain="rewrite"${P.model_ok ? "" : " disabled"}>Rewrite plain words</button>`;
+      ? `<button type="button" data-plain="refresh"${P.model_ok ? "" : " disabled"}>Update (${P.stale})</button><button type="button" class="quiet" data-plain="rewrite"${P.model_ok ? "" : " disabled"}>Rewrite</button>`
+      : `<button type="button" data-plain="rewrite"${P.model_ok ? "" : " disabled"}>Rewrite</button>`;
   const err = P.last_error && P.last_error !== "Stopped." ? `<div class="plbar-err">Last run issue: ${esc(clipText(P.last_error, 140))}</div>` : "";
-  return `<div class="plbar">${toggle}${status}<span class="plbar-ctrls">${writerSel}${revSel}${btn}</span>${err}</div>`;
+  return `<div class="plbar">${writerSel}${revSel}<span class="plbar-acts">${status}${btn}</span>${err}</div>`;
 }
 
 function counts(m) {
@@ -329,7 +316,7 @@ function detailHtml() {
     : `<p class="hint">None yet. Your answers to the agents' questions, and the milestone changes you approve or reject, appear here.</p>`);
   const m = XP.milestones.find(x => x.id === xpSel);
   const ps = m.pending.map(c => `<span class="pend">waiting: ${esc(MS_STATUS[c.status] || c.status)}${c.why ? ", " + esc(c.why) : ""}</span>`).join(" ");
-  let h = `<h2 class="xh"><span class="mid">${esc(m.id)}</span> ${esc(m.title)} ${pill("ms-" + (m.status || "planned"), MS_STATUS[m.status] || "No status")} ${ps}<span class="xh-acts">${SNAP ? plainToggleHtml(hasPlainForMilestone(m)) : ""}${askBtn("milestone", m.id)}</span></h2>`;
+  let h = `<h2 class="xh"><span class="mid">${esc(m.id)}</span> ${esc(m.title)} ${pill("ms-" + (m.status || "planned"), MS_STATUS[m.status] || "No status")} ${ps}<span class="xh-acts">${askBtn("milestone", m.id)}</span></h2>`;
   if (m.depends_on) h += `<p class="ms-dep">Depends on ${msLinks(m.depends_on)}</p>`;
   const P = plainOf("ms:" + m.id), stands = (P && P.stands) || m.stands;
   if (P) h += `<div class="pl-lead"><p class="pl-gist">${mdInline(P.gist)}</p>${P.why ? `<p class="pl-why">${mdInline(P.why)}</p>` : ""}${doubtChip("ms:" + m.id)}</div>`;
@@ -510,24 +497,18 @@ function unlinkedHtml() {
 }
 
 // ── actions ──
-document.addEventListener("click", async (e) => {   // write/rewrite the plain words now, or stop writing them
+document.addEventListener("click", async (e) => {   // write/rewrite summaries now, or stop writing them
   const b = e.target.closest("[data-plain]"); if (!b || !SEL) return;
   const op = b.dataset.plain;
   b.disabled = true;
-  if (op === "rewrite") xpRaw = false;
   const r = await post("/api/plain", {repo: SEL, op});
-  if (!r.ok) { b.disabled = false; tell("Couldn't write the plain words", `<p>${esc(r.msg || "Something went wrong.")}</p>`); }
-  else if (op === "rewrite") toast("Rewriting Explorer plain words from scratch…");
+  if (!r.ok) { b.disabled = false; tell("Couldn't rewrite summaries", `<p>${esc(r.msg || "Something went wrong.")}</p>`); }
+  else if (op === "rewrite") toast("Rewriting Explorer summaries from scratch…");
   loadExplorer(true);
 });
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-xsel],[data-xclaim],[data-xexp],[data-expf],[data-xplain],[data-jump-crit],[data-src],[data-psrc],[data-work],[data-challenge],[data-approve],[data-reject]"); if (!b) return;
+  const b = e.target.closest("[data-xsel],[data-xclaim],[data-xexp],[data-expf],[data-jump-crit],[data-src],[data-psrc],[data-work],[data-challenge],[data-approve],[data-reject]"); if (!b) return;
   const d = b.dataset;
-  if (d.xplain) {
-    xpRaw = d.xplain === "raw";
-    renderExplorer();
-    return;
-  }
   if (d.jumpCrit) {
     const li = $("#explorer")?.querySelector(`.crit li[data-crit="${CSS.escape(d.jumpCrit)}"]`);
     if (li) { li.classList.remove("flash"); void li.offsetWidth; li.classList.add("flash"); li.scrollIntoView({block: "center", behavior: "smooth"}); }

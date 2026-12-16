@@ -156,6 +156,20 @@ _MODEL_CAT_LOCK = threading.Lock()
 _MODEL_CAT_CACHE: dict = {"key": None, "t": 0.0, "data": None}
 _MODEL_CAT_TTL = 600.0
 _MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,120}$")
+EFFORT_ORDER = ("persistent", "ultra", "max", "xhigh", "high", "medium", "low")
+EFFORT_LABELS = {
+    "persistent": "Persistent",
+    "ultra": "Ultra",
+    "max": "Max",
+    "xhigh": "XHigh",
+    "high": "High",
+    "medium": "Medium",
+    "low": "Low",
+}
+_EFFORT_SUFFIX_RE = re.compile(r"-(persistent|ultra|max|xhigh|high|medium|low)$", re.I)
+_EFFORT_DISP_RE = re.compile(r"\s*\((persistent|ultra|max|xhigh|high|medium|low)\)\s*$", re.I)
+_CLAUDE_EFFORTS = ["max", "xhigh", "high", "medium", "low"]
+_CODEX_DEFAULT_EFFORTS = ["max", "xhigh", "high", "medium", "low"]
 _CLAUDE_ALIASES = (
     ("opus", "Claude Opus"),
     ("sonnet", "Claude Sonnet"),
@@ -164,33 +178,65 @@ _CLAUDE_ALIASES = (
 )
 
 
-def _strip_model_flag(args: list) -> list:
-    out, skip = [], False
-    for a in args or []:
-        s = str(a)
-        if skip:
-            skip = False
+def _sort_efforts(levels) -> list:
+    want = {str(x or "").strip().lower() for x in (levels or [])}
+    return [e for e in EFFORT_ORDER if e in want]
+
+
+def split_model_spec(spec: str) -> tuple:
+    """Split '<base>@<effort>' into (base, effort). Returns (spec, '') if no valid effort suffix."""
+    s = str(spec or "").strip()
+    if "@" in s:
+        base, eff = s.rsplit("@", 1)
+        eff_l = eff.strip().lower()
+        if eff_l in EFFORT_LABELS:
+            return base.strip(), eff_l
+    return s, ""
+
+
+def _strip_model_and_effort_flags(args: list) -> list:
+    out, i = [], 0
+    items = [str(a) for a in (args or [])]
+    while i < len(items):
+        s = items[i]
+        if s in ("--model", "-m", "--effort"):
+            i += 2
             continue
-        if s in ("--model", "-m"):
-            skip = True
+        if s.startswith(("--model=", "--effort=")) or (s.startswith("-m") and len(s) > 2):
+            i += 1
             continue
-        if s.startswith("--model=") or (s.startswith("-m") and len(s) > 2):
+        if s in ("-c", "--config") and i + 1 < len(items) and "model_reasoning_effort" in items[i + 1]:
+            i += 2
+            continue
+        if s.startswith(("-c=", "--config=")) and "model_reasoning_effort" in s:
+            i += 1
             continue
         out.append(s)
+        i += 1
     return out
 
 
-def _discover_cli_models(kind: str) -> list:
-    """Discover concrete selectable models for a CLI backend (cached via model_catalog)."""
-    items = []
-    seen = set()
+def _format_claude_model(mid: str) -> str:
+    s = str(mid or "").strip()
+    low = s.lower()
+    for alias, lbl in _CLAUDE_ALIASES:
+        if low == alias:
+            return lbl
+    m = re.match(r"^claude-([a-z]+)-(\d+)-(\d+)(?:-\d{6,})?$", low)
+    if m:
+        return f"Claude {m.group(1).title()} {m.group(2)}.{m.group(3)}"
+    m2 = re.match(r"^claude-([a-z]+)-(\d+)$", low)
+    if m2:
+        return f"Claude {m2.group(1).title()} {m2.group(2)}"
+    return s
 
-    def add(slug: str, label: str) -> None:
-        s = str(slug or "").strip()
-        if not s or not _MODEL_ID_RE.match(s) or s in seen:
-            return
-        seen.add(s)
-        items.append({"value": f"{kind}:{s}", "label": str(label or s).strip(), "model": s, "kind": kind})
+
+def _discover_cli_models(kind: str) -> tuple:
+    """Discover base selectable models + ordered effort levels for a CLI backend.
+    Returns (items_list, agy_variants_dict, extra_labels_dict).
+    """
+    items, agy_variants, extra_labels = [], {}, {}
+    seen = set()
 
     if kind == "agy":
         if shutil.which("agy"):
@@ -200,14 +246,51 @@ def _discover_cli_models(kind: str) -> list:
                     stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=6,
                 )
                 if p.returncode == 0:
+                    grouped: dict = {}  # base_slug -> {"label": str, "variants": {effort: full_slug}}
+                    order = []
                     for raw in (p.stdout or "").splitlines():
                         line = raw.strip()
                         if not line or "\t" not in line:
                             continue
                         slug, disp = line.split("\t", 1)
                         slug, disp = slug.strip(), disp.strip()
-                        if _MODEL_ID_RE.match(slug) and disp and slug.lower() not in ("id", "model", "name"):
-                            add(slug, disp)
+                        if not _MODEL_ID_RE.match(slug) or not disp or slug.lower() in ("id", "model", "name"):
+                            continue
+                        extra_labels[f"agy:{slug}"] = disp
+                        extra_labels[slug] = disp
+                        # Antigravity dropdown: Gemini models only (skip Claude duplicates & Orchestrators)
+                        if not slug.lower().startswith("gemini-") or "orchestrator" in slug.lower() \
+                                or disp.lower().startswith("orchestrator"):
+                            continue
+                        em = _EFFORT_SUFFIX_RE.search(slug)
+                        if em:
+                            eff = em.group(1).lower()
+                            base_slug = slug[:em.start()]
+                            base_disp = _EFFORT_DISP_RE.sub("", disp).strip() or base_slug
+                        else:
+                            eff = ""
+                            base_slug, base_disp = slug, disp
+                        if base_slug not in grouped:
+                            grouped[base_slug] = {"label": base_disp, "variants": {}}
+                            order.append(base_slug)
+                        if eff:
+                            grouped[base_slug]["variants"][eff] = slug
+                    for base_slug in order:
+                        info = grouped[base_slug]
+                        effs = _sort_efforts(info["variants"].keys())
+                        def_eff = "high" if "high" in info["variants"] else (
+                            "medium" if "medium" in info["variants"] else (effs[0] if effs else "")
+                        )
+                        if info["variants"]:
+                            agy_variants[base_slug] = {"variants": dict(info["variants"]), "default": def_eff}
+                        items.append({
+                            "value": f"agy:{base_slug}",
+                            "label": info["label"],
+                            "model": base_slug,
+                            "kind": "agy",
+                            "efforts": effs,
+                            "default_effort": def_eff,
+                        })
             except (OSError, subprocess.SubprocessError):
                 pass
     elif kind == "codex":
@@ -218,26 +301,60 @@ def _discover_cli_models(kind: str) -> list:
                 rows = [m for m in (data.get("models") or []) if isinstance(m, dict) and m.get("visibility") == "list"]
                 rows.sort(key=lambda m: (int(m.get("priority") if m.get("priority") is not None else 999), str(m.get("slug") or "")))
                 for m in rows:
-                    add(str(m.get("slug") or ""), str(m.get("display_name") or m.get("slug") or ""))
+                    slug = str(m.get("slug") or "").strip()
+                    if not slug or not _MODEL_ID_RE.match(slug) or slug in seen:
+                        continue
+                    seen.add(slug)
+                    disp = str(m.get("display_name") or slug).strip()
+                    lvls = [x.get("effort") for x in (m.get("supported_reasoning_levels") or []) if isinstance(x, dict)]
+                    effs = _sort_efforts(lvls) or list(_CODEX_DEFAULT_EFFORTS)
+                    def_eff = str(m.get("default_reasoning_level") or "").strip().lower()
+                    if def_eff not in EFFORT_LABELS:
+                        def_eff = ""
+                    extra_labels[slug] = disp
+                    items.append({
+                        "value": f"codex:{slug}",
+                        "label": disp,
+                        "model": slug,
+                        "kind": "codex",
+                        "efforts": effs,
+                        "default_effort": def_eff,
+                    })
         except (OSError, ValueError, TypeError):
             pass
     elif kind == "claude":
         for slug, label in _CLAUDE_ALIASES:
-            add(slug, label)
+            seen.add(slug)
+            items.append({
+                "value": f"claude:{slug}",
+                "label": label,
+                "model": slug,
+                "kind": "claude",
+                "efforts": list(_CLAUDE_EFFORTS),
+                "default_effort": "",
+            })
         try:
             sf = Path.home() / ".claude" / "settings.json"
             if sf.is_file():
                 data = json.loads(sf.read_text(encoding="utf-8", errors="replace"))
                 cur = str(data.get("model") or "").strip()
                 if cur and cur not in seen and _MODEL_ID_RE.match(cur):
-                    add(cur, cur)
+                    seen.add(cur)
+                    items.append({
+                        "value": f"claude:{cur}",
+                        "label": _format_claude_model(cur),
+                        "model": cur,
+                        "kind": "claude",
+                        "efforts": list(_CLAUDE_EFFORTS),
+                        "default_effort": "",
+                    })
         except (OSError, ValueError, TypeError):
             pass
-    return items
+    return items, agy_variants, extra_labels
 
 
 def model_catalog(force: bool = False) -> dict:
-    """Grouped concrete model catalog across configured CHAT_MODELS backends (cached per PATH/HOME)."""
+    """Grouped base-model + ordered thinking-effort catalog across CHAT_MODELS backends (cached per PATH/HOME)."""
     g = globals()
     chat_models = list(g.get("CHAT_MODELS") or [])
     cache_key = (
@@ -251,7 +368,7 @@ def model_catalog(force: bool = False) -> dict:
                 and (now - _MODEL_CAT_CACHE["t"]) < _MODEL_CAT_TTL:
             return _MODEL_CAT_CACHE["data"]
 
-    groups, labels = [], {}
+    groups, labels, agy_variants, agy_reverse = [], {}, {}, {}
     seen_kinds = set()
     for m in chat_models:
         kind = str(m.get("kind") or "")
@@ -259,33 +376,61 @@ def model_catalog(force: bool = False) -> dict:
         ok = kind in ("claude", "codex", "agy") and bool(shutil.which(kind))
         labels[name] = name
         labels[kind] = name
-        opts = [{"value": name, "label": f"{name} (default)", "ok": ok}]
+        def_effs = list(_CLAUDE_EFFORTS) if kind == "claude" else (list(_CODEX_DEFAULT_EFFORTS) if kind == "codex" else [])
+        opts = [{"value": name, "label": f"{name} (default)", "efforts": def_effs, "default_effort": "", "ok": ok}]
         if kind in ("claude", "codex", "agy") and kind not in seen_kinds:
             seen_kinds.add(kind)
-            for cm in _discover_cli_models(kind):
-                opts.append({"value": cm["value"], "label": cm["label"], "ok": ok})
+            found, av, ex_lbls = _discover_cli_models(kind)
+            labels.update(ex_lbls)
+            agy_variants.update(av)
+            for base_slug, info in av.items():
+                for eff, full_slug in info["variants"].items():
+                    agy_reverse[f"agy:{full_slug}"] = f"agy:{base_slug}@{eff}"
+            for cm in found:
+                opts.append({
+                    "value": cm["value"],
+                    "label": cm["label"],
+                    "efforts": cm.get("efforts") or [],
+                    "default_effort": cm.get("default_effort") or "",
+                    "ok": ok,
+                })
                 labels[cm["value"]] = cm["label"]
         groups.append({"kind": kind, "label": name, "ok": ok, "options": opts})
 
-    data = {"groups": groups, "labels": labels}
+    data = {
+        "groups": groups,
+        "efforts": dict(EFFORT_LABELS),
+        "effort_order": list(EFFORT_ORDER),
+        "labels": labels,
+        "agy_variants": agy_variants,
+        "agy_reverse": agy_reverse,
+    }
     with _MODEL_CAT_LOCK:
         _MODEL_CAT_CACHE.update(key=cache_key, t=now, data=data)
     return data
 
 
 def model_display_name(spec: str, fallback: str = "") -> str:
-    """Human-readable label for a model spec ('agy:claude-opus-5-5-high', 'Claude Code', etc.)."""
+    """Human-readable label for a model spec ('agy:gemini-4-neon@xhigh', 'claude:opus@high', 'Codex', etc.)."""
     s = str(spec or "").strip()
     if not s:
         return fallback or "Auto"
+    base, eff = split_model_spec(s)
     cat = model_catalog()
-    if s in cat["labels"]:
-        return cat["labels"][s]
-    if ":" in s:
-        kind, mid = s.split(":", 1)
-        cli = cat["labels"].get(kind.strip().lower(), kind.strip())
-        return f"{mid.strip()} ({cli})" if cli else mid.strip()
-    return fallback or s
+    lbl = cat["labels"].get(base)
+    if not lbl:
+        if ":" in base:
+            kind, mid = base.split(":", 1)
+            k, m = kind.strip().lower(), mid.strip()
+            if k == "claude":
+                lbl = _format_claude_model(m)
+            else:
+                lbl = cat["labels"].get(m) or m
+        else:
+            lbl = fallback or base
+    if eff and eff in EFFORT_LABELS and f"({EFFORT_LABELS[eff].lower()})" not in lbl.lower():
+        return f"{lbl} ({EFFORT_LABELS[eff]})"
+    return lbl
 
 
 def editable_config() -> dict:
@@ -330,8 +475,8 @@ def available_chat_models() -> list:
 
 
 def resolve_model_setting(key: str, override: str = "") -> tuple:
-    """Resolve a model setting (BRIEFING_MODEL / ADVISOR_MODEL / DATAVIZ_MODEL / PLAIN_MODEL / PLAIN_REVIEW_MODEL)
-    against CHAT_MODELS, supporting concrete '<kind>:<model_id>' specs as well as legacy CLI names.
+    """Resolve a model setting against CHAT_MODELS, supporting '<kind>:<model_id>@<effort>' specs,
+    '<harness>@<effort>', and legacy CLI names.
     Reads herdr_loop_config.py live so inline model edits apply immediately even to running processes.
     Returns (model_dict_or_None, configured_spec, effective_label, models_list).
     """
@@ -349,34 +494,226 @@ def resolve_model_setting(key: str, override: str = "") -> tuple:
     models = available_chat_models()
     chosen = None
     if want:
-        if ":" in want:
-            wkind, mid = want.split(":", 1)
+        base_spec, eff = split_model_spec(want)
+        cat = model_catalog()
+        if ":" in base_spec:
+            wkind, mid = base_spec.split(":", 1)
             wkind, mid = wkind.strip().lower(), mid.strip()
             base = next((m for m in models if m["kind"] == wkind), None)
             if base is not None and mid and _MODEL_ID_RE.match(mid):
                 chosen = dict(base)
-                chosen["args"] = _strip_model_flag(base.get("args") or []) + ["--model", mid]
+                extra = []
+                if wkind == "agy":
+                    av = cat.get("agy_variants", {}).get(mid)
+                    if av:
+                        use_eff = eff if eff in av["variants"] else av["default"]
+                        cli_mid = av["variants"].get(use_eff) or mid
+                        extra = ["--model", cli_mid]
+                        eff = use_eff
+                    else:
+                        extra = ["--model", mid]
+                elif wkind == "claude":
+                    extra = ["--model", mid] + (["--effort", eff] if eff else [])
+                elif wkind == "codex":
+                    extra = ["--model", mid] + (["-c", f'model_reasoning_effort="{eff}"'] if eff else [])
+                chosen["args"] = _strip_model_and_effort_flags(base.get("args") or []) + extra
                 chosen["model_id"] = mid
-                chosen["spec"] = f"{wkind}:{mid}"
+                chosen["effort"] = eff
+                chosen["spec"] = f"{wkind}:{mid}" + (f"@{eff}" if eff else "")
                 chosen["cli_name"] = base["name"]
                 chosen["name"] = model_display_name(chosen["spec"], fallback=f"{mid} ({base['name']})")
         else:
             for m in models:
-                if m["name"] == want or m["kind"] == want:
+                if m["name"] == base_spec or m["kind"] == base_spec:
                     chosen = dict(m)
+                    extra = []
+                    if eff:
+                        if m["kind"] == "claude":
+                            extra = ["--effort", eff]
+                        elif m["kind"] == "codex":
+                            extra = ["-c", f'model_reasoning_effort="{eff}"']
+                    chosen["args"] = (_strip_model_and_effort_flags(m.get("args") or []) + extra) if eff else list(m.get("args") or [])
                     chosen["model_id"] = ""
-                    chosen["spec"] = m["name"]
+                    chosen["effort"] = eff
+                    chosen["spec"] = m["name"] + (f"@{eff}" if eff else "")
                     chosen["cli_name"] = m["name"]
+                    chosen["name"] = model_display_name(chosen["spec"], fallback=m["name"])
                     break
     if chosen is None and not want:
         base = next((m for m in models if m["ok"]), models[0] if models else None)
         if base is not None:
             chosen = dict(base)
             chosen["model_id"] = ""
+            chosen["effort"] = ""
             chosen["spec"] = base["name"]
             chosen["cli_name"] = base["name"]
-    eff = chosen["name"] if chosen else (model_display_name(want) if want else "none")
-    return chosen, configured, eff, models
+    eff_lbl = chosen["name"] if chosen else (model_display_name(want) if want else "none")
+    return chosen, configured, eff_lbl, models
+
+
+_CLAUDE_SESS_CACHE: dict = {}
+
+
+def _claude_session_model(session_id: str) -> str:
+    """Read the last model name recorded in a live Claude Code session JSONL, cached by mtime."""
+    sid = str(session_id or "").strip()
+    if not sid or not re.fullmatch(r"[A-Za-z0-9_-]{8,80}", sid):
+        return ""
+    proj_root = Path.home() / ".claude" / "projects"
+    if not proj_root.is_dir():
+        return ""
+    hit = _CLAUDE_SESS_CACHE.get(sid)
+    fp = None
+    if hit and hit[0] and hit[0].is_file():
+        fp = hit[0]
+    else:
+        for cand in proj_root.glob(f"*/{sid}.jsonl"):
+            fp = cand
+            break
+    if not fp:
+        return ""
+    try:
+        mt = fp.stat().st_mtime
+        if hit and hit[0] == fp and hit[1] == mt:
+            return hit[2]
+        with open(fp, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 65536))
+            chunk = f.read().decode("utf-8", "replace")
+        found = ""
+        for line in reversed(chunk.splitlines()):
+            if '"model"' not in line:
+                continue
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            m = (d.get("message") or {}).get("model") if isinstance(d.get("message"), dict) else None
+            m = m or d.get("model")
+            if isinstance(m, str) and m.strip():
+                found = m.strip()
+                break
+        _CLAUDE_SESS_CACHE[sid] = (fp, mt, found)
+        return found
+    except OSError:
+        return ""
+
+
+def _parse_args_model_effort(args: list) -> tuple:
+    """Extract explicit (model_id, effort) from CLI args list."""
+    model_id, effort = "", ""
+    items = [str(a) for a in (args or [])]
+    i = 0
+    while i < len(items):
+        s = items[i]
+        if s in ("--model", "-m") and i + 1 < len(items):
+            model_id = items[i + 1].strip()
+            i += 2
+            continue
+        if s.startswith("--model="):
+            model_id = s.split("=", 1)[1].strip()
+        elif s.startswith("-m") and len(s) > 2:
+            model_id = s[2:].strip()
+        elif s == "--effort" and i + 1 < len(items):
+            effort = items[i + 1].strip().lower()
+            i += 2
+            continue
+        elif s.startswith("--effort="):
+            effort = s.split("=", 1)[1].strip().lower()
+        elif s in ("-c", "--config") and i + 1 < len(items) and "model_reasoning_effort" in items[i + 1]:
+            m = re.search(r'model_reasoning_effort\s*=\s*["\']?([a-zA-Z0-9_-]+)', items[i + 1])
+            if m:
+                effort = m.group(1).lower()
+            i += 2
+            continue
+        i += 1
+    return model_id, effort
+
+
+def _cli_default_model_effort(kind: str, session_id: str = "") -> tuple:
+    """Read the harness's configured default (model_label_or_id, effort) from local CLI config files."""
+    kind = str(kind or "").lower()
+    if kind == "agy":
+        try:
+            sf = Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
+            if sf.is_file():
+                d = json.loads(sf.read_text(encoding="utf-8", errors="replace"))
+                m = str(d.get("model") or "").strip()
+                if m:
+                    return m, ""
+        except (OSError, ValueError, TypeError):
+            pass
+    elif kind == "codex":
+        try:
+            cf = Path.home() / ".codex" / "config.toml"
+            if cf.is_file():
+                mod, eff = "", ""
+                for line in cf.read_text(encoding="utf-8", errors="replace").splitlines():
+                    st = line.strip()
+                    if not st or st.startswith("#"):
+                        continue
+                    if st.startswith("["):
+                        break  # stop at first [section] header
+                    mm = re.match(r'^model\s*=\s*["\']([^"\']+)["\']', st)
+                    if mm:
+                        mod = mm.group(1).strip()
+                    em = re.match(r'^model_reasoning_effort\s*=\s*["\']([^"\']+)["\']', st)
+                    if em:
+                        eff = em.group(1).strip().lower()
+                if mod or eff:
+                    return mod, eff
+        except OSError:
+            pass
+    elif kind == "claude":
+        live_mod = _claude_session_model(session_id) if session_id else ""
+        try:
+            sf = Path.home() / ".claude" / "settings.json"
+            if sf.is_file():
+                d = json.loads(sf.read_text(encoding="utf-8", errors="replace"))
+                mod = live_mod or str(d.get("model") or "").strip()
+                eff = ""
+                ms = d.get("modelSettings") if isinstance(d.get("modelSettings"), dict) else {}
+                if live_mod and isinstance(ms.get(live_mod), dict) and ms[live_mod].get("effortLevel"):
+                    eff = str(ms[live_mod]["effortLevel"]).strip().lower()
+                elif not eff and d.get("effortLevel"):
+                    eff = str(d["effortLevel"]).strip().lower()
+                if mod or eff:
+                    return mod, eff
+        except (OSError, ValueError, TypeError):
+            pass
+        if live_mod:
+            return live_mod, ""
+    return "", ""
+
+
+def agent_model_label(kind: str, role: str = "", args: list = None, session_id: str = "") -> str:
+    """Human-readable active model (+ effort) label for a loop agent in the Agents tab."""
+    kind = str(kind or "").lower()
+    if args is None and role:
+        rc = {"planner": globals().get("PLANNER"), "reporter": globals().get("REPORTER")}.get(
+            role, (globals().get("TEAM_ROLES") or {}).get(role) or {}
+        )
+        args = (rc or {}).get("args") or []
+    mod, eff = _parse_args_model_effort(args or [])
+    if not mod or not eff:
+        dmod, deff = _cli_default_model_effort(kind, session_id=session_id)
+        mod = mod or dmod
+        eff = eff or deff
+    if not mod:
+        return ""
+    if kind == "agy":
+        cat = model_catalog()
+        lbl = cat["labels"].get(f"agy:{mod}") or cat["labels"].get(mod) or mod
+    elif kind == "claude":
+        lbl = _format_claude_model(mod)
+    elif kind == "codex":
+        cat = model_catalog()
+        lbl = cat["labels"].get(f"codex:{mod}") or cat["labels"].get(mod) or mod
+    else:
+        lbl = mod
+    if eff and eff in EFFORT_LABELS and f"({EFFORT_LABELS[eff].lower()})" not in lbl.lower():
+        return f"{lbl} ({EFFORT_LABELS[eff]})"
+    return lbl
 
 
 def _coerce_setting(key: str, val):
@@ -419,13 +756,18 @@ def _coerce_setting(key: str, val):
             chat_models = globals().get("CHAT_MODELS") or []
             valid_kinds = {str(m.get("kind") or "") for m in chat_models} & {"claude", "codex", "agy"}
             valid = {""} | {str(m.get("name") or m.get("kind") or "") for m in chat_models} | valid_kinds
-            if s in valid:
-                return s
-            if ":" in s:
-                k, mid = s.split(":", 1)
+            base_s, eff_s = split_model_spec(s)
+            if "@" in s and not eff_s:
+                raise ValueError(f"unknown thinking effort in '{s}' for {key}")
+            if base_s in valid:
+                if not base_s and eff_s:
+                    raise ValueError(f"invalid model '{s}' for {key}")
+                return f"{base_s}@{eff_s}" if eff_s else base_s
+            if ":" in base_s:
+                k, mid = base_s.split(":", 1)
                 k, mid = k.strip().lower(), mid.strip()
                 if k in valid_kinds and mid and _MODEL_ID_RE.match(mid):
-                    return f"{k}:{mid}"
+                    return f"{k}:{mid}@{eff_s}" if eff_s else f"{k}:{mid}"
             raise ValueError(f"unknown model '{s}' for {key}")
         return s
     raise ValueError(f"unsupported setting '{key}'")

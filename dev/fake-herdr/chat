@@ -23,11 +23,25 @@ def opt(name):
 
 
 if kind == "agy" and args == ["models"]:
-    print("claude-opus-5-5-high\tClaude Opus 5.5 (High)")
+    # Deliberately unsorted + includes non-Gemini models to verify Gemini-only filtering & effort ordering
     print("gemini-4-neon-high\tGemini 4 Neon (High)")
+    print("gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)")
+    print("gemini-4-neon-medium\tGemini 4 Neon (Medium)")
+    print("gemini-4-neon-low\tGemini 4 Neon (Low)")
+    print("gemini-4-carbon-low\tGemini 4 Carbon (Low)")
+    print("gemini-4-carbon-high\tGemini 4 Carbon (High)")
+    print("gemini-pro-orchestrator-neon\tOrchestrator (Neon)")
+    print("claude-opus-5-5-high\tClaude Opus 5.5 (High)")
     sys.exit(0)
 
 model_arg = opt("--model") or opt("-m")
+effort_arg = opt("--effort")
+if not effort_arg and kind == "codex":
+    for idx_a, a in enumerate(args):
+        if a in ("-c", "--config") and idx_a + 1 < len(args) and "model_reasoning_effort" in args[idx_a + 1]:
+            em = re.search(r'model_reasoning_effort\s*=\s*["\']?([a-zA-Z0-9_-]+)', args[idx_a + 1])
+            if em:
+                effort_arg = em.group(1)
 
 
 if kind == "claude":
@@ -38,7 +52,7 @@ else:
     prompt, session = opt("-p"), opt("--conversation")
 if "# Project Brief" in prompt:
     with open(fd / "briefing-calls.jsonl", "a") as f:
-        f.write(json.dumps({"kind": kind, "model": model_arg, "cwd": os.getcwd()}) + "\n")
+        f.write(json.dumps({"kind": kind, "model": model_arg, "effort": effort_arg, "cwd": os.getcwd()}) + "\n")
     reply = (
         f"Baseline accuracy cleared its target on held-out data, though [M1](#M1) still awaits final replication "
         f"(synthesized by {kind}).\n\n"
@@ -78,7 +92,7 @@ if "# Plain words" in prompt:   # the Explorer's plain words (sloop/plain.py): a
     blocks = re.findall(r"```json\n(.*?)\n```", prompt, re.S)
     pieces = json.loads(blocks[-1]) if blocks else []
     with open(fd / "plain-calls.jsonl", "a") as f:
-        f.write(json.dumps({"kind": kind, "model": model_arg, "role": "review" if review else "write", "keys": [x["key"] for x in pieces],
+        f.write(json.dumps({"kind": kind, "model": model_arg, "effort": effort_arg, "role": "review" if review else "write", "keys": [x["key"] for x in pieces],
                             "cwd": os.getcwd()}) + "\n")
     out = {}
     for x in pieces:
@@ -130,7 +144,7 @@ if "# Explain term" in prompt:
     sys.exit(0)
 if "# Sloop DataViz" in prompt or "## Refinement requested by the researcher" in prompt:
     with open(fd / "viz-calls.jsonl", "a") as f:
-        f.write(json.dumps({"kind": kind, "model": model_arg, "session": session, "cwd": os.getcwd(), "refine": "## Refinement requested" in prompt}) + "\n")
+        f.write(json.dumps({"kind": kind, "model": model_arg, "effort": effort_arg, "session": session, "cwd": os.getcwd(), "refine": "## Refinement requested" in prompt}) + "\n")
     sid = session or str(uuid.uuid4())
     user_part = prompt.split("## Visualization request", 1)[-1].split("## Refinement requested", 1)[-1].lower()
     if "conceptual" in user_part or "explainer" in user_part:
@@ -219,7 +233,7 @@ if "# Sloop DataViz" in prompt or "## Refinement requested by the researcher" in
         print(json.dumps({"conversation_id": sid, "status": "SUCCESS", "response": reply}))
     sys.exit(0)
 with open(fd / "chat-calls.jsonl", "a") as f:
-    f.write(json.dumps({"kind": kind, "model": model_arg, "args": args[:-1] if kind == "codex" else [a for a in args if a != prompt],
+    f.write(json.dumps({"kind": kind, "model": model_arg, "effort": effort_arg, "args": args[:-1] if kind == "codex" else [a for a in args if a != prompt],
                         "session": session, "cwd": os.getcwd(),
                         "first": ("# A question about a research project" in prompt or "# Research Advisor" in prompt)}) + "\n")
 sd = fd / "chat"

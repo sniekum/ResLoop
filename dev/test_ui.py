@@ -65,8 +65,17 @@ def make_repo(path: Path, files: dict) -> None:
 class App:
     def __init__(self, tmp: Path, code: Path, py: str, rules: dict):
         self.tmp, self.code = tmp, code
-        for d in ("s", "c", "f", "home/Downloads"):
+        for d in ("s", "c", "f", "home/Downloads", "home/.codex", "home/.claude", "home/.gemini/antigravity-cli"):
             (tmp / d).mkdir(parents=True)
+        # Seed fake CLI default configs & Codex models cache in the throwaway HOME so model/effort pickers & Agents tab show realistic concrete models
+        (tmp / "home" / ".gemini" / "antigravity-cli" / "settings.json").write_text(json.dumps({"model": "Gemini 4 Neon (XHigh)"}))
+        (tmp / "home" / ".claude" / "settings.json").write_text(json.dumps({"model": "opus", "effortLevel": "high"}))
+        (tmp / "home" / ".codex" / "config.toml").write_text('model = "gpt-6.3-astra"\nmodel_reasoning_effort = "high"\n')
+        (tmp / "home" / ".codex" / "models_cache.json").write_text(json.dumps({"models": [
+            {"slug": "gpt-6.3-astra", "display_name": "GPT-6.3-Astra", "visibility": "list", "priority": 0,
+             "default_reasoning_level": "medium",
+             "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}, {"effort": "xhigh"}, {"effort": "medium"}]},
+        ]}))
         self.env = dict(os.environ, PATH=f"{code / 'dev' / 'fake-herdr'}{os.pathsep}{os.environ['PATH']}", HOME=str(tmp / "home"),
                         FAKE_DIR=str(tmp / "f"), XDG_STATE_HOME=str(tmp / "s"), XDG_CONFIG_HOME=str(tmp / "c"),
                         HERDR_SOCKET_PATH=str(tmp / "c" / "herdr" / "herdr.sock"), FAKE_DELAY="0.2",
@@ -379,13 +388,9 @@ def snapshot_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     check(sp.locator(".xdetail .askit:visible, .xdetail [data-code]:visible, .xdetail [data-viz]:visible, [data-reedit]:visible").count() == 0,
           "the Explorer has no Ask, Code, Visualize or Edit buttons")
     if pg.evaluate("typeof plainBar") == "function":
-        check(sp.locator(".pl-gist").inner_text().startswith("In plain words") and sp.locator(".plbar, [data-plain]").count() == 0
+        check(sp.locator(".pl-gist").inner_text().startswith("In plain words") and sp.locator(".plbar, [data-plain], .pl-toggle, [data-xplain]").count() == 0
               and any(t.startswith("In plain words") for t in sp.locator(".cstate").all_inner_texts()),
-              "the snapshot's Explorer is in plain words, with nothing to write or stop")
-        sp.click('.pl-toggle [data-xplain="raw"]')
-        check("Measure the baseline" in sp.locator("#explorer .xdetail").inner_text(),
-              "the snapshot's Plain | Original toggle switches cleanly to the team's original wording")
-        sp.click('.pl-toggle [data-xplain="plain"]')
+              "the snapshot's Explorer shows plain summaries with no Original toggle and nothing to write or stop")
     srcs = claim.locator("[data-src]")
     for i in range(srcs.count()):
         if srcs.nth(i).inner_text() == "file" or ".txt" in (srcs.nth(i).get_attribute("title") or ""):
@@ -760,11 +765,15 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     pg.click("#tab-agents")
     pg.wait_for_selector('#alist h3', timeout=10000)
     heads = pg.locator("#alist h3").all_inner_texts()
+    am_texts = pg.locator("#alist .ag .am").all_inner_texts()
     check(pg.locator('.ag[data-agent="reporter"]').count() == 0
           and heads.count("Planner") == 1
           and any(h.startswith("Team 1") for h in heads)
           and not any("t1" in h.lower() for h in heads),
           f"the Agents tab hides the background reporter and shows Team 1 / Team 2 cleanly ({heads})")
+    check("Gemini 4 Neon (XHigh)" in am_texts and "GPT-6.3-Astra (High)" in am_texts and "Claude Opus (High)" in am_texts
+          and "Gemini 4 Neon (XHigh)" in pg.locator("#tact").inner_text(),
+          f"the Agents tab lists the active model for every agent, not just the harness ({am_texts}, header={pg.locator('#tact').inner_text()!r})")
     pg.click("#tab-slides")
     # the print view: every slide, diagrams drawn, then the print dialog
     pp = browser.new_page(viewport={"width": 1280, "height": 900})
@@ -780,16 +789,21 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
 
 
 def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
-    def set_advisor_model(model: str):
+    def set_advisor_model(model: str, effort: str = ""):
         pg.wait_for_selector("#chat-model-slot select[data-model-key='ADVISOR_MODEL']", timeout=10000)
         pg.select_option("#chat-model-slot select[data-model-key='ADVISOR_MODEL']", model)
-        pg.wait_for_function(f"() => (document.querySelector('#chat-model-slot select') || {{}}).value === {model!r}", timeout=10000)
-        pg.wait_for_timeout(300)
+        pg.wait_for_function(f"() => (document.querySelector('#chat-model-slot select[data-model-key=\"ADVISOR_MODEL\"]') || {{}}).value === {model!r}", timeout=10000)
+        pg.wait_for_timeout(200)
+        if effort:
+            pg.wait_for_selector("#chat-model-slot select[data-effort-key='ADVISOR_MODEL']", timeout=5000)
+            pg.select_option("#chat-model-slot select[data-effort-key='ADVISOR_MODEL']", effort)
+            pg.wait_for_function(f"() => (document.querySelector('#chat-model-slot select[data-effort-key=\"ADVISOR_MODEL\"]') || {{}}).value === {effort!r}", timeout=5000)
+            pg.wait_for_timeout(200)
 
-    def ask(text, model=None):
+    def ask(text, model=None, effort=""):
         n = pg.locator("#chat-msgs .cm:not(.me):not(.empty)").count()
         if model is not None:
-            set_advisor_model(model)
+            set_advisor_model(model, effort)
         pg.fill("#chat-text", text)
         pg.press("#chat-text", "Enter")
         pg.wait_for_function(f"() => document.querySelectorAll('#chat-msgs .cm:not(.me):not(.empty)').length > {n}"
@@ -802,9 +816,12 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.click(".sli:has-text('Where things stand')")
     pg.click("#chat-toggle")
     pg.wait_for_selector("#chat:not([hidden]) #chat-model-slot select[data-model-key='ADVISOR_MODEL']", timeout=10000)
-    opt_vals = pg.locator("#chat-model-slot select option").evaluate_all("els => els.map(e => e.value)")
-    check("claude:opus" in opt_vals and "agy:claude-opus-5-5-high" in opt_vals,
-          f"Research Advisor has an inline grouped concrete-model dropdown ({opt_vals[:8]})")
+    opt_vals = pg.locator("#chat-model-slot select[data-model-key='ADVISOR_MODEL'] option").evaluate_all("els => els.map(e => e.value)")
+    agy_vals = [v for v in opt_vals if v.startswith("agy:")]
+    check("claude:opus" in opt_vals and "codex:gpt-6.3-astra" in opt_vals
+          and agy_vals == ["agy:gemini-4-neon", "agy:gemini-4-carbon"]
+          and not any("claude" in v for v in agy_vals) and not any("orchestrator" in v for v in agy_vals),
+          f"Model picker groups base models cleanly with Gemini-only Antigravity models ({opt_vals})")
     # Settings dialog must NOT contain model selectors (they moved inline onto each surface)
     pg.click("#settings-btn")
     pg.wait_for_selector("#settings-dlg[open] .set-row", timeout=5000)
@@ -818,14 +835,27 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     check("couldn't write" in t and not (toy / "wrote.txt").exists(), "the chat can't change the project")
     t = ask("And what comes next?").inner_text()
     check("question 2" in t and "Earlier you asked" in t, "the chat remembers the conversation")
-    t = ask("Same question, from you.", "agy:claude-opus-5-5-high").inner_text()
+    # Pick Antigravity Gemini 4 Neon -> verify thinking effort picker appears strictly ordered highest->lowest (xhigh..low)
+    set_advisor_model("agy:gemini-4-neon")
+    agy_effs = pg.locator("#chat-model-slot select[data-effort-key='ADVISOR_MODEL'] option").evaluate_all("els => els.map(e => e.value)")
+    check(agy_effs == ["", "xhigh", "high", "medium", "low"],
+          f"Antigravity thinking effort picker orders efforts cleanly highest-to-lowest ({agy_effs})")
+    t = ask("Same question, from you.", "agy:gemini-4-neon", "xhigh").inner_text()
     check("agy" in t and "question 1" in t and "conversation so far" in t,
-          "switching Advisor to a concrete model inline lets it pick up the conversation so far")
+          "switching Advisor to Gemini 4 Neon (XHigh) inline lets it pick up the conversation so far")
+    # Pick Codex GPT-6.3-Astra + xhigh -> verify effort ordering & -c model_reasoning_effort
+    set_advisor_model("codex:gpt-6.3-astra")
+    cx_effs = pg.locator("#chat-model-slot select[data-effort-key='ADVISOR_MODEL'] option").evaluate_all("els => els.map(e => e.value)")
+    check(cx_effs == ["", "xhigh", "high", "medium", "low"],
+          f"Codex thinking effort picker orders efforts highest-to-lowest ({cx_effs})")
+    ask("And from Codex?", "codex:gpt-6.3-astra", "xhigh")
     calls = [json.loads(x) for x in (app.tmp / "f" / "chat-calls.jsonl").read_text().splitlines()]
-    check([c["kind"] for c in calls] == ["claude", "claude", "agy"] and calls[2].get("model") == "claude-opus-5-5-high"
+    check([c["kind"] for c in calls] == ["claude", "claude", "agy", "codex"]
+          and calls[2].get("model") == "gemini-4-neon-xhigh"
+          and calls[3].get("model") == "gpt-6.3-astra" and calls[3].get("effort") == "xhigh"
           and calls[1]["session"] and calls[0]["first"]
           and not calls[1]["first"] and all(Path(c["cwd"]).resolve() == toy.resolve() for c in calls),
-          f"each concrete model runs in the project's folder with --model and resumes its own session ({calls})")
+          f"concrete model + thinking effort flags reach agy and codex cleanly ({calls})")
     set_advisor_model("")
 
     # a change to the slides: a draft, sent to the reporter
@@ -1561,13 +1591,13 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
         pg.wait_for_selector('[data-expf="all"]', timeout=5000)
     pg.click('[data-expf="all"]')
 
-    # plain words: inline Writer/Reviewer model pickers + prominent Write / Rewrite plain words bar right on Explorer
+    # Explorer summary toolbar: inline Writer/Reviewer model pickers + crisp "Rewrite" button, NO Original mode toggle
     pg.click('[data-xsel="M1"]')
     pg.wait_for_selector(".plbar [data-plain='refresh']", timeout=5000)
-    check(pg.locator(".pl-gist").count() == 0 and "Not in plain words yet" in pg.locator(".plbar").inner_text()
+    check(pg.locator(".pl-gist").count() == 0 and pg.locator(".plbar [data-plain='refresh']").inner_text().strip() == "Rewrite"
           and pg.locator(".plbar select[data-model-key='PLAIN_MODEL']").count() == 1
           and pg.locator(".plbar select[data-model-key='PLAIN_REVIEW_MODEL']").count() == 1,
-          f"Explorer shows the plain-words toolbar with inline Writer/Reviewer pickers and Write button ({pg.locator('.plbar').inner_text()!r})")
+          f"Explorer shows the toolbar with inline Writer/Reviewer pickers and crisp Rewrite button ({pg.locator('.plbar').inner_text()!r})")
     pg.click(".plbar [data-plain='refresh']")
     pg.wait_for_selector(".pl-lead .pl-gist", timeout=60000)
     pg.wait_for_selector(".plbar [data-plain='rewrite']", timeout=30000)
@@ -1592,26 +1622,19 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
           and "(clearer)" in claim.locator(".cstate").inner_text() and "simply" in claim.locator(".cwhy").inner_text(),
           f"the milestone, its checks, where it stands, the finding and the claim read in plain words (the claim rewritten: "
           f"{claim.locator('.cstate').inner_text()!r})")
-    check(pg.locator(".tw").count() == 0 and "in the team's words" not in pg.locator("#explorer .xdetail").inner_text().lower(),
-          "per-item 'In the team's words' dropdowns and headings are removed")
+    check(pg.locator(".tw, .pl-toggle, [data-xplain]").count() == 0
+          and "in the team's words" not in pg.locator("#explorer .xdetail").inner_text().lower(),
+          "Original mode toggle and per-item 'In the team's words' dropdowns are completely removed")
     if claim.locator("details").get_attribute("open") is None:
         claim.locator("summary").click()
     check(claim.locator(".evid li").first.inner_text().startswith("Plain evidence"),
           "a claim's evidence reads in plain words")
-    # Single Plain | Original toggle switches the whole page cleanly
-    pg.click('.pl-toggle [data-xplain="raw"]')
-    check("Measure the baseline" in pg.locator("#explorer .xdetail").inner_text()
-          and "two more seeds are next" in pg.locator(".stands").inner_text()
-          and "the held-out split is clean" in claim.inner_text(),
-          "switching the Plain | Original toggle to Original reveals the team's exact wording")
-    pg.click('.pl-toggle [data-xplain="plain"]')
-    check(pg.locator(".pl-gist").inner_text().startswith("In plain words:"),
-          "switching back to Plain restores the plain-language view")
-    # "Rewrite plain words" button is prominently visible in the Explorer toolbar and rewrites all captions from scratch
+    # "Rewrite" button is prominently visible in the Explorer toolbar and rewrites all summaries from scratch
     prev_calls = len(calls)
-    check(pg.locator('.plbar [data-plain="rewrite"]').is_visible(),
-          "'Rewrite plain words' button is prominently visible at the top of the Explorer milestone view")
-    pg.click('.plbar [data-plain="rewrite"]')
+    rw_btn = pg.locator('.plbar [data-plain="rewrite"]')
+    check(rw_btn.is_visible() and rw_btn.inner_text().strip() == "Rewrite",
+          f"'Rewrite' button is prominently visible at the top of the Explorer milestone view ({rw_btn.inner_text()!r})")
+    rw_btn.click()
     deadline = time.time() + 60
     after_calls = calls
     while time.time() < deadline:
@@ -1621,7 +1644,7 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
         time.sleep(0.2)
     pg.wait_for_selector('.plbar [data-plain="rewrite"]', timeout=30000)
     check(len(after_calls) > prev_calls,
-          f"'Rewrite plain words' regenerates all Explorer plain-language captions from scratch ({prev_calls} -> {len(after_calls)} calls)")
+          f"'Rewrite' regenerates all Explorer summaries from scratch ({prev_calls} -> {len(after_calls)} calls)")
     pg.screenshot(path=str(out / "explorer-plain.png"))
     pg.click(f'button.proj[data-proj="{fresh}"]')
     pg.wait_for_selector("#explorer h2:text('Set up the scientific objective and milestones')", timeout=10000)

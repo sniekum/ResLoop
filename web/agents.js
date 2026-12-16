@@ -25,13 +25,18 @@ function renderAgents() {
   const teamWs = {}; if (ST.running) for (const t of ST.state.teams) teamWs[t.id] = t.workstream;
   $("#alist").innerHTML = groups.map(([g, as]) => `<h3>${esc(g)}${as[0].team && teamWs[as[0].team] ? " · " + esc(teamWs[as[0].team]) : ""}</h3>` + as.map(a => {
     const act = ST.running ? (a.activity || "idle") : "", cls = !ST.running || act === "idle" ? "" : /held|waiting|blocked/.test(act) ? "waiting" : "working";
-    return `<button class="ag ${a.label === label ? "sel" : ""}" data-agent="${esc(a.label)}"><span class="dot ${cls}"></span>
+    const harness = kindName[a.kind] || a.kind || "", model = a.model || "";
+    const sub = [harness, act].filter(Boolean).join(" · ");
+    return `<button class="ag ${a.label === label ? "sel" : ""}" data-agent="${esc(a.label)}" title="${esc([model, harness].filter(Boolean).join(" · "))}"><span class="dot ${cls}"></span>
       <span class="an">${esc(nice[a.role] || a.role)}${a.held !== null && a.held !== undefined ? '<span class="tag">held</span>' : ""}</span>
-      <span class="aa">${esc(kindName[a.kind] || a.kind || "")}${act ? " · " + esc(act) : ""}</span></button>`;
+      ${model ? `<span class="am">${esc(model)}</span>` : ""}
+      <span class="aa">${esc(sub)}</span></button>`;
   }).join("")).join("");
   const a = list.find(x => x.label === label);
   $("#tname").textContent = agentTitle(a);
-  $("#tact").textContent = (kindName[a.kind] || a.kind || "") + (ST.running && a.activity ? ` · ${a.activity}${a.activity !== "idle" ? ", " + a.min + " min" : ""}` : "");
+  const headBits = [a.model || "", kindName[a.kind] || a.kind || "",
+    ST.running && a.activity ? `${a.activity}${a.activity !== "idle" ? ", " + a.min + " min" : ""}` : ""].filter(Boolean);
+  $("#tact").textContent = headBits.join(" · ");
   $("#tag-acts").innerHTML = ST.running && !a.headless
     ? `<button class="quiet" data-restart="${esc(a.label)}">Reset context</button><button class="quiet" data-respawn="${esc(a.label)}">Restart process</button>` : "";
   renderHold(a);

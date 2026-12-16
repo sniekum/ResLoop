@@ -2786,6 +2786,7 @@ class Loop(CardsMixin):
             live = [a for a in self.agents.values() if a.team is None or self.team(a.team).get("active")]
             s["agents_list"] = [a.label for a in live]
             s["agents_info"] = [{"label": a.label, "name": a.name, "role": a.role, "team": a.team, "kind": a.kind,
+                                 "model": cfg.agent_model_label(a.kind, a.role, args=self.role_args(a.role)),
                                  "activity": a.activity, "min": int((time.time() - a.since) / 60),
                                  "held": self.hold_left(a),
                                  "headless": bool(cfg.HEADLESS_REVIEWERS and a.role in cfg.REVIEW_ROLES)} for a in live]

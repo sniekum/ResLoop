@@ -420,21 +420,35 @@ def unit(code: Path) -> None:
           and {"BRIEFING_MODEL", "ADVISOR_MODEL", "DATAVIZ_MODEL"} <= set((cfg_before.get("choices") or {}).keys())
           and bool(cfg_before.get("model_groups")),
           "editable_config exposes safe settings including Project Brief, Advisor, and DataViz model choices")
-    # concrete '<kind>:<model_id>' resolution & validation
-    check(H._config._coerce_setting("ADVISOR_MODEL", "agy:claude-opus-5-5-high") == "agy:claude-opus-5-5-high"
-          and H._config._coerce_setting("BRIEFING_MODEL", "claude:opus") == "claude:opus"
+    # concrete '<kind>:<model_id>@<effort>' resolution, validation, and agent model detection
+    check(H._config._coerce_setting("ADVISOR_MODEL", "agy:gemini-4-neon@xhigh") == "agy:gemini-4-neon@xhigh"
+          and H._config._coerce_setting("BRIEFING_MODEL", "claude:opus@high") == "claude:opus@high"
+          and H._config._coerce_setting("DATAVIZ_MODEL", "codex:gpt-6.3-astra@max") == "codex:gpt-6.3-astra@max"
           and H._config._coerce_setting("DATAVIZ_MODEL", "Codex") == "Codex",
-          "_coerce_setting accepts both concrete <kind>:<model_id> specs and legacy CLI names")
+          "_coerce_setting accepts concrete <kind>:<model_id>@<effort> specs and legacy CLI names")
     bad_spec_err = False
     try:
         H._config._coerce_setting("ADVISOR_MODEL", "agy:bad;rm -rf /")
     except ValueError:
         bad_spec_err = True
-    check(bad_spec_err, "_coerce_setting rejects unsafe model IDs")
-    m_con, _, eff_con, _ = H._config.resolve_model_setting("ADVISOR_MODEL", "claude:sonnet")
-    check(m_con and m_con["kind"] == "claude" and m_con["spec"] == "claude:sonnet"
-          and m_con["args"][-2:] == ["--model", "sonnet"] and "Sonnet" in eff_con,
-          f"resolve_model_setting injects --model for concrete specs ({m_con})")
+    bad_eff_err = False
+    try:
+        H._config._coerce_setting("ADVISOR_MODEL", "claude:opus@bogus")
+    except ValueError:
+        bad_eff_err = True
+    check(bad_spec_err and bad_eff_err, "_coerce_setting rejects unsafe model IDs and unknown effort levels")
+    m_con, _, eff_con, _ = H._config.resolve_model_setting("ADVISOR_MODEL", "claude:sonnet@xhigh")
+    check(m_con and m_con["kind"] == "claude" and m_con["spec"] == "claude:sonnet@xhigh"
+          and m_con["args"][-4:] == ["--model", "sonnet", "--effort", "xhigh"] and eff_con == "Claude Sonnet (XHigh)",
+          f"resolve_model_setting injects --model and --effort for Claude ({m_con})")
+    m_cx, _, eff_cx, _ = H._config.resolve_model_setting("ADVISOR_MODEL", "codex:gpt-6.3-astra@high")
+    check(m_cx and m_cx["kind"] == "codex"
+          and m_cx["args"][-4:] == ["--model", "gpt-6.3-astra", "-c", 'model_reasoning_effort="high"']
+          and "(High)" in eff_cx,
+          f"resolve_model_setting injects --model and model_reasoning_effort for Codex ({m_cx})")
+    check(H._config.agent_model_label("claude", "science", args=["--model", "claude-opus-5-5", "--effort", "xhigh"]) == "Claude Opus 5.5 (XHigh)"
+          and H._config.agent_model_label("codex", "bugs", args=["-m", "gpt-6.3-astra", "-c", 'model_reasoning_effort="high"']) in ("GPT-6.3-Astra (High)", "gpt-6.3-astra (High)"),
+          "agent_model_label formats explicit agent CLI model and effort flags cleanly")
     try:
         H._config.update_user_config({"SHARE_INTO_TEAMS": ["../escape"]})
         bad_cfg = False
