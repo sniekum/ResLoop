@@ -7,6 +7,7 @@ from pathlib import Path
 from . import config as cfg
 from .prompts import marker_lines, rules_dir
 from .record import placed_claims
+from .storage import disk_notice_for_agent, repo_prior_work
 from .util import Agent, clip_words, mtime, objective_file
 
 
@@ -150,6 +151,9 @@ class CardsMixin:
               f"Step {n}: do ONE step toward your directive, following the CODER rules in "
               f"`{self.R(a, ld / 'PROTOCOL.md')}`: commit your work, pre-register experiments, log results to "
               f"`{cfg.RESULTS_FILE}`, and don't block on long jobs.", ""]
+        dn = disk_notice_for_agent(self.repo)
+        if dn:
+            L += [dn, ""]
         L += self.orders_block()
         L += self.write_block(a, self.step_dir(tid, n) / "coder.md", "STATUS", [
             f"`## For the human`: a short incremental summary (headline + 3-5 bullets, <=120 words). {self.reminder}",
@@ -194,15 +198,29 @@ class CardsMixin:
         ld = self.loop_dir(tid)
         L = self.header(a, f"Task card: {cfg.ROLE_TITLE[role]} (team {tid}), checkpoint c{k:02d}", fresh)
         if k == 0:
+            pw = repo_prior_work(self.repo)
             L += ["## Starting assessment (checkpoint c00)",
                   "A new loop run is starting. The project may be brand new or already partway done. Assess the "
                   "repository against its objective:"] + self.goal_lines(a) + self.record_lines(a)
             L += ["- The code, `git log`, tests, and any existing results or outputs"]
+            if pw.get("agent_docs"):
+                L.append("- Existing repo conventions/instructions: " + ", ".join(f"`{f}`" for f in pw["agent_docs"]))
             for pm in self.st.get("prior", []):
                 L.append(f"- Material from earlier loop runs: `{pm}` (its NOTEBOOK.md, if present, summarizes it)")
             L += ["", "Report what already exists and works (with evidence: files, commits, test runs), what's "
                       "missing, risks or doubtful results, and what you'd do first. Look through your lens:",
                   *self.rule_lines(role), ""]
+            if self.record_on() and pw.get("needs_backfill"):
+                if role == "science":
+                    L += ["**Backfill prior work into `## Record`:** This repository already has prior work whose "
+                          "claims aren't in the project record yet. For key findings already established by existing "
+                          "commits, tests, or result files, emit `CLAIM_NEW` and `CLAIM_EVIDENCE` lines (citing real "
+                          "commits or files in the repo; leave them `proposed` for independent check) so the Explorer "
+                          "and planner start with an accurate baseline.", ""]
+                elif role == "bugs":
+                    L += ["**Existing repo hygiene check:** Verify which existing tests/scripts actually pass now, "
+                          "and flag any large committed binary files, broken paths, or stale artifacts that should "
+                          "be cleaned up before building on them.", ""]
         else:
             steps = ", ".join(f"`{self.R(a, self.step_dir(tid, n))}`" for n in t.get("cp_steps") or []) or "none"
             tag = self.last_tag()
@@ -256,6 +274,10 @@ class CardsMixin:
               f"- `{cfg.RESULTS_FILE}`; `git log`", f"- `{self.R(a, self.p.notes)}`" if self.p.notes.exists() else ""]
         for pm in (self.st.get("prior", []) if k == 0 else []):
             L.append(f"- Material from earlier loop runs: `{pm}`")
+        pw = repo_prior_work(self.repo) if k == 0 else {}
+        if k == 0 and pw.get("agent_docs"):
+            L.append("- Existing repo conventions: " + ", ".join(f"`{f}`" for f in pw["agent_docs"])
+                     + " (carry key repo rules into NOTEBOOK.md)")
         rec = self.record_on()
         if rec:
             L += self.record_lines(a) + [f"- The human's decisions so far: `{self.R(a, self.p.decisions)}`"
@@ -286,6 +308,21 @@ class CardsMixin:
               "Be ambitious, and steer the teams away from minutiae.",
               f"- {cap} The first workstream goes to team t1 (the main checkout). Keep a workstream's name to let its "
               "team continue; drop it to end it. Parallelize only genuinely independent, substantial work.", ""]
+        if k == 0 and rec and pw.get("needs_backfill"):
+            L += ["### Backfill existing repository progress (starting checkpoint)",
+                  "This folder already contains prior work. Make sure Sloop's structured views start accurate:",
+                  "- Group any claims proposed by the c00 science reviewer (plus any key prior claims you add with "
+                  "`CLAIM_NEW`) under clear findings (`FINDING_SET`, `FINDING_WHY`, `FINDING_CLAIMS`).",
+                  "- Emit `MILESTONE_NOTE` and `MILESTONE_CHECK` for **every** milestone that already has prior "
+                  "progress — including milestones already marked `done` — so their \"Done when\" criteria and "
+                  "\"Where it stands\" reflect existing evidence right away.",
+                  *(["- If key completed experiments already exist in the repo and `" + cfg.RESULTS_FILE + "` is "
+                     "empty, append concise JSON lines for those prior experiments (with `\"team\": \"prior\"`, "
+                     "`\"step\": 0`, and their actual commit/metrics/artifact paths) so the Experiments view starts "
+                     "populated."] if not pw.get("has_results") else []), ""]
+        dn = disk_notice_for_agent(self.repo)
+        if dn:
+            L += [dn, ""]
         L += self.orders_block()
         notebook = ("Progress with evidence, Decisions, Open questions; the objective, milestones, findings and claims "
                     f"are in `{cfg.RECORD_DIR}/`, so refer to them by id instead of copying them" if rec else

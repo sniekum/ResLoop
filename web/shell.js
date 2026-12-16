@@ -261,6 +261,10 @@ const SETTING_META = {
   SHARE_INTO_TEAMS: ["Shared folders / globs", "Comma-separated top-level folders or globs linked into team worktrees (e.g. data, .venv*, models)"],
   TYPING_HOLD_SEC: ["Terminal typing hold (sec)", "Pause loop tasks for an agent this long after you type in its terminal"],
   TURN_NOTIFY_MIN: ["Long-turn alert (min)", "Warn when a single agent turn exceeds this many minutes"],
+  DISK_WARN_FREE_GB: ["Low disk warning (GB)", "Warn in Command Center when free disk space drops below this (0 = off)"],
+  DISK_PAUSE_FREE_GB: ["Auto-pause low disk (GB)", "Automatically pause the loop when free disk space drops below this (0 = off)"],
+  DISK_SPIKE_GB: ["Checkpoint growth alert (GB)", "Warn when a single checkpoint grows the project by more than this (0 = off)"],
+  LARGE_FILE_WARN_MB: ["Large git file alert (MB)", "Flag git-tracked files or commits larger than this in MB (0 = off)"],
   NOTIFY_MACOS: ["macOS notifications", "Show system notifications when agents need you"],
 };
 async function openSettings() {
@@ -288,6 +292,129 @@ async function openSettings() {
 }
 $("#settings-btn")?.addEventListener("click", openSettings);
 $("#settings-cancel")?.addEventListener("click", () => $("#settings-dlg").close());
+$("#settings-storage-btn")?.addEventListener("click", () => { $("#settings-dlg").close(); openStorageModal(true); });
+
+// ── Storage Inspector modal (3-bucket breakdown, per-project soft budget, safe Sloop cleanups) ──
+function fmtBytes(n) {
+  n = Math.max(0, Number(n) || 0);
+  if (n >= 1024 ** 3) return (n / 1024 ** 3).toFixed(1) + " GB";
+  if (n >= 1024 ** 2) return (n / 1024 ** 2).toFixed(1) + " MB";
+  if (n >= 1024) return Math.round(n / 1024) + " KB";
+  return n + " B";
+}
+async function openStorageModal(refresh = false) {
+  if (!SEL || SNAP) return;
+  const dlg = $("#storage-dlg"), body = $("#storage-body"), busy = $("#storage-busy");
+  if (!dlg || !body) return;
+  busy.className = "busy"; busy.textContent = "";
+  if (!dlg.open) { body.innerHTML = `<div class="hint">Scanning project storage…</div>`; dlg.showModal(); }
+  else busy.textContent = "Refreshing…";
+  const r = await get(`/api/storage?repo=${encodeURIComponent(SEL)}${refresh ? "&refresh=1" : ""}`).catch(() => null);
+  busy.textContent = "";
+  if (!r || !r.ok) { body.innerHTML = `<div class="err">Couldn't scan storage${r && r.msg ? ": " + esc(r.msg) : "."}</div>`; return; }
+  renderStorageModal(r);
+}
+function renderStorageModal(d) {
+  const body = $("#storage-body"); if (!body) return;
+  const v = d.volume || {}, b = d.buckets || {}, tot = Math.max(1, b.total_bytes || 0);
+  const pct = (x) => Math.max(x > 0 ? 2 : 0, Math.round((100 * (x || 0)) / tot));
+  const alertsHtml = (d.alerts || []).length ? `<div class="st-alerts">${d.alerts.map(a =>
+    `<div class="st-alert ${a.level === "bad" ? "bad" : "warn"}"><strong>${esc(a.title)}</strong><span>${esc(a.detail)}</span></div>`
+  ).join("")}</div>` : "";
+  const isRun = !!(ST && ST.running);
+  const topHtml = (d.top_entries || []).length ? `<div class="st-list">${d.top_entries.map(e => {
+    const rev = e.reveal || e.path;
+    return `<div class="st-row"><code class="st-path">${esc(e.path)}</code><span class="st-sz">${esc(fmtBytes(e.bytes))}</span>
+      <span class="st-acts">
+        <button type="button" class="quiet" data-st-reveal="${esc(rev)}">Show in Finder</button>
+        ${isRun ? `<button type="button" class="quiet" data-st-ask-clean="${esc(rev)}" data-st-sz="${esc(fmtBytes(e.bytes))}">Ask Planner</button>` : ""}
+      </span></div>`;
+  }).join("")}</div>` : `<div class="hint">No files measured yet.</div>`;
+  const cleanHtml = (d.cleanables || []).map(c => {
+    const active = c.count > 0 || c.bytes > 0;
+    const szTxt = c.bytes > 0 ? fmtBytes(c.bytes) : (c.action === "git_gc" ? (c.count ? "compact" : "clean") : "0 B");
+    return `<div class="st-row"><div class="st-cl-main"><strong>${esc(c.label)}</strong><div class="hint">${esc(c.detail)}</div></div>
+      <span class="st-sz">${esc(szTxt)}</span>
+      <button type="button" class="${c.danger ? "danger" : ""}" data-st-clean="${esc(c.action)}"${c.danger ? ' data-st-danger="1"' : ""}${active ? "" : " disabled"}>Clean</button></div>`;
+  }).join("");
+  const sbd = b.sloop_breakdown || {};
+  const sBits = [
+    sbd.teams ? `teams ${fmtBytes(sbd.teams)}` : "",
+    sbd.archive ? `archives ${fmtBytes(sbd.archive)}` : "",
+    sbd.slides ? `slides ${fmtBytes(sbd.slides)}` : "",
+    sbd.viz ? `DataViz ${fmtBytes(sbd.viz)}` : "",
+    sbd.chat ? `Advisor ${fmtBytes(sbd.chat)}` : "",
+    sbd.logs || sbd.runs_log ? `logs ${fmtBytes((sbd.logs || 0) + (sbd.runs_log || 0))}` : "",
+  ].filter(Boolean).join(" · ");
+  body.innerHTML = `${alertsHtml}
+    <div class="st-summary">
+      <div class="st-kpis">
+        <div class="st-kpi"><span class="hint">Project total</span><strong>${esc(fmtBytes(b.total_bytes))}</strong></div>
+        <div class="st-kpi"><span class="hint">Volume free</span><strong class="${v.critical ? "err" : v.warn ? "warn-txt" : ""}">${esc(fmtBytes(v.free_bytes))}</strong><span class="hint">${v.free_pct != null ? `${v.free_pct}% of ${fmtBytes(v.total_bytes)}` : ""}</span></div>
+      </div>
+      <div class="st-bar" aria-label="Storage breakdown">
+        <span class="st-seg st-seg-proj" style="width:${pct(b.project_bytes)}%" title="Project files: ${esc(fmtBytes(b.project_bytes))}"></span>
+        <span class="st-seg st-seg-git" style="width:${pct(b.git_bytes)}%" title=".git history: ${esc(fmtBytes(b.git_bytes))}"></span>
+        <span class="st-seg st-seg-sloop" style="width:${pct(b.sloop_total_bytes)}%" title="Sloop overhead: ${esc(fmtBytes(b.sloop_total_bytes))}"></span>
+      </div>
+      <div class="st-legend">
+        <span><i class="st-dot st-seg-proj"></i>Project files: <strong>${esc(fmtBytes(b.project_bytes))}</strong></span>
+        <span><i class="st-dot st-seg-git"></i>.git: <strong>${esc(fmtBytes(b.git_bytes))}</strong></span>
+        <span><i class="st-dot st-seg-sloop"></i>Sloop overhead: <strong>${esc(fmtBytes(b.sloop_total_bytes))}</strong></span>
+      </div>
+      ${sBits ? `<div class="hint st-sbd">Sloop breakdown: ${esc(sBits)}</div>` : ""}
+      ${d.truncated ? `<div class="hint">Note: very large folder tree — scan capped for speed.</div>` : ""}
+    </div>
+    <div class="st-budget">
+      <label for="st-budget-in"><strong>Soft disk budget for this project</strong> <span class="hint">(GB; 0 = adaptive spike alerts only)</span></label>
+      <div class="row"><input type="number" id="st-budget-in" min="0" max="100000" step="any" value="${esc(d.budget_gb || 0)}" style="width:100px">
+        <button type="button" id="st-budget-save">Save budget</button></div>
+    </div>
+    <div class="st-sec"><h4>Sloop cleanup <span class="hint">(never deletes your project files or experiment outputs)</span></h4><div class="st-list">${cleanHtml}</div></div>
+    <div class="st-sec"><h4>Largest items in this project</h4>${topHtml}</div>`;
+}
+$("#storage-refresh")?.addEventListener("click", () => openStorageModal(true));
+$("#storage-close")?.addEventListener("click", () => $("#storage-dlg").close());
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-open-storage],[data-st-clean],[data-st-reveal],[data-st-ask-clean],#st-budget-save");
+  if (!b) return;
+  if (b.dataset.openStorage) { openStorageModal(false); return; }
+  if (b.id === "st-budget-save") {
+    const val = parseFloat(($("#st-budget-in") || {}).value || "0") || 0;
+    const busy = $("#storage-busy"); busy.className = "busy"; busy.textContent = "Saving…";
+    const r = await post("/api/storage", {repo: SEL, op: "set_budget", budget_gb: val});
+    if (r.ok && r.storage) { renderStorageModal(r.storage); busy.textContent = ""; toast("Project disk budget saved"); refreshProject(); }
+    else { busy.className = "busy err"; busy.textContent = r.msg || "Couldn't save budget."; }
+    return;
+  }
+  if (b.dataset.stReveal) {
+    await post("/api/storage", {repo: SEL, op: "reveal", path: b.dataset.stReveal});
+    return;
+  }
+  if (b.dataset.stAskClean) {
+    const pth = b.dataset.stAskClean, sz = b.dataset.stSz || "";
+    $("#storage-dlg").close();
+    setView("overview");
+    const msg = $("#msg");
+    if (msg) {
+      msg.value = `Please review ${pth} (${sz}) and clean up unnecessary intermediate checkpoints, caches, or temporary files to save disk space, while keeping final results and metrics intact.`;
+      msg.focus();
+      toast("Drafted cleanup message for the Planner — press Send when ready");
+    }
+    return;
+  }
+  if (b.dataset.stClean) {
+    const act = b.dataset.stClean;
+    if (b.dataset.stDanger && !await ask({title: "Force-remove retired team checkout(s)?",
+      body: "<p>These inactive team folders still have untracked files or unmerged changes. Step reports are archived first, but untracked outputs inside those worktrees will be deleted permanently.</p>",
+      ok: "Remove anyway", danger: true})) return;
+    b.disabled = true;
+    const busy = $("#storage-busy"); busy.className = "busy"; busy.textContent = "Cleaning…";
+    const r = await post("/api/storage", {repo: SEL, op: "clean", action: act});
+    if (r.ok && r.storage) { renderStorageModal(r.storage); busy.textContent = ""; toast(r.msg || "Cleaned"); refreshProject(); }
+    else { b.disabled = false; busy.className = "busy err"; busy.textContent = r.msg || "Cleanup failed."; }
+  }
+});
 $("#settings-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   const values = {}, busy = $("#settings-busy");
@@ -384,6 +511,7 @@ function connectEvents(repo) {
       if (fp.viz !== ssePrev.viz && VIEW === "viz" && typeof loadViz === "function") loadViz(true);
       if ((fp.record !== ssePrev.record || fp.feed !== ssePrev.feed) && VIEW === "code" && typeof loadCodeTree === "function") loadCodeTree(true);
       if (fp.chat !== ssePrev.chat && chOpen) loadChat();
+      if (fp.storage !== ssePrev.storage && VIEW === "overview") refreshProject();
     }
     ssePrev = fp;
   });
@@ -412,6 +540,7 @@ function selectProject(p) {
   if (p === SEL) return;
   SEL = p; store.set("sel", p); ST = null; startSig = ""; firstLoad = true; seenQ = new Set(); $("#reqs").innerHTML = ""; $("#requests").hidden = true; $("#convo").innerHTML = ""; delete $("#convo").dataset.sig;
   $("#start").innerHTML = ""; $("#start").hidden = true; $("#dash").hidden = true; $("#banners").innerHTML = "";
+  const hb = $("#health-bar"); if (hb) { hb.hidden = true; hb.innerHTML = ""; delete hb.dataset.sig; }
   $("#state").textContent = ""; $("#sub").textContent = ""; $("#pname").textContent = p.split("/").pop();
   showTerm(null); resetExplorer(); resetFeed(); resetBriefing(); resetSlides(); if (typeof resetViz === "function") resetViz(); if (typeof resetCode === "function") resetCode(); resetChat();
   glossRepo = null; glossFullRepo = null; GLOSSARY = []; GLOSS_MAP = new Map(); GLOSS_RE = null; ensureGlossary(p, true); connectEvents(p);

@@ -18,6 +18,7 @@ from pathlib import Path
 from . import config as cfg
 from .gitops import discover_goal_files, find_repo, git, is_git
 from .loop import Loop
+from .storage import cleanup_retired_teams, compress_uncompressed_runs
 from .util import Paths, new_health, notify_os, read_text, rel, save_json, sock_path, state_dir
 
 CLI_DOC = """\
@@ -92,17 +93,29 @@ def archive_previous(p: Paths) -> list:
             shutil.move(str(f), str(dest / f.name))
         prior.append(rel(dest, p.repo))
     if p.state.exists():
+        old_branch = None
         try:
-            old = json.loads(p.state.read_text()).get("run_id", "old")
+            old_st = json.loads(p.state.read_text())
+            old = old_st.get("run_id", "old")
+            old_branch = old_st.get("branch")
         except json.JSONDecodeError:
             old = "old"
+        # Clean merged retired team checkouts from the previous run before archiving
+        try:
+            cleanup_retired_teams(p.repo, active_teams=set(), main_branch=old_branch)
+        except Exception:
+            pass
         dest = p.archive / f"run-{old}"
         dest.mkdir(exist_ok=True)
-        keep = {"NOTES.md", "archive", "teams", "feed.jsonl", "slides",
-                p.results.name if p.results.parent == p.root else ""}
+        keep = {"NOTES.md", "archive", "teams", "feed.jsonl", "slides", "storage.json", "storage-config.json",
+                "glossary.json", p.results.name if p.results.parent == p.root else ""}
         for f in list(p.root.iterdir()):
             if f.name not in keep:
                 shutil.move(str(f), str(dest / f.name))
+        try:
+            compress_uncompressed_runs(p.repo)
+        except Exception:
+            pass
         prior.append(rel(dest, p.repo))
     for d in sorted(p.archive.glob("run-*")) + [p.archive / "legacy-v1"]:
         r = rel(d, p.repo)

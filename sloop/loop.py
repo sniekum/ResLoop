@@ -61,6 +61,16 @@ from .record import (
     set_milestone_status,
 )
 from .slides_feed import parse_question_options, slides_diff, split_slides
+from .storage import (
+    check_volume_free,
+    cleanup_retired_teams,
+    compress_uncompressed_runs,
+    fmt_bytes,
+    large_commit_files,
+    prune_old_slide_versions,
+    storage_alerts_fast,
+    storage_scan,
+)
 from .util import (
     Agent,
     Paths,
@@ -118,6 +128,7 @@ class Loop(CardsMixin):
         self.brief_wake = threading.Event()
         self.brief_trigger = ""
         self.brief_proc = None
+        self._last_disk_check = 0.0
         self.rebuild_agents()
 
     # ── basics ──
@@ -1622,6 +1633,8 @@ class Loop(CardsMixin):
 
     # ── team phases (each team runs in its own thread) ──
     def phase_coder(self, tid: str) -> None:
+        if self.check_disk_guard():
+            return
         t, a = self.team(tid), self.agent_of(tid, "coder")
         with self.lock:
             if not t.get("step"):
@@ -1657,10 +1670,18 @@ class Loop(CardsMixin):
         self.collect_results(tid)
         with self.lock:
             h = t["health"]
-            if is_git(self.team_dir(tid)):
-                same = git_head(self.team_dir(tid)) == t.get("phase_head")
+            wd = self.team_dir(tid)
+            prev_head = t.get("phase_head")
+            new_head = git_head(wd) if is_git(wd) else None
+            if is_git(wd):
+                same = new_head == prev_head
                 h["no_commit_streak"] = h["no_commit_streak"] + 1 if same else 0
             self.set_team_phase(tid, "review", coder_status=v, wait=w)
+        if prev_head and new_head and new_head != prev_head:
+            big = large_commit_files(wd, prev_head, new_head)
+            if big:
+                desc = ", ".join(f"{x['path']} ({fmt_bytes(x['bytes'])})" for x in big[:4])
+                self.ev(f">>> {tid} step {n}: committed large file(s): {desc}")
 
     def _other_team_long_busy(self, tid: str) -> bool:
         """True when another active team is waiting on a long background job, blocked, or mid-turn >= 5 min."""
@@ -2182,8 +2203,7 @@ class Loop(CardsMixin):
                        "record": [c.get("line") or c["do"].replace("_", " ") for c in applied]})
         if cfg.SLIDES_AFTER_CHECKPOINT and self.record_on():
             self.request_slides(f"checkpoint c{k:02d}")
-        if k > 0:
-            self.request_briefing(f"checkpoint c{k:02d}")
+        self.request_briefing(f"checkpoint c{k:02d}")
         for tid in self.active_teams():
             try:
                 self.ensure_team_agents(tid)
@@ -2192,6 +2212,7 @@ class Loop(CardsMixin):
         teams_txt = ", ".join(f"{tid}: {w[0]}" for tid, w in sorted(assigned.items())) or "no teams"
         self.ev(f"c{k:02d} done: planner -> {v}; {teams_txt}" + (f"; tagged {tag}" if tag else ""))
         self.archive_old()
+        self.storage_hygiene(k)
         self.fire_event("next_checkpoint")
         if v == "COMPLETE":
             self.alert(f"The planner marked the scientific objective met (COMPLETE) at checkpoint c{k:02d}.")
@@ -2269,6 +2290,51 @@ class Loop(CardsMixin):
                     pack(olda, ld / "archive" / f"inbox-{time.strftime('%Y%m%d')}.tar.gz", ld)
             except OSError as e:
                 self.ev(f"archiving skipped for {tid}: {e}")
+
+    def check_disk_guard(self) -> bool:
+        """Auto-pause the loop if volume free space drops below cfg.DISK_PAUSE_FREE_GB. Returns True if paused."""
+        if self.st.get("paused") or not getattr(cfg, "DISK_PAUSE_FREE_GB", 0):
+            return False
+        vol = check_volume_free(self.repo)
+        if not vol.get("critical"):
+            return False
+        with self.lock:
+            if self.st.get("paused"):
+                return True
+            self.st["paused"] = True
+            self.save()
+        self.alert(f"Auto-paused: free disk space dropped to {vol['free_gb']:.1f} GB "
+                   f"(below {cfg.DISK_PAUSE_FREE_GB} GB limit). Free up space or open Storage before resuming.")
+        return True
+
+    def storage_hygiene(self, k: int) -> None:
+        """Clean merged retired worktrees, trim old slide versions, compress archived runs, and record disk usage."""
+        try:
+            active = set(self.active_teams())
+            lead = self.st["teams"].get(cfg.LEAD) or {}
+            res = cleanup_retired_teams(
+                self.repo, active_teams=active, main_branch=self.st.get("branch"),
+                pending_integrate=set(lead.get("integrate") or []),
+            )
+            if res.get("removed"):
+                self.ev(f"cleaned retired checkout(s): {', '.join(res['removed'])} ({fmt_bytes(res['freed_bytes'])} freed)")
+            for sk in res.get("skipped") or []:
+                if sk.get("bytes", 0) >= 50 * 1024 * 1024:
+                    self.ev(f"kept retired checkout {sk['team']} ({fmt_bytes(sk['bytes'])}: {sk.get('reason')})")
+            sv = prune_old_slide_versions(self.repo)
+            if sv.get("removed"):
+                self.ev(f"archived {sv['removed']} older slide version(s) ({fmt_bytes(sv['freed_bytes'])} saved)")
+            cr = compress_uncompressed_runs(self.repo)
+            if cr.get("compressed"):
+                self.ev(f"compressed archived run(s): {', '.join(cr['compressed'])} ({fmt_bytes(cr['freed_bytes'])} saved)")
+            scan = storage_scan(self.repo, force=True, active_teams=active, checkpoint=k, record_history=True)
+            for al in scan.get("alerts") or []:
+                if al["code"] == "low_disk_critical":
+                    self.check_disk_guard()
+                elif al["code"] in ("disk_spike", "over_budget"):
+                    self.ev(f">>> Storage: {al['title']} — {al['detail']}")
+        except Exception as e:
+            self.ev(f"storage check skipped: {e}")
 
     # ── threads ──
     def hold_needed(self, tid: str) -> bool:
@@ -2376,6 +2442,10 @@ class Loop(CardsMixin):
                 self.sync_threads()
                 continue
             self.sync_threads()
+            now = time.monotonic()
+            if now - self._last_disk_check >= 60.0:
+                self._last_disk_check = now
+                self.check_disk_guard()
             time.sleep(0.5)
 
     def hard_exit(self, code: int = 130) -> None:
@@ -2718,6 +2788,7 @@ class Loop(CardsMixin):
             "long_turns": long_turns,
             "checkpoint_waiters": self.checkpoint_waiters(),
             "headless_reviewers": bool(cfg.HEADLESS_REVIEWERS),
+            "disk_alerts": storage_alerts_fast(self.repo),
         }
 
     def status(self) -> dict:

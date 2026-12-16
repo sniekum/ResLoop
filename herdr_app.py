@@ -71,7 +71,9 @@ MODE = {"window": False}
 
 def log_error(msg: str) -> None:
     try:
-        with open(H.state_dir() / "app.log", "a") as f:
+        logf = H.state_dir() / "app.log"
+        H.rotate_file_if_large(logf)
+        with open(logf, "a") as f:
             f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg.rstrip() + "\n")
     except OSError:
         pass
@@ -114,6 +116,7 @@ def ensure_herdr() -> str:
             HERDR["warn"] = H.herdr_check()
             return HERDR["state"]
         logf = H.state_dir() / "herdr-server.log"
+        H.rotate_file_if_large(logf)
         with open(logf, "ab") as f:
             f.write(f"=== {time.strftime('%Y-%m-%d %H:%M:%S')} starting `herdr server`\n".encode())
             f.flush()
@@ -244,6 +247,7 @@ def project_fingerprint(repo: Path) -> dict:
         "slides": f"{sig(root / 'slides' / 'versions.jsonl')}:{sig(root / 'slides' / 'deck.html')}",
         "chat": sig(chat_file(repo)),
         "viz": sig(H.viz_index_file(repo)),
+        "storage": f"{sig(root / 'storage.json')}:{sig(root / 'storage-config.json')}",
     }
 
 
@@ -435,6 +439,22 @@ def setup_info(repo: Path) -> dict:
         d["dirty"] = H.dirty(repo)
     d["goal_files"] = H.discover_goal_files(repo)
     d["record"] = (repo / H.RECORD_DIR / "MILESTONES.md").exists()
+    d["prior_work"] = H.repo_prior_work(repo)
+    d["disk_alerts"] = H.storage_alerts_fast(repo)
+    if d["record"]:
+        ms_list = H.parse_milestones(H.read_text(repo / H.RECORD_DIR / "MILESTONES.md"))
+        obj_txt = H.read_text(H.objective_file(repo / H.RECORD_DIR))
+        t_clean = re.sub(r"^\s*#\s+[^\n]*\n", "", obj_txt)
+        m_q = (re.search(r"^##[ \t]*(?:the[ \t]+)?question\b[^\n]*\n+([\s\S]*?)(?=\n[ \t]*\n|\n#|$)", t_clean, re.I | re.M)
+               or re.search(r"^(?!#)(\S[\s\S]*?)(?=\n[ \t]*\n|\n#|$)", t_clean, re.M))
+        gist = H.clip_words(re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", m_q.group(1).strip()), 240) if m_q else ""
+        d["record_summary"] = {
+            "objective_gist": gist,
+            "total": len(ms_list),
+            "done": sum(1 for m in ms_list if m.get("status") == "done"),
+            "active": [{"id": m["id"], "title": m["title"]} for m in ms_list if m.get("status") == "active"][:3],
+            "first": {"id": ms_list[0]["id"], "title": ms_list[0]["title"]} if ms_list else None,
+        }
     st = read_state(repo)
     if st:
         d["agents"] = agents_from_state(st)
@@ -1010,6 +1030,44 @@ def reveal(path: Path) -> None:
     if opener:
         subprocess.Popen([opener, str(path)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def storage_ctx(repo: Path) -> tuple:
+    """Return (active_teams_set, main_branch, pending_integrate_set) from state.json if present."""
+    st = read_state(repo) or {}
+    if not isinstance(st, dict):
+        return set(), None, set()
+    teams = st.get("teams") or {}
+    active = {tid for tid, v in teams.items() if isinstance(v, dict) and v.get("active")}
+    lead = teams.get(H.LEAD) if isinstance(teams.get(H.LEAD), dict) else {}
+    return active, st.get("branch"), set(lead.get("integrate") or [])
+
+
+def storage_post(repo: Path, body: dict) -> dict:
+    op = str(body.get("op") or "").strip()
+    active, branch, pend = storage_ctx(repo)
+    if op == "clean":
+        action = str(body.get("action") or "").strip()
+        return H.storage_clean(repo, action, active_teams=active, main_branch=branch, pending_integrate=pend)
+    if op == "set_budget":
+        H.set_project_budget(repo, body.get("budget_gb", 0))
+        return {"ok": True, "msg": "Project disk budget updated.",
+                "storage": H.storage_scan(repo, force=True, active_teams=active)}
+    if op == "reveal":
+        rel_p = str(body.get("path") or "").strip().lstrip("/")
+        root = repo.resolve()
+        target = (root / rel_p).resolve() if rel_p else root
+        if target != root and not str(target).startswith(str(root) + os.sep):
+            raise ValueError("path must stay inside the project folder")
+        if not target.exists():
+            raise ValueError(f"path not found: {rel_p}")
+        if sys.platform == "darwin" and target != root:
+            subprocess.Popen(["open", "-R", str(target)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+        else:
+            reveal(target if target.is_dir() else target.parent)
+        return {"ok": True}
+    return {"ok": False, "msg": f"unknown storage op: {op}"}
 
 
 def pick_folder_native():
@@ -1699,6 +1757,10 @@ def make_handler(conf: dict):
                     return self._json({"running": False, "setup": dict(setup_info(repo), old_loop=old)})
                 if u.path == "/api/setup":
                     return self._json(setup_info(known_project(q.get("repo", ""))))
+                if u.path == "/api/storage":
+                    repo = known_project(q.get("repo", ""))
+                    active, _, _ = storage_ctx(repo)
+                    return self._json(H.storage_scan(repo, force=(q.get("refresh") == "1"), active_teams=active))
                 if u.path == "/api/record":  # the Explorer: objective, milestones, claims, sub-goals (from files)
                     return self._json(record_payload(known_project(q.get("repo", ""))))
                 if u.path == "/api/glossary":  # merged project + core glossary for instant hover tooltips
@@ -1877,6 +1939,8 @@ def make_handler(conf: dict):
                     return self._json(H.milestones_parts(str(body.get("text", ""))))
                 if path == "/api/record/save":
                     return self._json(record_save(repo, body))
+                if path == "/api/storage":
+                    return self._json(storage_post(repo, body))
                 if path == "/api/cmd":
                     cmd, args = str(body.get("cmd", "")), [str(a) for a in body.get("args", [])]
                     sock = loop_sock(repo)

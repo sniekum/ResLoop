@@ -73,17 +73,8 @@ function renderExplorer() {
     const cands = XP.candidates || [];
     box.innerHTML = `<div class="start"><section><h2>Set up the scientific objective and milestones</h2><div class="prose">
       <p>A project record says what the project is trying to find out: its <strong>scientific objective</strong>, its <strong>milestones</strong>, and the <strong>claims</strong> the agents establish along the way, each with the evidence behind it. The agents work toward the milestones, and this tab shows where things stand by milestone rather than by step.</p></div>
-      <div class="choices">
-       <div class="choice"><h3>Draft them with a model</h3><p class="hint">It reads the project, asks you what it needs to know, and drafts both. You edit them before saving.</p>
-        <button class="primary" data-resetup="setup">Start the conversation</button></div>
-       <div class="choice"><h3>Import your documents</h3><p class="hint">A model turns your own planning documents into an objective and milestones, each linked back to where it came from.</p>
-        ${cands.length ? `<ul class="plain">${cands.map(f => `<li><label><input type="checkbox" class="imp" value="${esc(f)}"> <code>${esc(f)}</code></label></li>`).join("")}</ul>` : ""}
-        <input type="text" id="imp-other" placeholder="${cands.length ? "Others, e.g." : "Their paths, e.g."} docs/plan.md">
-        <button data-resetup="import">Import</button></div>
-       <div class="choice"><h3>Write them yourself</h3><p class="hint">Start from an empty form: a card per milestone, and the objective in your own words.</p>
-        <button data-resetup="write">Open the editor</button></div>
-      </div>
-      <p class="hint">They're saved in the project, as <code>research/OBJECTIVE.md</code> and <code>research/MILESTONES.md</code>. A running loop starts using them at its next checkpoint.</p></section></div>`;
+      ${setupChoicesHtml(cands)}
+      <p class="hint">Saved in the project as <code>research/OBJECTIVE.md</code> and <code>research/MILESTONES.md</code>. A running loop starts using them at its next checkpoint.</p></section></div>`;
     return;
   }
   const ids = XP.milestones.map(m => m.id);

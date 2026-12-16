@@ -156,20 +156,25 @@ function renderBriefing() {
   markTerms(slot);
 }
 
-// ── Run Health warnings (hidden unless there is a problem) ──
-function renderHealth(s) {
+// ── Run Health & Storage warnings (hidden unless there is a problem) ──
+function renderHealth(s, extraDiskAlerts = null) {
   const bar = $("#health-bar"); if (!bar) return;
-  const h = s.health;
-  if (!h) { bar.hidden = true; return; }
+  const h = s && s.health;
   const items = [];
-  if (h.single_reviewed > 0) {
-    items.push(`<span class="hpill bad" title="Steps that proceeded without both bug and science reviewers signing off">${h.single_reviewed} single-reviewed step${h.single_reviewed === 1 ? "" : "s"} (${h.dual_reviewed}/${h.steps_total} dual-reviewed)</span>`);
+  if (h) {
+    if (h.single_reviewed > 0) {
+      items.push(`<span class="hpill bad" title="Steps that proceeded without both bug and science reviewers signing off">${h.single_reviewed} single-reviewed step${h.single_reviewed === 1 ? "" : "s"} (${h.dual_reviewed}/${h.steps_total} dual-reviewed)</span>`);
+    }
+    for (const w of h.checkpoint_waiters || []) {
+      items.push(`<span class="hpill warn">Checkpoint waiting on <strong>${esc(teamName(w.team))}</strong> (${esc(w.phase)}${w.step ? ` step ${w.step}` : ""}, ${w.min}m)</span>`);
+    }
+    for (const lt of h.long_turns || []) {
+      items.push(`<span class="hpill warn">Long turn: <strong>${esc(whoIs(lt.agent))}</strong> (${esc(lt.activity)}, ${lt.min}m)</span>`);
+    }
   }
-  for (const w of h.checkpoint_waiters || []) {
-    items.push(`<span class="hpill warn">Checkpoint waiting on <strong>${esc(teamName(w.team))}</strong> (${esc(w.phase)}${w.step ? ` step ${w.step}` : ""}, ${w.min}m)</span>`);
-  }
-  for (const lt of h.long_turns || []) {
-    items.push(`<span class="hpill warn">Long turn: <strong>${esc(whoIs(lt.agent))}</strong> (${esc(lt.activity)}, ${lt.min}m)</span>`);
+  const dAlerts = (h && h.disk_alerts) || extraDiskAlerts || [];
+  for (const a of dAlerts) {
+    items.push(`<button type="button" class="hpill hpill-btn ${a.level === "bad" ? "bad" : "warn"}" data-open-storage="1" title="${esc(a.detail || "")}">${esc(a.title)} · Inspect</button>`);
   }
   bar.hidden = !items.length;
   setHtml(bar, items.join(""));
@@ -569,8 +574,47 @@ document.addEventListener("click", async (e) => {
 function setBusy(text, isErr = true) { const b = $("#busy"); b.textContent = text; b.className = "busy" + (isErr ? " err" : ""); }
 
 // ── overview: start or resume ──
+function priorWorkSummary(pw) {
+  if (!pw || !pw.has_prior_work) return "";
+  const bits = [];
+  if (pw.commits > 1) bits.push(`${pw.commits} commits`);
+  if ((pw.agent_docs || []).length) bits.push(pw.agent_docs.join(", "));
+  if ((pw.result_dirs || []).length) bits.push(pw.result_dirs.slice(0, 3).map(d => d + "/").join(", "));
+  return bits.length ? ` (${bits.join(" · ")})` : "";
+}
+function launchFormHtml(u, {exploratory = false} = {}) {
+  const rs = u.record_summary || {};
+  const activeMs = (rs.active || []).map(m => `${m.id}: ${m.title}`).join(", ") || (rs.first ? `${rs.first.id}: ${rs.first.title}` : "");
+  const recStrip = u.record ? `<div class="start-rec">
+      <div class="start-rec-h"><strong>Objective &amp; milestones ready</strong>
+       <span class="hint">${rs.total || 0} milestone${rs.total === 1 ? "" : "s"}${rs.done ? ` (${rs.done} done)` : ""}${activeMs ? ` · ${esc(activeMs)}` : ""}</span>
+       <button type="button" class="quiet" data-reedit>Edit</button></div>
+      ${rs.objective_gist ? `<p class="start-rec-gist">${mdInline(rs.objective_gist)}</p>` : ""}
+      ${u.prior_work && u.prior_work.needs_backfill ? `<p class="hint">Existing work detected${esc(priorWorkSummary(u.prior_work))} — the starting assessment will inspect prior commits and results and backfill claims, findings, and experiments.</p>` : ""}
+    </div>` : "";
+  const goals = (u.goal_files || []).map(g => `<li><label><input type="checkbox" class="goal" value="${esc(g)}"${exploratory ? " checked" : ""}> <code>${esc(g)}</code></label></li>`).join("");
+  const extraDocs = `<div class="field"><label>${exploratory ? "Planning documents" : "Extra reference files"} <span class="hint">(optional)</span></label>
+      <div class="hint">${exploratory ? "Files that describe what the project is trying to find out." : "Background papers or specs beyond research/OBJECTIVE.md and MILESTONES.md."}</div>
+      <ul class="goals" id="goals">${goals || `<li class="hint">None found.</li>`}</ul>
+      <div class="row"><input type="text" id="goal-add" placeholder="docs/spec.md" style="flex:1;min-width:200px"><button type="button" id="goal-add-btn">Add file</button></div></div>`;
+  return recStrip
+    + `<div class="field"><label for="kick">${exploratory ? "What should this exploratory run focus on?" : "Starting note for the planner"} <span class="hint">(optional)</span></label>
+      <textarea id="kick" rows="${exploratory ? 3 : 2}" placeholder="${exploratory ? "e.g. Explore whether the new loss beats the baseline on held-out data." : "e.g. Focus on M2 first; avoid retraining the base model (leave blank to start from your milestones)."}"></textarea></div>`
+    + (exploratory ? extraDocs : "")
+    + (u.git ? `<div class="field"><label class="check"><input type="checkbox" id="branch" checked><span><strong>Work on a new branch</strong><br><span class="hint">A new <code>loop/…</code> branch from <code>${esc(u.branch || "HEAD")}</code>. Parallel teams need a branch to merge into.</span></span></label></div>`
+            : `<div class="field hint">This folder isn't a git repo, so the run uses a single team and can't roll back to checkpoints.</div>`)
+    + (u.dirty ? `<div class="field note">You have uncommitted changes; the agents will see and may commit them.</div>` : "")
+    + `<details class="field"><summary>More options</summary>
+      <div class="field"><label for="every">Checkpoint every</label><input type="number" id="every" min="1" max="50" value="${u.defaults.checkpoint_every}" style="width:80px"> steps per team</div>
+      <div class="field"><label for="aname">Agent name prefix</label><input type="text" id="aname" value="${esc(u.defaults.name)}" style="width:220px">
+        <div class="hint">Agents are named like <code>${esc(u.defaults.name)}-t1-coder</code> in herdr.</div></div>
+      ${exploratory ? "" : extraDocs}
+    </details>
+    <div class="row"><button type="button" class="primary" id="new-btn">Start run</button><span class="busy" id="new-busy"></span></div>`;
+}
 function renderStart(u) {
-  const sig = JSON.stringify([SEL, u.exists, u.git, u.branch, u.goal_files, u.record, u.run && [u.run.id, u.run.phase], !!u.starting, !!u.old_loop, !!u.failed]);
+  renderHealth(null, u.disk_alerts || []);
+  const sig = JSON.stringify([SEL, u.exists, u.git, u.branch, u.goal_files, u.record, u.record_summary, u.prior_work, u.run && [u.run.id, u.run.phase], !!u.starting, !!u.old_loop, !!u.failed]);
   if (sig === startSig) { const o = $("#lastout"); if (o) o.textContent = u.output || ""; return; }
   startSig = sig;
   const el = $("#start"), r = u.run, resumable = r && r.phase !== "done";
@@ -598,29 +642,25 @@ function renderStart(u) {
       ${sw ? `<li>It works on the branch <code>${esc(r.branch)}</code>; you're on <code>${esc(u.branch)}</code>, so resuming switches back to it.</li>` : ""}
       ${r.version < 3 ? "<li>It was made by an older version; resuming upgrades it (Team 1 takes over your coder and reviewers).</li>" : ""}
       </ul><div class="row"><button class="primary" id="resume-btn">Resume run</button><span class="busy" id="resume-busy"></span></div></section>`;
+    html += `<section><details><summary><strong>Start a new run instead</strong></summary>
+      <p class="hint">The current run is archived inside the project; the planner can still read it.</p>${launchFormHtml(u, {exploratory: !u.record})}</details></section>`;
+  } else if (!u.record) {
+    const priorNote = u.prior_work && u.prior_work.has_prior_work
+      ? `<div class="field note">Existing work detected${esc(priorWorkSummary(u.prior_work))}. Sloop will inspect what's already done, mark finished milestones, and backfill prior claims and experiments at the starting checkpoint.</div>`
+      : "";
+    html += `<section class="onboard-step">
+      <div class="step-head"><span class="step-num">1</span><div><h2>Set up your scientific objective and milestones</h2>
+        <p class="hint">Every run works toward these — they power Command Center, Explorer, and Slides.</p></div></div>
+      ${priorNote}${setupChoicesHtml(u.goal_files || [])}</section>
+    <section class="onboard-step onboard-next">
+      <div class="step-head"><span class="step-num">2</span><div><h2>Start the run</h2>
+        <p class="hint">Save your objective and milestones above to unlock launch options right here.</p></div></div>
+      <details class="skip-setup"><summary>Or start an exploratory run without milestones</summary>
+        <p class="hint">Explorer and Slides stay off until you define an objective and milestones.</p>
+        ${launchFormHtml(u, {exploratory: true})}</details></section>`;
+  } else {
+    html += `<section><h2>${r && r.phase === "done" ? "Start a new run (the last one finished)" : "Start a run"}</h2>${launchFormHtml(u, {exploratory: false})}</section>`;
   }
-  const goals = u.goal_files.map(g => `<li><label><input type="checkbox" class="goal" value="${esc(g)}" checked> <code>${esc(g)}</code></label></li>`).join("");
-  const form = (u.record ? `<div class="field hint">The agents work toward the project's scientific objective and milestones (see the Explorer).</div>`
-      : `<div class="field note">This project has no scientific objective and milestones yet. <button class="link" data-gosetup>Set them up</button> first if you like: the agents then work toward them, and the Explorer and Slides follow progress by milestone.</div>`)
-    + `<div class="field"><label for="kick">What should this run achieve?</label>
-      <div class="hint">Optional. The planner reads this with your planning documents and works out the milestones and the first plan.</div>
-      <textarea id="kick" rows="5" placeholder="e.g. Find out whether the new loss beats the baseline on the held-out set, and write up why."></textarea></div>
-    <div class="field"><label>Planning documents</label>
-      <div class="hint">Files that describe what the project is trying to find out, and how. Add others by their path inside the project.</div>
-      <ul class="goals" id="goals">${goals || `<li class="hint">None found (looked for README, MILESTONES, ROADMAP and GOALS files).</li>`}</ul>
-      <div class="row"><input type="text" id="goal-add" placeholder="docs/plan.md" style="flex:1;min-width:200px"><button id="goal-add-btn">Add file</button></div></div>
-    ${u.git ? `<div class="field"><label class="check"><input type="checkbox" id="branch" checked><span><strong>Work on a new branch</strong><br><span class="hint">A new <code>loop/…</code> branch from <code>${esc(u.branch || "HEAD")}</code>. Parallel teams need a branch to merge into.</span></span></label></div>`
-            : `<div class="field hint">This folder isn't a git repo, so the run uses a single team and can't roll back to checkpoints.</div>`}
-    ${u.dirty ? `<div class="field note">You have uncommitted changes; the agents will see and may commit them.</div>` : ""}
-    <details class="field"><summary>More options</summary>
-      <div class="field"><label for="every">Checkpoint every</label><input type="number" id="every" min="1" max="50" value="${u.defaults.checkpoint_every}" style="width:80px"> steps per team</div>
-      <div class="field"><label for="aname">Agent name prefix</label><input type="text" id="aname" value="${esc(u.defaults.name)}" style="width:220px">
-        <div class="hint">Agents are named like <code>${esc(u.defaults.name)}-t1-coder</code> in herdr.</div></div>
-    </details>
-    <div class="row"><button class="primary" id="new-btn">Start run</button><span class="busy" id="new-busy"></span></div>`;
-  if (resumable) html += `<section><details><summary><strong>Start a new run instead</strong></summary>
-      <p class="hint">The current run is archived inside the project; the planner can still read it.</p>${form}</details></section>`;
-  else html += `<section><h2>${r && r.phase === "done" ? "Start a new run (the last one finished)" : "Start a run"}</h2>${form}</section>`;
   if (!u.herdr.found) html = `<div class="banner bad" style="margin:0 0 20px">herdr isn't installed or isn't on PATH, so runs can't start. Install it from herdr.dev, then reopen the app.</div>` + html;
   else if (u.herdr.warn) html = `<div class="banner wait" style="margin:0 0 20px">${esc(u.herdr.warn)}</div>` + html;
   if (u.output || u.failed) html += `<section><details ${u.failed ? "open" : ""}><summary><strong>Output from the last start</strong></summary><pre class="out" id="lastout">${esc(u.output || "")}</pre></details></section>`;
@@ -630,7 +670,7 @@ function renderStart(u) {
     const li = document.createElement("li"); li.innerHTML = `<label><input type="checkbox" class="goal" value="${esc(v)}" checked> <code>${esc(v)}</code></label>`;
     const ul = $("#goals"); if (ul.querySelector(".hint")) ul.innerHTML = ""; ul.appendChild(li); $("#goal-add").value = ""; };
   if ($("#resume-btn")) $("#resume-btn").onclick = () => startRun("resume");
-  $("#new-btn").onclick = () => startRun("new");
+  if ($("#new-btn")) $("#new-btn").onclick = () => startRun("new");
 }
 async function startRun(mode) {
   if (!ST || ST.running) return;

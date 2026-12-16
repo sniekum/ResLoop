@@ -196,6 +196,26 @@ from sloop.viz import (  # noqa: E402, F401
     viz_item_view,
     viz_list_view,
 )
+from sloop.storage import (  # noqa: E402, F401
+    check_volume_free,
+    cleanup_retired_teams,
+    compress_uncompressed_runs,
+    disk_notice_for_agent,
+    find_large_tracked_files,
+    fmt_bytes,
+    inspect_retired_teams,
+    large_commit_files,
+    load_storage_config,
+    prune_old_slide_versions,
+    repo_prior_work,
+    rotate_file_if_large,
+    set_project_budget,
+    storage_alerts_fast,
+    storage_cache_file,
+    storage_clean,
+    storage_config_file,
+    storage_scan,
+)
 
 __doc__ = CLI_DOC
 

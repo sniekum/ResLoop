@@ -259,10 +259,14 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
         pg.click("#dlg-ok")
         pg.click("#tab-overview")
         pg.click(f'button.proj[data-proj="{fresh}"]')
-        pg.wait_for_selector("#new-btn", timeout=20000)
+        pg.wait_for_selector("#start .onboard-step", timeout=20000)
         pg.wait_for_timeout(500)
         pg.screenshot(path=str(out / "start.png"))
-        check(pg.locator("#kick").count() == 1, "a project with no run shows the start form")
+        check(pg.locator("#start [data-resetup='setup']").count() == 1
+              and pg.locator("#start [data-resetup='import']").count() == 1
+              and pg.locator("#start [data-gosetup]").count() == 0
+              and pg.locator("#start .skip-setup").count() == 1,
+              "a new project without milestones shows Step 1 setup choices directly in Command Center (no tiny link or duplicate form)")
         check(pg.locator("#controls").is_visible() and pg.locator("#pause").is_disabled() and pg.locator("#resume").is_disabled()
               and pg.locator("#schedmenu.off").count() == 1 and pg.locator("#stopmenu.off").count() == 1,
               "with no run, Pause, Resume, Schedule and Stop stay in the header, greyed out")
@@ -822,12 +826,22 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
           and agy_vals == ["agy:gemini-4-neon", "agy:gemini-4-carbon"]
           and not any("claude" in v for v in agy_vals) and not any("orchestrator" in v for v in agy_vals),
           f"Model picker groups base models cleanly with Gemini-only Antigravity models ({opt_vals})")
-    # Settings dialog must NOT contain model selectors (they moved inline onto each surface)
+    # Settings dialog must NOT contain model selectors (they moved inline onto each surface) and exposes disk guardrails + Storage Inspector
     pg.click("#settings-btn")
     pg.wait_for_selector("#settings-dlg[open] .set-row", timeout=5000)
-    check(pg.locator("#settings-dlg [data-setk$='_MODEL']").count() == 0,
-          "Settings dialog omits model selectors now that each surface has its own inline dropdown")
-    pg.click("#settings-cancel")
+    check(pg.locator("#settings-dlg [data-setk$='_MODEL']").count() == 0
+          and pg.locator("#settings-dlg [data-setk='DISK_WARN_FREE_GB']").count() == 1
+          and pg.locator("#settings-dlg [data-setk='DISK_PAUSE_FREE_GB']").count() == 1
+          and pg.locator("#settings-storage-btn").is_visible(),
+          "Settings dialog omits model selectors and includes disk guardrails + Inspect project storage button")
+    pg.click("#settings-storage-btn")
+    pg.wait_for_selector("#storage-dlg[open] .st-summary", timeout=10000)
+    st_txt = pg.locator("#storage-body").inner_text()
+    check("Project total" in st_txt and "Volume free" in st_txt and "Sloop cleanup" in st_txt and "Soft disk budget" in st_txt,
+          f"Storage Inspector modal opens from Settings with breakdown, budget, and safe Sloop cleanups ({st_txt[:180]!r})")
+    pg.screenshot(path=str(out / "storage-modal.png"))
+    pg.click("#storage-close")
+    pg.wait_for_selector("#storage-dlg", state="hidden", timeout=5000)
     r = ask("What does this slide mean? Also, write a file.")
     t = r.inner_text()
     check("question 1" in t and "slide 3 of" in t and "Where things stand" in t,
@@ -1086,22 +1100,21 @@ def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     def titles():
         return [pg.locator(f"#re-ms .mse >> nth={i} >> [data-f=title]").input_value() for i in range(pg.locator("#re-ms .mse").count())]
 
-    # a new project: from the start form to a conversation that drafts the objective and milestones
+    # a new project: start directly from Command Center's Step 1 (no tab-hopping), save, and return straight to Start a run
     pg.click(f'button.proj[data-proj="{fresh}"]')
     pg.click("#tab-overview")
-    pg.click("#start [data-gosetup]")
-    pg.wait_for_selector("#explorer .choice", timeout=10000)
+    pg.wait_for_selector("#start .choice", timeout=10000)
     (fresh / "docs").mkdir(exist_ok=True)
     (fresh / "docs" / "PLAN.md").write_text("# Plan\n\n## Measure the baseline\n\n## Try the new loss\n")
-    pg.fill("#imp-other", "docs/PLAN.md")
-    pg.click('[data-resetup="import"]')
+    pg.fill("#start .imp-other", "docs/PLAN.md")
+    pg.click('#start [data-resetup="import"]')
     pg.wait_for_function("() => document.querySelectorAll('#re-ms .mse').length === 2", timeout=30000)
     check(titles() == ["Measure the baseline", "Try the new loss"]
           and pg.input_value('#re-ms .mse[data-i="0"] [data-f="source"]') == "docs/PLAN.md#measure-the-baseline",
-          "importing a document drafts milestones from it, each linked back to its source")
+          "importing a document from Command Center Step 1 drafts milestones from it, each linked back to its source")
     pg.click("#re-cancel")
-    pg.wait_for_selector("#explorer:not([hidden]) .choice", timeout=5000)
-    pg.click('[data-resetup="setup"]')
+    pg.wait_for_selector("#v-overview:not([hidden]) #start .choice", timeout=5000)
+    pg.click('#start [data-resetup="setup"]')
     pg.wait_for_function("() => document.querySelectorAll('#re-ms .mse').length === 2", timeout=30000)
     check(titles() == ["A trustworthy baseline", "The new loss"] and "new loss beats" in pg.input_value("#re-goals"),
           "the model's drafts go into the editor: a card per milestone, and the objective")
@@ -1133,8 +1146,33 @@ def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.fill("#re-raw", raw)
     pg.click("#re-mode")
     pg.wait_for_selector("#re-ms .mse", timeout=5000)
-    # saving with no loop running: written and committed
+    # saving with no loop running from Command Center setup: written, committed, and returns straight to Start a run
     pg.click("#re-save")
+    pg.wait_for_selector("#v-overview:not([hidden]) #start .start-rec", timeout=10000)
+    pg.wait_for_timeout(400)
+    pg.screenshot(path=str(out / "start-ready.png"))
+    check(pg.locator("#start .start-rec").is_visible() and pg.locator("#new-btn").is_visible()
+          and pg.locator("#kick").count() == 1 and pg.locator("#goals input.goal:checked").count() == 0,
+          "saving Step 1 returns straight to Command Center's clean Start card with objective summary and zero duplicate checked docs")
+    # Also test per-project soft disk budget -> clickable health-bar alert pill -> Storage Inspector
+    (fresh / "runs").mkdir(exist_ok=True)
+    (fresh / "runs" / "big.bin").write_bytes(b"0" * (12 * 1024 * 1024))
+    app.post("/api/storage", {"repo": str(fresh), "op": "set_budget", "budget_gb": 0.01})
+    pg.evaluate("refreshProject()")
+    pg.wait_for_selector("#health-bar:not([hidden]) [data-open-storage]", timeout=10000)
+    check("Over budget" in pg.locator("#health-bar").inner_text(),
+          "exceeding per-project disk budget surfaces a clickable Over budget pill in Command Center's Health bar")
+    pg.click("#health-bar [data-open-storage]")
+    pg.wait_for_selector("#storage-dlg[open] .st-alert", timeout=10000)
+    check("runs/big.bin" in pg.locator("#storage-body").inner_text() or "runs" in pg.locator("#storage-body").inner_text(),
+          "clicking the Health bar disk alert opens Storage Inspector highlighting the largest folder/file")
+    pg.click("#storage-close")
+    (fresh / "runs" / "big.bin").unlink()
+    app.post("/api/storage", {"repo": str(fresh), "op": "set_budget", "budget_gb": 0})
+    pg.evaluate("refreshProject()")
+    pg.wait_for_selector("#health-bar", state="hidden", timeout=10000)
+    # Switch to Explorer to verify M4 and pending changes
+    pg.click("#tab-explorer")
     pg.wait_for_selector("#explorer:not([hidden]) .xi[data-xsel='M4']", timeout=10000)
     log = subprocess.run(["git", "log", "-1", "--name-only", "--format=%s"], cwd=fresh, capture_output=True, text=True).stdout
     check("objective and milestones" in log and "research/MILESTONES.md" in log and "research/OBJECTIVE.md" in log
@@ -1180,7 +1218,7 @@ def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
         claims_f.unlink()
     else:
         claims_f.write_text(claims_before)
-    pg.click("[data-reedit]")
+    pg.click("#explorer [data-reedit]")
     pg.wait_for_selector("#re-ms .mse", timeout=10000)
     check(titles() == ["A trustworthy baseline", "A better loss", "Robustness", "Ablations"], "editing starts from the saved record")
     pg.click("#re-cancel")
@@ -1188,7 +1226,7 @@ def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     # a running loop: the edit waits for the next checkpoint
     pg.click(f'button.proj[data-proj="{toy}"]')
     pg.click("#tab-explorer")
-    pg.click("[data-reedit]")
+    pg.click("#explorer [data-reedit]")
     pg.wait_for_selector("#re-ms .mse", timeout=10000)
     pg.click("#re-add")
     pg.fill('#re-ms .mse:last-of-type [data-f="title"]', "Replication by hand")

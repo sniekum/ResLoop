@@ -548,6 +548,103 @@ def unit(code: Path) -> None:
     finally:
         shutil.rmtree(vtmp, ignore_errors=True)
 
+    # Storage hygiene, adaptive monitoring, safe cleanups, and prior-work backfill detection
+    stmp = Path(tempfile.mkdtemp(prefix="sloop-storage-"))
+    ext_dir = Path(tempfile.mkdtemp(prefix="sloop-ext-"))
+    try:
+        (ext_dir / "huge.bin").write_bytes(b"x" * (4 * 1024 * 1024))
+        (stmp / "README.md").write_text("# Demo\n")
+        for gargs in (["init", "-q", "-b", "main"], ["config", "user.name", "t"], ["config", "user.email", "t@e"],
+                      ["add", "-A"], ["commit", "-q", "-m", "init"]):
+            subprocess.run(["git", *gargs], cwd=stmp, check=True, capture_output=True)
+        pw0 = H.repo_prior_work(stmp)
+        check(not pw0["has_prior_work"] and not pw0["needs_backfill"],
+              f"fresh single-commit repo is not flagged as having prior work ({pw0})")
+        # Add prior agentic work: extra commits, CLAUDE.md, results/, and a symlink to ext_dir (must never be followed)
+        (stmp / "CLAUDE.md").write_text("# Repo conventions\n- Always run 3 seeds.\n")
+        (stmp / "results").mkdir()
+        (stmp / "results" / "summary.json").write_text('{"acc": 0.91}\n')
+        os.symlink(ext_dir, stmp / "linked_data")
+        for gargs in (["add", "CLAUDE.md", "results/summary.json"], ["commit", "-q", "-m", "prior experiment"]):
+            subprocess.run(["git", *gargs], cwd=stmp, check=True, capture_output=True)
+        pw1 = H.repo_prior_work(stmp)
+        check(pw1["has_prior_work"] and pw1["needs_backfill"] and "CLAUDE.md" in pw1["agent_docs"]
+              and "results" in pw1["result_dirs"] and pw1["commits"] == 2,
+              f"repo with prior commits, CLAUDE.md, and results/ is flagged for backfill ({pw1})")
+        # Create a retired clean worktree t2 and a retired dirty worktree t3 (>50 MB skipped, clean one auto-removed)
+        t2_wd = stmp / ".herdr-loop" / "teams" / "t2"
+        H.git(stmp, "worktree", "add", "--quiet", "-b", "loop/test-t2", str(t2_wd), "main")
+        (t2_wd / ".herdr-loop" / "steps" / "0001").mkdir(parents=True)
+        (t2_wd / ".herdr-loop" / "steps" / "0001" / "coder.md").write_text("step 1 report\n")
+        # Create uncompressed archived run + 8 slide versions + rotated log
+        run_old = stmp / ".herdr-loop" / "archive" / "run-20261201-1200"
+        (run_old / "steps" / "0001").mkdir(parents=True)
+        (run_old / "NOTEBOOK.md").write_text("# Old notebook\n")
+        (run_old / "steps" / "0001" / "coder.md").write_text("hello " * 2000)
+        sv_dir = stmp / ".herdr-loop" / "slides" / "versions"
+        sv_dir.mkdir(parents=True)
+        for i in range(1, 9):
+            (sv_dir / f"v{i:03d}.html").write_text(f"<section>v{i}</section>\n" * 50)
+        (stmp / ".herdr-loop" / "logs").mkdir(parents=True)
+        (stmp / ".herdr-loop" / "logs" / "loop.log.1").write_text("old log\n" * 200)
+        scan = H.storage_scan(stmp, force=True, active_teams=set(), checkpoint=0, record_history=True)
+        check(scan["ok"] and scan["buckets"]["project_bytes"] < 1024 * 1024
+              and any(r["team"] == "t2" and r["clean_safe"] for r in scan["retired_teams"]),
+              f"storage_scan ignores symlink targets and detects clean retired worktree t2 ({scan['buckets']})")
+        # Clean retired team worktree, compress old run (keeping NOTEBOOK.md readable), prune slide versions & logs
+        r_clean = H.storage_clean(stmp, "retired_teams", active_teams=set(), main_branch="main")
+        check(r_clean["ok"] and not t2_wd.exists() and any((stmp / ".herdr-loop" / "archive").glob("team-t2-*.tar.gz")),
+              "retired clean worktree is archived and removed safely")
+        c_run = H.compress_uncompressed_runs(stmp)
+        check(c_run["compressed"] == ["run-20261201-1200"] and (run_old / "NOTEBOOK.md").exists()
+              and (run_old / "files.tar.gz").exists() and not (run_old / "steps").exists(),
+              f"compress_uncompressed_runs packs bulky dirs while keeping NOTEBOOK.md directly readable ({c_run})")
+        r_sl = H.storage_clean(stmp, "old_slide_versions", active_teams=set())
+        check(r_sl["ok"] and len(list(sv_dir.glob("v*.html"))) == 5,
+              "old_slide_versions cleanup keeps the 5 newest slide versions")
+        r_lg = H.storage_clean(stmp, "old_logs", active_teams=set())
+        check(r_lg["ok"] and not (stmp / ".herdr-loop" / "logs" / "loop.log.1").exists(),
+              "old_logs cleanup deletes rotated backup logs")
+        # Per-project soft budget triggers over_budget alert + agent disk notice
+        (stmp / "runs").mkdir()
+        (stmp / "runs" / "big.bin").write_bytes(b"0" * (12 * 1024 * 1024))
+        H.set_project_budget(stmp, 0.01)
+        scan_over = H.storage_scan(stmp, force=True, active_teams=set())
+        check(any(a["code"] == "over_budget" for a in scan_over["alerts"])
+              and "Disk space notice" in H.disk_notice_for_agent(stmp),
+              f"per-project soft budget triggers over_budget alert and agent disk notice ({scan_over['alerts']})")
+        H.set_project_budget(stmp, 0)
+        # Large tracked file detection & log rotation helper
+        (stmp / "tracked_big.bin").write_bytes(b"z" * (2 * 1024 * 1024))
+        H.git(stmp, "add", "tracked_big.bin")
+        H.git(stmp, "commit", "-q", "-m", "add big")
+        big_t = H.find_large_tracked_files(stmp, min_mb=1)
+        big_c = H.large_commit_files(stmp, "HEAD~1", "HEAD", min_mb=1)
+        check(any(x["path"] == "tracked_big.bin" for x in big_t) and any(x["path"] == "tracked_big.bin" for x in big_c),
+              f"large tracked files and large commits are detected cleanly ({big_t}, {big_c})")
+        rot_f = stmp / ".herdr-loop" / "logs" / "app-test.log"
+        rot_f.write_bytes(b"a" * 5000)
+        H.rotate_file_if_large(rot_f, max_bytes=1000)
+        check(not rot_f.exists() and rot_f.with_name("app-test.log.1").exists(),
+              "rotate_file_if_large rotates oversized append-only logs")
+        # c00 card includes backfill instructions when prior work exists
+        (stmp / "research").mkdir()
+        (stmp / "research" / "OBJECTIVE.md").write_text("# Scientific objective\n## The question\nDoes X beat Y?\n")
+        (stmp / "research" / "MILESTONES.md").write_text("# Milestones\n\n## M1: Baseline\n- Status: done\n- Objective: Done.\n- Done when:\n  - Beat 0.8\n")
+        dummy_st = H.base_state("test", stmp, "t", "main", [], [], 5)
+        dummy_loop = H.Loop(H.Paths(stmp), dummy_st, types.SimpleNamespace(wait_poll_sec=60))
+        dummy_loop.add_team("t1")
+        dummy_loop.st["teams"]["t1"]["active"] = True
+        dummy_loop.st["checkpoint"] = {"id": 0, "reason": "start of the run", "stage": "reviews"}
+        sci_c0 = dummy_loop.cp_review_card("t1", "science", 0, True)
+        pl_c0 = dummy_loop.planner_card(0, True)
+        check("Backfill prior work" in sci_c0 and "CLAUDE.md" in sci_c0
+              and "Backfill existing repository progress" in pl_c0 and "MILESTONE_CHECK" in pl_c0 and "prior" in pl_c0,
+              "c00 science reviewer and planner cards instruct backfilling claims, findings, criterion marks, and results.jsonl")
+    finally:
+        shutil.rmtree(stmp, ignore_errors=True)
+        shutil.rmtree(ext_dir, ignore_errors=True)
+
     # structured Standing Rules (NOTES.md): multi-line parsing, title extraction, auto-splitting pasted bullets
     sample_notes = (
         "# Standing instructions from the human\n\n"

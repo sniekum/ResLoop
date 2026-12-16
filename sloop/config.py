@@ -59,7 +59,12 @@ ALLOW_WAIT_COMMANDS = False        # also allow `WAIT_FOR: cmd <shell command>` 
 RESULTS_FILE = ".herdr-loop/results.jsonl"
 KEEP_STEPS_LIVE = 10
 KEEP_CHECKPOINTS_LIVE = 3
+KEEP_SLIDE_VERSIONS = 25
 ARCHIVE_INBOX_AFTER_DAYS = 7
+DISK_WARN_FREE_GB = 20             # warn in Command Center when volume free space drops below this (0 = off)
+DISK_PAUSE_FREE_GB = 5             # auto-pause the loop when volume free space drops below this (0 = off)
+DISK_SPIKE_GB = 5                  # warn when a single checkpoint grows the project by more than this (0 = off)
+LARGE_FILE_WARN_MB = 25            # flag tracked git files / commits larger than this in MB (0 = off)
 TURN_NOTIFY_MIN = 90
 NOTIFY_MACOS = True
 APP_PORT = 8765                    # the app's port on 127.0.0.1 (a nearby free one if it's taken)
@@ -104,6 +109,10 @@ EDITABLE_KEYS = (
     "SHARE_INTO_TEAMS",
     "TYPING_HOLD_SEC",
     "TURN_NOTIFY_MIN",
+    "DISK_WARN_FREE_GB",
+    "DISK_PAUSE_FREE_GB",
+    "DISK_SPIKE_GB",
+    "LARGE_FILE_WARN_MB",
     "NOTIFY_MACOS",
 )
 
@@ -734,6 +743,10 @@ def _coerce_setting(key: str, val):
             "TRIGGER_SINGLE_REVIEWER_CHANGES": (1, 20),
             "TYPING_HOLD_SEC": (5, 600),
             "TURN_NOTIFY_MIN": (5, 720),
+            "DISK_WARN_FREE_GB": (0, 2000),
+            "DISK_PAUSE_FREE_GB": (0, 500),
+            "DISK_SPIKE_GB": (0, 500),
+            "LARGE_FILE_WARN_MB": (0, 2000),
         }
         lo, hi = bounds.get(key, (0, 10000))
         if not lo <= n <= hi:

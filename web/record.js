@@ -33,11 +33,29 @@ async function reFromText(text) {   // Markdown -> the form (parsed by the app, 
   return r;
 }
 
+function setupChoicesHtml(cands = []) {
+  return `<div class="choices">
+    <div class="choice"><h3>Draft with a model</h3><p class="hint">Reads the folder, asks what it needs to know, and drafts your objective and milestones. You review and edit before saving.</p>
+     <button type="button" class="primary" data-resetup="setup">Draft with a model</button></div>
+    <div class="choice"><h3>Import existing documents</h3><p class="hint">Turns your own planning documents into an objective and milestones, each linked back to its source.</p>
+     ${cands.length ? `<ul class="plain">${cands.map(f => `<li><label><input type="checkbox" class="imp" value="${esc(f)}"> <code>${esc(f)}</code></label></li>`).join("")}</ul>` : ""}
+     <input type="text" class="imp-other" placeholder="${cands.length ? "Other paths, e.g." : "Paths, e.g."} docs/plan.md">
+     <button type="button" data-resetup="import">Import</button></div>
+    <div class="choice"><h3>Write manually</h3><p class="hint">Start from a blank form: your objective and one card per milestone.</p>
+     <button type="button" data-resetup="write">Open editor</button></div>
+   </div>`;
+}
+
 // ── opening and closing ──
-async function openRecordEditor(task, {files = [], start = ""} = {}) {
+async function openRecordEditor(task, {files = [], start = "", returnTo = ""} = {}) {
   if (RE && RE.repo === SEL && RE.touched && !await ask({title: "Discard your unsaved changes?", body: "<p>The editor is already open with changes you haven't saved.</p>", ok: "Discard", danger: true})) return;
+  const fromView = returnTo || (VIEW === "overview" ? "overview" : "");
+  if (fromView === "overview") setView("explorer");
+  if (!XP || xpRepo !== SEL) {
+    try { const r = await get("/api/record?repo=" + encodeURIComponent(SEL)); if (r && r.ok !== false) { XP = r; xpRepo = SEL; } } catch (e) {}
+  }
   const saved = {goals: XP && XP.on ? XP.goals : "", milestones: XP && XP.on ? XP.milestones_text : ""};
-  RE = {repo: SEL, task, goals: saved.goals, preamble: "# Milestones", ms: [], raw: null, touched: false, problem: null, saved};
+  RE = {repo: SEL, task, goals: saved.goals, preamble: "# Milestones", ms: [], raw: null, touched: false, problem: null, saved, returnTo: fromView};
   if (saved.milestones) await reFromText(saved.milestones);
   else if (task === "write") { RE.ms = [blankMs(1)]; RE.goals = "# Scientific objective\n\n## The question\n\n## Why it matters\n\n## What success looks like\n\n## Out of scope\n"; }
   RC = null; rcSig = "";
@@ -47,7 +65,16 @@ async function openRecordEditor(task, {files = [], start = ""} = {}) {
     if (start) reAsk(start, files); else loadRecordChat();
   }
 }
-function closeRecordEditor() { RE = null; RC = null; clearTimeout(rcPoll); $("#record-ed").innerHTML = ""; reSync(); loadExplorer(true); }
+function closeRecordEditor(saved = false) {
+  const ret = RE && RE.returnTo;
+  RE = null; RC = null; clearTimeout(rcPoll); $("#record-ed").innerHTML = ""; reSync();
+  if (ret === "overview") {
+    startSig = ""; setView("overview"); refreshProject();
+    if (saved) loadExplorer(true);
+  } else {
+    loadExplorer(true);
+  }
+}
 function reSync() {   // the editor stays open for its project across tabs and project switches
   const on = !!(RE && RE.repo === SEL);
   $("#record-ed").hidden = !on; $("#explorer").hidden = on;
@@ -125,7 +152,7 @@ async function reSave() {
   $("#re-save").disabled = true;
   const r = await post("/api/record/save", {repo, goals: RE.goals, milestones: msText(), why});
   if (!r.ok) { $("#re-status").className = "busy err"; $("#re-status").textContent = r.msg; $("#re-save").disabled = false; return; }
-  toast(r.msg.replace(/\.$/, "").split(". ")[0]); closeRecordEditor();
+  toast(r.msg.replace(/\.$/, "").split(". ")[0]); closeRecordEditor(true);
 }
 
 // ── the conversation (the chat's "record" mode) ──
@@ -184,15 +211,17 @@ document.addEventListener("click", async (e) => {
   const b = e.target.closest("button"); if (!b) return;
   if (b.dataset.resetup) {
     const task = b.dataset.resetup;
+    const scope = b.closest(".choices") || document;
+    const ret = b.closest("#start") ? "overview" : "";
     if (task === "import") {
-      const files = [...document.querySelectorAll("#explorer .imp:checked")].map(x => x.value)
-        .concat(lines(($("#imp-other") || {}).value.replace(/,/g, "\n")));
+      const files = [...scope.querySelectorAll(".imp:checked")].map(x => x.value)
+        .concat(lines((scope.querySelector(".imp-other") || {}).value.replace(/,/g, "\n")));
       if (!files.length) { tell("Choose the documents to import", "<p>Tick the ones that describe the project's objective or milestones, or type their paths.</p>"); return; }
-      return openRecordEditor("import", {files, start: `Please turn these documents into the project's scientific objective and milestones: ${files.join(", ")}.`});
+      return openRecordEditor("import", {files, returnTo: ret, start: `Please turn these documents into the project's scientific objective and milestones: ${files.join(", ")}.`});
     }
-    return openRecordEditor(task, task === "setup" ? {start: "Please read the project, then help me set up its scientific objective and milestones."} : {});
+    return openRecordEditor(task, task === "setup" ? {returnTo: ret, start: "Please read the project, then help me set up its scientific objective and milestones."} : {returnTo: ret});
   }
-  if (b.dataset.reedit !== undefined) return openRecordEditor("edit");
+  if (b.dataset.reedit !== undefined) return openRecordEditor("edit", {returnTo: b.closest("#start") ? "overview" : ""});
   if (b.dataset.gosetup !== undefined) { setView("explorer"); return; }
   if (!RE || !b.closest("#record-ed")) return;
   if (b.id === "re-cancel") { if (!RE.touched || await ask({title: "Discard your changes?", body: "<p>Nothing you changed here has been saved.</p>", ok: "Discard", danger: true})) closeRecordEditor(); return; }
