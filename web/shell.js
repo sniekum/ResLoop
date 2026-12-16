@@ -243,6 +243,9 @@ const SETTING_META = {
   BRIEFING_MODEL: ["Project Brief model", "Independent read-only model used to write the Project Brief (takes effect immediately)"],
   ADVISOR_MODEL: ["Research Advisor model", "Read-only model used for Research Advisor Q&A and objective/milestone drafting (takes effect immediately)"],
   DATAVIZ_MODEL: ["DataViz model", "Read-only model used to build DataViz charts and interactive visual explainers (takes effect immediately)"],
+  PLAIN_AFTER_CHECKPOINT: ["Plain words in the Explorer after checkpoints", "After each checkpoint, rewrite the parts of the record that changed in plain words, and have a second model check them"],
+  PLAIN_MODEL: ["Plain words model", "Read-only model that writes the Explorer's plain-words versions of milestones, findings, claims and evidence (takes effect immediately)"],
+  PLAIN_REVIEW_MODEL: ["Plain words reviewer", "A second read-only model that checks each plain-words version for clarity, and that a newcomer could answer basic questions from it (takes effect immediately)"],
   HEADLESS_REVIEWERS: ["Headless reviewers (beta)", "Run step/checkpoint reviews via codex exec / claude -p instead of herdr panes"],
   ISOLATE_LEAD_TEAM: ["Isolate team t1 in worktree", "Keep your main checkout clean by giving t1 its own worktree too (new runs)"],
   TEAM_LOCAL_REPLAN: ["Local replan for finished teams", "Replan a finished team immediately while another team is on a long wait/turn"],
@@ -365,6 +368,7 @@ function connectEvents(repo) {
       if (fp.feed !== ssePrev.feed && VIEW === "overview") { loadFeed(); loadBriefing(); }
       if (fp.briefing !== ssePrev.briefing && VIEW === "overview") loadBriefing();
       if (fp.glossary !== ssePrev.glossary) ensureGlossary(SEL, true);
+      if (fp.plain !== ssePrev.plain && VIEW === "explorer") loadExplorer();
       if (fp.record !== ssePrev.record) { glossRepo = null; ensureGlossary(SEL, true); if (VIEW === "explorer") loadExplorer(); if (VIEW === "overview") loadBriefing(); }
       if (fp.slides !== ssePrev.slides && VIEW === "slides") loadSlides();
       if (fp.viz !== ssePrev.viz && VIEW === "viz" && typeof loadViz === "function") loadViz(true);

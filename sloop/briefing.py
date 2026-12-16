@@ -198,6 +198,35 @@ def _kill_group(p, sig) -> None:
         pass
 
 
+def run_readonly(chosen: dict, cmd: list, repo: Path, env: dict = None, on_proc=None, is_stopped=None,
+                 what: str = "The model") -> tuple:
+    """Run a headless model command in the project, read-only: (reply_text, error)."""
+    text, err = "", ""
+    proc = subprocess.Popen(
+        cmd, cwd=str(repo), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        env=env if env is not None else os.environ.copy(), start_new_session=True,
+    )
+    if on_proc:
+        on_proc(proc)
+    if is_stopped and is_stopped():
+        _kill_group(proc, signal.SIGTERM)
+    try:
+        out, err_out = proc.communicate(timeout=cfg.CHAT_TIMEOUT_SEC)
+    except subprocess.TimeoutExpired:
+        _kill_group(proc, signal.SIGKILL)
+        proc.communicate()
+        err = f"{what} timed out after {cfg.CHAT_TIMEOUT_SEC // 60} minutes."
+    else:
+        if is_stopped and is_stopped():
+            err = "Stopped."
+        else:
+            text, err = _parse_cli_output(chosen["kind"], out.decode(errors="replace"))
+            if not text and not err:
+                lines = err_out.decode(errors="replace").strip().splitlines()
+                err = lines[-1][:300] if lines else f"Exited without a reply (code {proc.returncode})."
+    return text, err
+
+
 def generate_briefing(repo: Path, trigger: str = "manual", model_override: str = "",
                       env: dict = None, on_proc=None, is_stopped=None) -> dict:
     """Run a read-only headless model synthesis and save .herdr-loop/briefing.json."""
@@ -221,30 +250,8 @@ def generate_briefing(repo: Path, trigger: str = "manual", model_override: str =
     cmd = _guarded(_cli_command(chosen["kind"], chosen.get("args") or [], prompt, repo), repo)
 
     save_json(busy_f, {"pid": os.getpid(), "t": time.time(), "model": chosen["name"], "trigger": trigger})
-    text, err = "", ""
     try:
-        proc = subprocess.Popen(
-            cmd, cwd=str(repo), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            env=env if env is not None else os.environ.copy(), start_new_session=True,
-        )
-        if on_proc:
-            on_proc(proc)
-        if is_stopped and is_stopped():
-            _kill_group(proc, signal.SIGTERM)
-        try:
-            out, err_out = proc.communicate(timeout=cfg.CHAT_TIMEOUT_SEC)
-        except subprocess.TimeoutExpired:
-            _kill_group(proc, signal.SIGKILL)
-            proc.communicate()
-            err = f"Briefing timed out after {cfg.CHAT_TIMEOUT_SEC // 60} minutes."
-        else:
-            if is_stopped and is_stopped():
-                err = "Stopped."
-            else:
-                text, err = _parse_cli_output(chosen["kind"], out.decode(errors="replace"))
-                if not text and not err:
-                    lines = err_out.decode(errors="replace").strip().splitlines()
-                    err = lines[-1][:300] if lines else f"Exited without a reply (code {proc.returncode})."
+        text, err = run_readonly(chosen, cmd, repo, env, on_proc, is_stopped, "Briefing")
     finally:
         try:
             busy_f.unlink()

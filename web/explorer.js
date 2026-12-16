@@ -97,12 +97,32 @@ function renderExplorer() {
       <button class="xi${xpSel === "experiments" ? " sel" : ""}" data-xsel="experiments"><span class="xt">Experiments</span><span class="xs">${nExp ? nExp + " run" + (nExp === 1 ? "" : "s") : "none yet"}</span></button>
       <button class="xi${xpSel === "unlinked" ? " sel" : ""}" data-xsel="unlinked"><span class="xt">Not tied to a milestone</span><span class="xs">${nUn ? nUn + " item" + (nUn === 1 ? "" : "s") : "nothing"}</span></button>
       <button class="xi${xpSel === "decisions" ? " sel" : ""}" data-xsel="decisions"><span class="xt">Your decisions</span><span class="xs">${XP.decisions.length || "none yet"}</span></button>
-    </nav><div class="xdetail">${proposalsHtml()}${pendingHtml()}${detailHtml()}</div></div>`;
+    </nav><div class="xdetail">${["goals", "experiments", "decisions"].includes(xpSel) ? "" : plainBar()}${proposalsHtml()}${pendingHtml()}${detailHtml()}</div></div>`;
   if (xpSel !== "goals") markTerms(box.querySelector(".xdetail"));
   box.querySelector(".xdetail").scrollTop = scroll;
   for (const d of box.querySelectorAll("details[data-open]")) d.ontoggle = () => { d.open ? xpOpen.add(d.dataset.open) : xpOpen.delete(d.dataset.open); if (d.open && d.querySelector(".mmd[data-pending]")) drawDiagrams(); };
   if (focus) { const el = box.querySelector(`[data-open="claim:${CSS.escape(xpFocus)}"]`); if (el) el.closest(".claim").scrollIntoView({block: "center"}); xpFocus = null; }
   if (xpExpFocus && xpSel === "experiments") { const el = box.querySelector(`[data-exp="${CSS.escape(xpExpFocus)}"]`); if (el) { el.classList.add("flash"); el.scrollIntoView({block: "center"}); } xpExpFocus = null; }
+}
+
+// ── plain words (sloop/plain.py): a model's newcomer-friendly version of each piece, reviewed by a second model ──
+const plainOf = (key) => { const it = XP && XP.plain && XP.plain.items[key]; return it ? it.plain : null; };
+const plainDoubt = (key) => { const it = XP && XP.plain && XP.plain.items[key]; return it && it.review && it.review.pass === false ? it.review.notes || "" : null; };
+function teamWords(key, html) {   // the record as the agents wrote it, under a piece shown in plain words
+  const doubt = plainDoubt(key), k = "tw:" + key;
+  return `<details class="tw" data-open="${esc(k)}"${xpOpen.has(k) ? " open" : ""}><summary>In the team's words${doubt !== null
+    ? `<span class="tw-doubt" title="${esc(doubt)}"> · the reviewer still found the plain version hard to follow</span>` : ""}</summary><div class="tw-body">${html}</div></details>`;
+}
+function plainBar() {   // only while the plain words are being written, or some are missing
+  const P = XP.plain;
+  if (!P || SNAP) return "";
+  if (P.busy) return `<div class="plbar"><span class="dot working"></span><span>Writing the plain-words versions${P.busy.total ? ` (${P.busy.done} of ${P.busy.total} done${P.busy.stage === "reviewing" ? ", a second model is checking them" : P.busy.stage === "rewriting" ? ", rewriting what the reviewer sent back" : ""})` : ""}…</span><button type="button" class="quiet" data-plain="stop">Stop</button></div>`;
+  const err = P.last_error && P.last_error !== "Stopped." ? `<span class="hint">Last time: ${esc(clipText(P.last_error, 140))}</span>` : "";
+  if (!P.stale) return err ? `<div class="plbar">${err}</div>` : "";
+  const none = !Object.keys(P.items).length;
+  const what = none ? "The record isn't in plain words yet." : `${P.stale} part${P.stale === 1 ? " of the record isn't" : "s of the record aren't"} in plain words yet.`;
+  const when = P.auto && running() ? " That happens after the next checkpoint, or" : "";
+  return `<div class="plbar"><span>${what}${when}</span>${P.model_ok ? `<button type="button" class="quiet" data-plain="refresh">${when ? "write " + (none ? "them" : P.stale === 1 ? "it" : "them") + " now" : "Write " + (none ? "them" : P.stale === 1 ? "it" : "them")}</button>` : `<span class="hint">Choose a Plain words model in Settings.</span>`}${err}</div>`;
 }
 
 function counts(m) {
@@ -216,12 +236,12 @@ function argumentMapHtml(m, liveF, loose) {
   const safe = (s) => String(s || "").replace(/["`<>[\]{}]/g, "").replace(/\s+/g, " ").trim().slice(0, 46);
   const lines = ["flowchart LR", `  M["${safe(m.id + ": " + m.title)}"]`];
   m.done_when.forEach((d, i) => {
-    const st = m.checks[i] ? ` (${m.checks[i].state})` : "";
-    lines.push(`  C${i + 1}["Criterion ${i + 1}${st}: ${safe(d)}"] --> M`);
+    const st = m.checks[i] ? ` (${(CHECK[m.checks[i].state] || m.checks[i].state).toLowerCase()})` : "", pm = plainOf("ms:" + m.id);
+    lines.push(`  C${i + 1}["Criterion ${i + 1}${st}: ${safe(pm && pm.checks && pm.checks[i] && pm.checks[i].what || d)}"] --> M`);
   });
   liveF.slice(0, 8).forEach((f, fi) => {
     const fn = `F${fi}`;
-    lines.push(`  ${fn}["Finding (${f.status}): ${safe(f.statement)}"]`);
+    lines.push(`  ${fn}["Finding (${(FS[f.status] || f.status).toLowerCase()}): ${safe((plainOf("fd:" + f.id) || {}).gist || f.statement)}"]`);
     if (f.criteria && f.criteria.length) {
       for (const cn of f.criteria) if (cn >= 1 && cn <= m.done_when.length) lines.push(`  ${fn} --> C${cn}`);
     } else {
@@ -231,15 +251,15 @@ function argumentMapHtml(m, liveF, loose) {
       const c = XP.claims[cid];
       if (!c || c.status === "retracted") return;
       const cn = `CL_${fi}_${ci}`;
-      lines.push(`  ${cn}["${safe(cid)} (${c.status})"] --> ${fn}`);
+      lines.push(`  ${cn}["${safe((plainOf("cl:" + cid) || {}).gist || cid)} (${(CL_STATUS[c.status] || c.status).toLowerCase()})"] --> ${fn}`);
     });
   });
   loose.slice(0, 5).forEach((c, i) => {
-    lines.push(`  U${i}["${safe(c.id)} (${c.status})"] -.-> M`);
+    lines.push(`  U${i}["${safe((plainOf("cl:" + c.id) || {}).gist || c.id)} (${(CL_STATUS[c.status] || c.status).toLowerCase()})"] -.-> M`);
   });
   const key = "argmap:" + m.id;
   const chart = "```mermaid\n" + lines.join("\n") + "\n```";
-  return `<details class="argmap" data-open="${esc(key)}"${xpOpen.has(key) ? " open" : ""}><summary>Visual argument map (claims → findings → criteria)</summary><div class="prose">${md(chart)}</div></details>`;
+  return `<details class="argmap" data-open="${esc(key)}"${xpOpen.has(key) ? " open" : ""}><summary>Map: how the claims support the findings, and the findings the milestone</summary><div class="prose">${md(chart)}</div></details>`;
 }
 
 function experimentsHtml() {
@@ -315,16 +335,20 @@ function detailHtml() {
     }
   }
   let h = `<h2 class="xh"><span class="mid">${esc(m.id)}</span> ${esc(m.title)} ${pill("ms-" + (m.status || "planned"), MS_STATUS[m.status] || "No status")} ${ps}${msTrig}${askBtn("milestone", m.id)}</h2>`;
-  if (m.objective) h += `<div class="prose">${md(m.objective)}</div>`;
+  const P = plainOf("ms:" + m.id), stands = (P && P.stands) || m.stands;
+  if (P) h += `<div class="pl-lead"><p class="pl-gist">${mdInline(P.gist)}</p>${P.why ? `<p>${mdInline(P.why)}</p>` : ""}</div>`;
+  else if (m.objective) h += `<div class="prose">${md(m.objective)}</div>`;
   const now = m.now.map(k => XP.subgoals[k]);
-  if (m.stands || now.length) h += `<div class="stands">${m.stands ? `<div class="slbl">Where it stands${m.stands_at ? ` <span class="hint" title="${esc(where(m.stands_at).trim())}">updated ${esc(when(m.stands_at.t))}</span>` : ""}</div>
-    <div class="prose">${md(m.stands)}</div>` : ""}${now.length ? `<div class="slbl now-lbl">Being worked on now</div><ul class="now">${now.map(nowHtml).join("")}</ul>` : ""}</div>`;
-  if (m.done_when.length) h += `<h3>Done when</h3><ul class="crit">${m.done_when.map((d, i) => {
-      const c = m.checks[i];
-      return `<li data-crit="${i + 1}"><span class="ck${c ? " ck-" + esc(c.state) : ""}">${c ? esc(CHECK[c.state] || c.state) : ""}</span><div><span class="crit-n">#${i + 1}</span> ${mdInline(d)}${c && c.why ? `<div class="ckwhy">${mdInline(c.why)}</div>` : ""}</div></li>`;
+  if (stands || now.length) h += `<div class="stands">${stands ? `<div class="slbl">Where it stands${m.stands_at ? ` <span class="hint" title="${esc(where(m.stands_at).trim())}">updated ${esc(when(m.stands_at.t))}</span>` : ""}</div>
+    <div class="prose">${md(stands)}</div>` : ""}${now.length ? `<div class="slbl now-lbl">Being worked on now</div><ul class="now">${now.map(nowHtml).join("")}</ul>` : ""}</div>`;
+  const critList = (plain) => `<ul class="crit">${m.done_when.map((d, i) => {
+      const c = m.checks[i], pc = plain && P && P.checks && P.checks[i] && P.checks[i].what ? P.checks[i] : null, how = pc ? pc.how : c && c.why;
+      return `<li data-crit="${i + 1}"><span class="ck${c ? " ck-" + esc(c.state) : ""}">${c ? esc(CHECK[c.state] || c.state) : ""}</span><div><span class="crit-n">#${i + 1}</span> ${mdInline(pc ? pc.what : d)}${how ? `<div class="ckwhy">${mdInline(how)}</div>` : ""}</div></li>`;
     }).join("")}</ul>`;
+  if (m.done_when.length) h += `<h3>Done when</h3>${critList(true)}`;
   if (m.depends_on) h += `<p class="hint">Depends on ${msLinks(m.depends_on)}</p>`;
   if (m.notes.length) h += `<div class="prose hint">${md(m.notes.join("\n"))}</div>`;
+  if (P) h += teamWords("ms:" + m.id, `${m.objective ? `<div class="prose">${md(m.objective)}</div>` : ""}${m.stands ? `<div class="slbl">Where it stands</div><div class="prose">${md(m.stands)}</div>` : ""}${m.done_when.length ? `<div class="slbl">Done when</div>${critList(false)}` : ""}`);
   const fs = m.findings.map(id => XP.findings[id]), fo = {in_question: 0, established: 1, emerging: 2, unsupported: 3};
   const liveF = fs.filter(f => !f.dropped).sort((a, b) => (fo[a.status] ?? 9) - (fo[b.status] ?? 9)), dropped = fs.filter(f => f.dropped);
   const loose = sortClaims(m.unplaced.map(id => XP.claims[id])), gone = m.claims.map(id => XP.claims[id]).filter(c => c.status === "retracted");
@@ -372,9 +396,11 @@ function findingHtml(f) {
   const key = "finding:" + f.id, live = sortClaims(f.claims.map(id => XP.claims[id]).filter(c => c && c.status !== "retracted"));
   const pend = f.pending.length ? `<div class="cmeta"><span class="pend">waiting: ${f.pending.length === 1 ? "a change" : f.pending.length + " changes"}</span></div>` : "";
   const critChips = (f.criteria || []).map(n => `<button type="button" class="src crit-chip" data-jump-crit="${n}">Criterion ${n}</button>`).join("");
-  return `<div class="finding fs-${esc(f.status)}" data-finding="${esc(f.id)}"><div class="chead">${pill("fs-" + f.status, FS[f.status] || f.status, FS_HELP[f.status])}<span class="fstate">${mdInline(f.statement)}</span>${askBtn("finding", f.id)}</div>
+  const P = !f.dropped && plainOf("fd:" + f.id), why = (P && P.why) || f.why;
+  return `<div class="finding fs-${esc(f.status)}" data-finding="${esc(f.id)}"><div class="chead">${pill("fs-" + f.status, FS[f.status] || f.status, FS_HELP[f.status])}<span class="fstate">${mdInline(P ? P.gist : f.statement)}</span>${askBtn("finding", f.id)}</div>
     ${f.dropped ? (f.drop_why ? `<div class="cwhy"><span class="lbl">Dropped</span> ${mdInline(f.drop_why)}</div>` : "")
-      : f.why ? `<div class="cwhy"><span class="lbl">Why it matters</span> ${mdInline(f.why)} ${critChips}</div>` : ""}${pend}
+      : why ? `<div class="cwhy"><span class="lbl">Why it matters</span> ${mdInline(why)} ${critChips}</div>` : ""}${pend}
+    ${P ? teamWords("fd:" + f.id, `<p>${mdInline(f.statement)}</p>${f.why ? `<p><span class="lbl">Why it matters</span> ${mdInline(f.why)}</p>` : ""}`) : ""}
     ${live.length ? `<details data-open="${esc(key)}"${xpOpen.has(key) ? " open" : ""}><summary>The ${live.length === 1 ? "claim" : live.length + " claims"} it rests on</summary>${live.map(claimHtml).join("")}</details>`
       : `<p class="hint">No claims under it yet.</p>`}</div>`;
 }
@@ -398,7 +424,7 @@ function srcKind(e) {
   return "file";
 }
 const srcTag = (c, e, i) => `<button class="src" data-src="${esc(c.id)}" data-srci="${i}" title="${esc(e.ref)}">${esc(srcKind(e))}</button>`;
-function evidenceList(c) {
+function evidenceList(c, P) {
   const groups = [], byText = {}, bare = [];
   c.evidence.forEach((e, i) => {
     const k = String(e.shows || "").trim();
@@ -406,7 +432,7 @@ function evidenceList(c) {
     if (!byText[k]) groups.push(byText[k] = {text: k, idx: []});
     byText[k].idx.push(i);
   });
-  let h = groups.map(g => `<li>${mdInline(g.text)} <span class="srcs">${g.idx.map(i => srcTag(c, c.evidence[i], i)).join("")}</span></li>`).join("");
+  let h = groups.map(g => `<li>${mdInline((P && P.evidence && P.evidence[String(g.idx[0])]) || g.text)} <span class="srcs">${g.idx.map(i => srcTag(c, c.evidence[i], i)).join("")}</span></li>`).join("");
   if (bare.length) h += `<li class="bare"><span class="hint">${groups.length ? "Other sources" : "Sources"}</span> <span class="srcs">${bare.map(i => srcTag(c, c.evidence[i], i)).join("")}</span></li>`;
   return h ? `<ul class="evid">${h}</ul>` : `<p class="hint">No evidence linked yet.</p>`;
 }
@@ -443,12 +469,13 @@ function claimHtml(c) {
   const pend = [...c.pending.filter(p => p.do === "claim_status").map(p => `<span class="pend">waiting: ${esc(CL_STATUS[p.status] || p.status)}</span>`),
                 ...(evn ? [`<span class="pend">waiting: ${evn === 1 ? "a new source" : evn + " new sources"}</span>`] : [])].join(" ");
   const canChallenge = running() && !["contested", "refuted", "retracted"].includes(c.status) && !c.pending.some(p => p.status === "contested");
-  const n = c.evidence.length;
-  return `<div class="claim cs-${esc(c.status)}" data-claim="${esc(c.id)}"><div class="chead">${pill("cs-" + c.status, CL_STATUS[c.status] || c.status)}<span class="cstate">${mdInline(c.statement)}</span>${askBtn("claim", c.id)}</div>
-    ${why ? `<div class="cwhy"><span class="lbl">${esc(WHY_LABEL[c.status] || "Why")}</span> ${mdInline(why)}</div>` : ""}${originHtml(c)}
+  const n = c.evidence.length, P = c.status !== "retracted" && plainOf("cl:" + c.id), pwhy = (P && P.why) || why;
+  return `<div class="claim cs-${esc(c.status)}" data-claim="${esc(c.id)}"><div class="chead">${pill("cs-" + c.status, CL_STATUS[c.status] || c.status)}<span class="cstate">${mdInline(P ? P.gist : c.statement)}</span>${askBtn("claim", c.id)}</div>
+    ${pwhy ? `<div class="cwhy"><span class="lbl">${esc(WHY_LABEL[c.status] || "Why")}</span> ${mdInline(pwhy)}</div>` : ""}${originHtml(c)}
     <div class="cmeta">${c.badges.map(b => `<span class="badge" title="${esc(BADGE_HELP[b] || "")}">${esc(b)}</span>`).join("")} ${pend}</div>
     <details data-open="${esc(key)}"${xpOpen.has(key) ? " open" : ""}><summary>${n ? `The evidence (${n} source${n === 1 ? "" : "s"}) and how the claim got here` : "How the claim got here"}</summary>
-      ${n ? `<h4>What it rests on</h4>${evidenceList(c)}` : ""}
+      ${n ? `<h4>What it rests on</h4>${evidenceList(c, P)}` : ""}
+      ${P ? `<h4>In the team's words${plainDoubt("cl:" + c.id) !== null ? `<span class="tw-doubt" title="${esc(plainDoubt("cl:" + c.id))}"> · the reviewer still found the plain version hard to follow</span>` : ""}</h4><p>${mdInline(c.statement)}</p>${why ? `<p><span class="lbl">${esc(WHY_LABEL[c.status] || "Why")}</span> ${mdInline(why)}</p>` : ""}${n ? `<p class="hint">Each source's own note shows when you open it.</p>` : ""}` : ""}
       <h4>How it got here</h4>${historyHtml(c)}
       ${(n || c.origin.length || canChallenge) ? `<div class="row">${(n || c.origin.length) ? `<button type="button" class="quiet" data-code="claim" data-codeid="${esc(c.id)}">View code</button>` : ""}${n ? `<button type="button" class="quiet" data-viz="claim" data-vizid="${esc(c.id)}">Visualize evidence</button>` : ""}${canChallenge ? `<button data-challenge="${esc(c.id)}">Challenge this claim…</button>` : ""}</div>` : ""}
     </details></div>`;
@@ -491,6 +518,13 @@ function syncExplorerTriggers() {
 }
 
 // ── actions ──
+document.addEventListener("click", async (e) => {   // write the plain words now, or stop writing them
+  const b = e.target.closest("[data-plain]"); if (!b || !SEL) return;
+  b.disabled = true;
+  const r = await post("/api/plain", {repo: SEL, op: b.dataset.plain});
+  if (!r.ok) tell("Couldn't write the plain words", `<p>${esc(r.msg || "Something went wrong.")}</p>`);
+  loadExplorer(true);
+});
 document.addEventListener("click", async (e) => {
   const b = e.target.closest("[data-xsel],[data-xclaim],[data-xexp],[data-expf],[data-jump-crit],[data-mstrig],[data-src],[data-psrc],[data-work],[data-challenge],[data-approve],[data-reject]"); if (!b) return;
   const d = b.dataset;

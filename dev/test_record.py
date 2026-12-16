@@ -660,6 +660,102 @@ def unit(code: Path) -> None:
         check(sorted(got) == sorted(shas) and same and "b.txt" in got[shas[0]]["stat"],
               "commit summaries, for many commits at once, match commit_diff's (a merge's files included)")
 
+    # the Explorer's plain words (sloop/plain.py): written for the pieces whose record text changed, reviewed, and
+    # sent back for rewriting when the reviewer doesn't pass them
+    PL = sys.modules["sloop.plain"]
+    rv = {"goals": "# Objective\n\n## Question\nDoes the new loss beat the baseline?\n",
+          "milestones": [{"id": "M1", "title": "A baseline", "status": "active", "objective": "Measure it.",
+                          "stands": "Halfway.", "done_when": ["three seeds", "no leakage"],
+                          "checks": [{"state": "met", "why": "3 of 3 seeds"}, None],
+                          "findings": ["f1", "f-gone"], "claims": ["c1", "c2", "c-old"]}],
+          "findings": {"f1": {"statement": "The baseline holds.", "why": "It's the bar.", "status": "established",
+                              "claims": ["c1"], "dropped": False},
+                       "f-gone": {"statement": "Dropped one.", "why": "", "status": "dropped", "claims": [], "dropped": True}},
+          "claims": {"c1": {"statement": "It reaches 90%.", "status": "supported",
+                            "history": [{"status": "supported", "why": "Two runs agree."}],
+                            "evidence": [{"kind": "file", "ref": "a.txt", "shows": "the first run's log"},
+                                         {"kind": "commit", "ref": "abc1234"}]},
+                     "c2": {"statement": "It's stable.", "status": "proposed", "history": [], "evidence": []},
+                     "c-old": {"statement": "Withdrawn.", "status": "retracted", "history": [], "evidence": []}},
+          "unlinked": {"claims": []}}
+    srcs = PL.plain_sources(rv)
+    check([s[0] for s in srcs] == ["ms:M1", "fd:f1", "cl:c1", "cl:c2"] and srcs[2][2]["evidence"] == [
+        {"i": 0, "kind": "file", "shows": "the first run's log"}] and srcs[2][2]["status_reason"] == "Two runs agree."
+          and srcs[0][2]["done_when"][1] == {"criterion": "no leakage", "state": "", "note": ""},
+          "plain words cover each milestone, finding and claim in the Explorer's order (not dropped or withdrawn ones)")
+    check(PL._json_block("Here:\n```json\n{\"items\": {}}\n```\nDone.") == {"items": {}} and PL._json_block("no json") == {},
+          "a model's JSON reply is found inside its text")
+    calls = []
+
+    def fake(model, prompt, repo, env, on_proc, is_stopped, what, never_pass=False, fail_write=False):
+        pieces = json.loads(re.findall(r"```json\n(.*?)\n```", prompt, re.S)[-1])
+        role = "review" if prompt.startswith(PL.REVIEW_PROMPT[:30]) else "write"
+        calls.append((model["name"], role, [x["key"] for x in pieces]))
+        if role == "write":
+            if fail_write:
+                return {}, "the writer timed out"
+            out = {}
+            for x in pieces:
+                r = x["record"]
+                it = {"gist": ("Clearer: " if x.get("notes") else "") + (r.get("title") or r.get("statement")), "why": "Simply."}
+                if x["kind"] == "milestone":
+                    it.update(stands="Half done.", checks=[{"what": "Repeat it three times", "how": "Done."}])
+                if x["kind"] == "claim":
+                    it["evidence"] = {"0": "The first run reached 90%.", "7": "not a real entry"}
+                out[x["key"]] = it
+            return {"items": out, "glossary": [{"term": "seed", "definition": "A starting number for randomness."}]}, ""
+        return {"items": {x["key"]: ({"pass": False, "answerable": 2, "clarity": 3, "notes": "Say what 90% is of."}
+                                     if x["key"] == "cl:c1" and (never_pass or "Clearer" not in x["plain"]["gist"])
+                                     else {"pass": True, "answerable": 5, "clarity": 5, "accurate": True})
+                          for x in pieces}}, ""
+    old_rv, old_models = PL.record_view, PL.plain_models
+    PL.record_view = lambda repo: rv
+    PL.plain_models = lambda: ({"name": "W", "kind": "claude"}, {"name": "R", "kind": "codex"})
+    try:
+        with tempfile.TemporaryDirectory() as t:
+            repo = Path(t)
+            res = PL.generate_plain(repo, call=fake)
+            st = json.loads((repo / H.LOOP / "plain.json").read_text())
+            c1 = st["items"]["cl:c1"]
+            check(res["ok"] and res["written"] == 4 and res["sent_back"] == 1
+                  and [c[1] for c in calls] == ["write", "review", "write", "review"] and calls[0][0] == "W" and calls[1][0] == "R"
+                  and calls[2][2] == ["cl:c1"] and c1["plain"]["gist"].startswith("Clearer") and c1["review"]["pass"]
+                  and c1["review"]["rounds"] == 2 and c1["plain"]["evidence"] == {"0": "The first run reached 90%."}
+                  and st["items"]["ms:M1"]["plain"]["checks"] == [{"what": "Repeat it three times", "how": "Done."}, {"what": "", "how": ""}]
+                  and not (repo / H.LOOP / "plain.busy").exists(),
+                  f"a writer writes them, a second model reviews them, and what it sends back is rewritten ({res}, {calls})")
+            check(any(g.get("term") == "seed" for g in sys.modules["sloop.glossary"].load_project_glossary(repo)),
+                  "terms the writer needed go into the hover glossary")
+            v = PL.plain_view(repo, rv)
+            check(v["stale"] == 0 and set(v["items"]) == {"ms:M1", "fd:f1", "cl:c1", "cl:c2"} and v["busy"] is None,
+                  "the Explorer gets every piece's plain words")
+            calls.clear()
+            check(PL.generate_plain(repo, call=fake)["written"] == 0 and not calls, "nothing changed, so nothing is rewritten")
+            rv["claims"]["c2"]["statement"] = "It's stable across three seeds."
+            v = PL.plain_view(repo, rv)
+            check(v["stale"] == 1 and "cl:c2" not in v["items"] and "cl:c1" in v["items"],
+                  "a piece whose record text changed isn't shown in its old plain words")
+            res = PL.generate_plain(repo, call=fake)
+            check(res["written"] == 1 and calls[0][2] == ["cl:c2"] and PL.plain_view(repo, rv)["stale"] == 0,
+                  "only the changed piece is rewritten")
+            rv["claims"]["c1"]["statement"] = "It reaches 91%."
+            calls.clear()
+            PL.generate_plain(repo, call=lambda *a: fake(*a, never_pass=True))
+            c1 = json.loads((repo / H.LOOP / "plain.json").read_text())["items"]["cl:c1"]
+            check([c[1] for c in calls].count("write") == 1 + PL.REWRITES and c1["review"]["pass"] is False
+                  and c1["review"]["notes"] == "Say what 90% is of." and PL.plain_view(repo, rv)["items"]["cl:c1"]["review"]["pass"] is False,
+                  "after its rewrites, a piece the reviewer still doesn't pass is kept, marked with its notes")
+            rv["claims"]["c2"]["statement"] = "Changed again."
+            res = PL.generate_plain(repo, call=lambda *a: fake(*a, fail_write=True))
+            st = json.loads((repo / H.LOOP / "plain.json").read_text())
+            check(not res["ok"] and st["last_error"] == "the writer timed out" and st["items"]["cl:c2"]["plain"]["gist"] == "It's stable across three seeds."
+                  and PL.plain_view(repo, rv)["stale"] == 1 and not (repo / H.LOOP / "plain.busy").exists(),
+                  "a writer that fails leaves the error, and the piece stays out of date")
+            res = PL.generate_plain(repo, call=fake, is_stopped=lambda: True)
+            check(res["error"] == "Stopped." and res["written"] == 0, "it can be stopped")
+    finally:
+        PL.record_view, PL.plain_models = old_rv, old_models
+
     # deterministic guards: MILESTONE_STATUS: done, PLAN: COMPLETE, and DIRECTIVE_DONE review gate
     with tempfile.TemporaryDirectory() as td:
         repo = Path(td)
@@ -1029,9 +1125,16 @@ def run_with_record(tmp: Path, code: Path, py: str) -> None:
         check(rs.get("on") and [m["id"] for m in rs.get("milestones", [])] == ["M1", "M2", "M9", "M10"]
               and rs.get("claims", {}).get("contested", 0) >= 2 and rs.get("proposals") == [],
               "the dashboard state has the record summary")
+        check(r.wait(r"Plain words for the Explorer: [1-9]\d* rewritten", 120),
+              "after a checkpoint, the loop has the Explorer's changed parts rewritten in plain words")
     finally:
         r.stop()
     p, rd = r.proj, r.proj / "research"
+    pc = jsonl(r.dir / "f" / "plain-calls.jsonl")
+    pj = json.loads(text(p / ".herdr-loop" / "plain.json") or "{}")
+    check({(c["role"], c["kind"]) for c in pc} >= {("write", "claude"), ("review", "codex")}
+          and any(k.startswith("ms:") for k in pj.get("items", {})) and not (p / ".herdr-loop" / "plain.busy").exists(),
+          f"a writer (Claude Code) and a reviewer of another kind (Codex) did it ({len(pc)} calls)")
     claims = {c["id"]: c for c in jsonl(rd / "claims.jsonl")}
     b = claims.get("base-acc", {})
     check(b.get("milestone") == "M1" and [h["status"] for h in b.get("history", [])] ==

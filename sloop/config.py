@@ -23,6 +23,9 @@ BRIEFING_AFTER_CHECKPOINT = True   # auto-refresh the independent Project Brief 
 BRIEFING_MODEL = ""                # model name from CHAT_MODELS for Project Brief (empty = first installed)
 ADVISOR_MODEL = ""                 # model name from CHAT_MODELS for Research Advisor & record drafting (empty = first installed)
 DATAVIZ_MODEL = ""                 # model name from CHAT_MODELS for DataViz generation (empty = first installed)
+PLAIN_AFTER_CHECKPOINT = True      # rewrite the Explorer's changed parts in plain words after every checkpoint
+PLAIN_MODEL = ""                   # model name from CHAT_MODELS that writes the Explorer's plain words (empty = first installed)
+PLAIN_REVIEW_MODEL = ""            # model that reviews them (empty = an installed one of another kind than the writer)
 CHAT_MODELS = [                    # the app's chat about a project: command-line agents run headless on your
     {"name": "Claude Code", "kind": "claude", "args": []},   # subscriptions; "args" picks a model, e.g.
     {"name": "Codex", "kind": "codex", "args": []},          # ["--model", "sonnet"]; kinds: claude, codex, agy
@@ -79,6 +82,9 @@ EDITABLE_KEYS = (
     "BRIEFING_MODEL",
     "ADVISOR_MODEL",
     "DATAVIZ_MODEL",
+    "PLAIN_AFTER_CHECKPOINT",
+    "PLAIN_MODEL",
+    "PLAIN_REVIEW_MODEL",
     "HEADLESS_REVIEWERS",
     "ISOLATE_LEAD_TEAM",
     "TEAM_LOCAL_REPLAN",
@@ -151,6 +157,8 @@ def editable_config() -> dict:
             "BRIEFING_MODEL": model_choices,
             "ADVISOR_MODEL": model_choices,
             "DATAVIZ_MODEL": model_choices,
+            "PLAIN_MODEL": model_choices,
+            "PLAIN_REVIEW_MODEL": [dict(model_choices[0], label="Auto (another kind than the writer)")] + model_choices[1:],
         },
     }
 
@@ -172,7 +180,7 @@ def available_chat_models() -> list:
 
 
 def resolve_model_setting(key: str, override: str = "") -> tuple:
-    """Resolve a model setting (BRIEFING_MODEL / ADVISOR_MODEL / DATAVIZ_MODEL) against CHAT_MODELS.
+    """Resolve a model setting (BRIEFING_MODEL / ADVISOR_MODEL / DATAVIZ_MODEL / PLAIN_MODEL) against CHAT_MODELS.
     Reads herdr_loop_config.py live so Settings edits apply immediately even to running processes.
     Returns (model_dict_or_None, configured_name, effective_name, models_list).
     """
@@ -236,7 +244,7 @@ def _coerce_setting(key: str, val):
         return items
     if isinstance(default, str):
         s = str(val or "").strip()
-        if key in ("BRIEFING_MODEL", "ADVISOR_MODEL", "DATAVIZ_MODEL"):
+        if key in ("BRIEFING_MODEL", "ADVISOR_MODEL", "DATAVIZ_MODEL", "PLAIN_MODEL", "PLAIN_REVIEW_MODEL"):
             valid = {""} | {str(m.get("name") or m.get("kind") or "") for m in (globals().get("CHAT_MODELS") or [])} \
                 | {str(m.get("kind") or "") for m in (globals().get("CHAT_MODELS") or [])}
             if s not in valid:

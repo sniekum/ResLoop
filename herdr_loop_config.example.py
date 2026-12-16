@@ -33,6 +33,9 @@ AGENT_ARGS = {
 # BRIEFING_MODEL = ""              # Project Brief on Command Center
 # ADVISOR_MODEL = ""               # Research Advisor & objective/milestone drafting
 # DATAVIZ_MODEL = ""               # DataViz charts and visual explainers
+# PLAIN_AFTER_CHECKPOINT = True     # rewrite the Explorer's changed parts in plain words after each checkpoint
+# PLAIN_MODEL = ""                  # writes the Explorer's plain words
+# PLAIN_REVIEW_MODEL = ""           # reviews them (empty = an installed model of another kind than the writer)
 
 # The app's chat (ask about a project): which command-line agents its drop-down offers. Each one runs on your own
 # subscription, in the project's folder, and can read the project but not change it. "args" can pick a model.

@@ -22,6 +22,7 @@ from pathlib import Path
 
 from . import config as cfg
 from .briefing import generate_briefing, is_briefing_busy, read_live_briefing_settings
+from .plain import generate_plain, is_plain_busy, read_live_plain_settings
 from .cards import CardsMixin
 from .gitops import (
     add_git_exclude,
@@ -1527,14 +1528,15 @@ class Loop(CardsMixin):
 
     def request_briefing(self, reason: str) -> None:
         auto, _ = read_live_briefing_settings()
-        if not auto:
+        if not auto and not read_live_plain_settings():
             return
         with self.lock:
             self.brief_trigger = reason
         self.brief_wake.set()
 
     def briefing_worker(self) -> None:
-        """Background daemon thread: auto-refreshes the read-only Project Brief after checkpoints."""
+        """Background daemon thread: after checkpoints, refreshes the read-only Project Brief, then the Explorer's
+        plain words (sloop/plain.py) for the parts of the record that changed."""
         while not self.exiting.is_set():
             if not self.brief_wake.wait(1.0):
                 continue
@@ -1545,20 +1547,33 @@ class Loop(CardsMixin):
                 trigger = self.brief_trigger or "checkpoint"
                 self.brief_trigger = ""
             auto, _ = read_live_briefing_settings()
-            if not auto or is_briefing_busy(self.repo):
+            if auto and not is_briefing_busy(self.repo):
+                try:
+                    res = generate_briefing(
+                        self.repo, trigger=trigger,
+                        on_proc=lambda p: setattr(self, "brief_proc", p),
+                        is_stopped=lambda: self.exiting.is_set(),
+                    )
+                    if res.get("text"):
+                        self.ev(f"Project Brief updated ({res.get('model')}, {trigger})")
+                    elif res.get("error"):
+                        self.ev(f"Project Brief skipped ({res.get('error')[:120]})")
+                except Exception as e:
+                    self.ev(f"Project Brief skipped ({e})")
+                finally:
+                    self.brief_proc = None
+            if self.exiting.is_set() or not read_live_plain_settings() or is_plain_busy(self.repo) \
+                    or not self.p.milestones.exists():
                 continue
             try:
-                res = generate_briefing(
-                    self.repo, trigger=trigger,
-                    on_proc=lambda p: setattr(self, "brief_proc", p),
-                    is_stopped=lambda: self.exiting.is_set(),
-                )
-                if res.get("text"):
-                    self.ev(f"Project Brief updated ({res.get('model')}, {trigger})")
-                elif res.get("error"):
-                    self.ev(f"Project Brief skipped ({res.get('error')[:120]})")
+                res = generate_plain(self.repo, trigger=trigger, on_proc=lambda p: setattr(self, "brief_proc", p),
+                                     is_stopped=lambda: self.exiting.is_set())
+                if res.get("written") or res.get("error"):
+                    self.ev(f"Plain words for the Explorer: {res.get('written', 0)} rewritten"
+                            + (f", {res['sent_back']} sent back by the reviewer" if res.get("sent_back") else "")
+                            + (f" ({res['error'][:120]})" if res.get("error") else ""))
             except Exception as e:
-                self.ev(f"Project Brief skipped ({e})")
+                self.ev(f"Plain words skipped ({e})")
             finally:
                 self.brief_proc = None
 

@@ -240,6 +240,7 @@ def project_fingerprint(repo: Path) -> dict:
         "feed": sig(root / "feed.jsonl"),
         "briefing": f"{sig(root / 'briefing.json')}:{sig(root / 'briefing.busy')}",
         "glossary": sig(root / "glossary.json"),
+        "plain": f"{sig(root / 'plain.json')}:{sig(root / 'plain.busy')}",
         "slides": f"{sig(root / 'slides' / 'versions.jsonl')}:{sig(root / 'slides' / 'deck.html')}",
         "chat": sig(chat_file(repo)),
         "viz": sig(H.viz_index_file(repo)),
@@ -1081,7 +1082,10 @@ def snapshot_data(repo: Path) -> tuple:
         it.update(busy=False, stale=False)
         items[it["id"]] = {"latest": d0["v"], "v": views}
     viz["items"] = [it for it in viz.get("items") or [] if it["id"] in items]
-    data = _snap_scrub({"record": H.record_view(repo), "feed": feed, "briefing": dict(H.briefing_view(repo, 0.0), busy=False),
+    rec = record_payload(repo)
+    if rec.get("plain"):
+        rec["plain"].update(busy=None, stale=0, last_error="")  # nothing is being written in a snapshot
+    data = _snap_scrub({"record": rec, "feed": feed, "briefing": dict(H.briefing_view(repo, 0.0), busy=False),
                         "glossary": H.glossary_view(repo),
                         "slides": slides, "slidesLatest": s0["v"], "viz": viz, "vizItems": items, "frames": frames}, subs)
 
@@ -1433,6 +1437,53 @@ def briefing_post(repo: Path, body: dict) -> dict:
     return {"ok": True, "busy": True, "model": chosen["name"]}
 
 
+PLAIN_LOCK = threading.Lock()
+PLAIN_RUNS: dict = {}  # loop_key -> {"proc": Popen|None, "stopped": bool}
+
+
+def record_payload(repo: Path) -> dict:
+    """The Explorer's record, with its plain-words versions (sloop/plain.py)."""
+    rv = H.record_view(repo)
+    return dict(rv, plain=H.plain_view(repo, rv)) if rv.get("on") else rv
+
+
+def plain_post(repo: Path, body: dict) -> dict:
+    """Start or stop writing the Explorer's plain words for the pieces whose record text changed."""
+    op = str(body.get("op") or "")
+    key = H.loop_key(repo)
+    if op == "stop":
+        with PLAIN_LOCK:
+            run = PLAIN_RUNS.get(key)
+            if run:
+                run["stopped"] = True
+            p = run.get("proc") if run else None
+        if p and p.poll() is None:
+            kill_group(p, signal.SIGTERM)
+        return {"ok": True}
+    if op != "refresh":
+        return {"ok": False, "msg": "unknown op"}
+    if not H.plain_models()[0]:
+        return {"ok": False, "msg": "No model is installed to write the plain words. Choose one in Settings."}
+    with PLAIN_LOCK:
+        if key in PLAIN_RUNS or H.is_plain_busy(repo):
+            return {"ok": True, "busy": True}
+        PLAIN_RUNS[key] = {"proc": None, "stopped": False}
+
+    def worker() -> None:
+        try:
+            H.generate_plain(repo, trigger="manual", env=child_env(),
+                             on_proc=lambda p: PLAIN_RUNS.get(key, {}).update(proc=p),
+                             is_stopped=lambda: bool(PLAIN_RUNS.get(key, {}).get("stopped")))
+        except Exception:
+            log_error(traceback.format_exc())
+        finally:
+            with PLAIN_LOCK:
+                PLAIN_RUNS.pop(key, None)
+
+    threading.Thread(target=worker, daemon=True, name="plain").start()
+    return {"ok": True, "busy": True}
+
+
 VIZ_RUNS_LOCK = threading.Lock()
 VIZ_RUNS: dict = {}  # f"{loop_key}/{vid}" -> {"proc": Popen|None, "stopped": bool}
 
@@ -1583,7 +1634,7 @@ def make_handler(conf: dict):
                 if u.path == "/api/setup":
                     return self._json(setup_info(known_project(q.get("repo", ""))))
                 if u.path == "/api/record":  # the Explorer: objective, milestones, claims, sub-goals (from files)
-                    return self._json(H.record_view(known_project(q.get("repo", ""))))
+                    return self._json(record_payload(known_project(q.get("repo", ""))))
                 if u.path == "/api/glossary":  # merged project + core glossary for instant hover tooltips
                     return self._json(H.glossary_view(known_project(q.get("repo", ""))))
                 if u.path == "/api/slides":  # the Slides tab (from files)
@@ -1750,6 +1801,8 @@ def make_handler(conf: dict):
                     return self._json(viz_post(repo, body))
                 if path == "/api/briefing":
                     return self._json(briefing_post(repo, body))
+                if path == "/api/plain":  # write or stop writing the Explorer's plain words
+                    return self._json(plain_post(repo, body))
                 if path == "/api/glossary/explain":
                     return self._json(H.explain_term(
                         repo, str(body.get("term", "")), str(body.get("context", "")), env=child_env()

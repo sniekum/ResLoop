@@ -89,6 +89,7 @@ Keep each surface's role unmistakable:
 
 ## 6. Pedagogy & Epistemic Rigor Without Clutter
 
+- **Lead with the concept; keep the precise wording one click down.** The record is written by agents, for precision. Where a person reads it, show first the plain version a newcomer could answer basic questions from (what it says, why it matters, what backs it), checked by a second model, and keep the agents' own text under *In the team's words*. Never let the plain version replace the record itself.
 - **Avoid unnecessary jargon, and make every technical term effortlessly hoverable.** Prefer plain language whenever it is just as accurate; when technical terms are needed, surface instant 0 ms hover popovers (backed by `OBJECTIVE.md` `## Terms` > auto-harvested Project Brief & explained terms in `.herdr-loop/glossary.json` > built-in ML/research core terms) plus an on-demand **Explain** pill when highlighting (or Alt/Option-clicking) any unfamiliar term or phrase, which caches the explanation for instant future hovers.
 - **Make scientific rigor visible where it matters** (in Explorer & Experiments): Predict → Observe → Explain comparisons, meaningful provenance badges (`pre-registered`, `independently reviewed`, `replicated`), read-only artifact/commit previews, and collapsible visual argument maps.
 - **Fail closed on safety & oversight.** Never silently auto-approve crashed/missing reviews; surface diagnostics and require an explicit human choice if proceeding single-reviewed.

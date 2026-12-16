@@ -47,7 +47,9 @@ def copy_code(dest: Path, ref):
             if src.is_file():
                 (dest / f).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, dest / f)
-    (dest / "herdr_loop_config.py").write_text(f"NOTIFY_MACOS = False\nCLEAR_WAIT_SEC = 0\nAPP_PORT = {PORT}\n")
+    # plain words only when the Explorer's button asks (dev/test_record.py checks the loop's own run of them)
+    (dest / "herdr_loop_config.py").write_text(f"NOTIFY_MACOS = False\nCLEAR_WAIT_SEC = 0\nAPP_PORT = {PORT}\n"
+                                               "PLAIN_AFTER_CHECKPOINT = False\n")
 
 
 def make_repo(path: Path, files: dict) -> None:
@@ -251,7 +253,7 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
         pg2.screenshot(path=str(out / "overview-dark.png"))
 
         if pg.evaluate("typeof loadExplorer") == "function":
-            explorer_checks(pg, toy, fresh, out)
+            explorer_checks(pg, app, toy, fresh, out)
         if pg.evaluate("typeof loadSlides") == "function":
             slides_checks(pg, app, toy, out, b)
         if pg.evaluate("typeof loadChat") == "function":
@@ -349,12 +351,16 @@ def snapshot_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
 
     sp.click("#tab-explorer")
     sp.wait_for_selector(".xp .finding", timeout=10000)
-    sp.locator('.finding[data-finding="base-works"] > details > summary').click()
+    sp.locator('.finding[data-finding="base-works"] > details:not(.tw) > summary').click()
     claim = sp.locator('.claim[data-claim="base-acc"]')
     claim.locator("summary").click()
     sp.wait_for_selector('.claim[data-claim="base-acc"] [data-src]', timeout=5000)
     check(sp.locator(".xdetail .askit:visible, .xdetail [data-code]:visible, .xdetail [data-viz]:visible, [data-reedit]:visible").count() == 0,
           "the Explorer has no Ask, Code, Visualize or Edit buttons")
+    if pg.evaluate("typeof plainBar") == "function":
+        check(sp.locator(".pl-gist").inner_text().startswith("In plain words") and sp.locator(".plbar, [data-plain]").count() == 0
+              and any(t.startswith("In plain words") for t in sp.locator(".cstate").all_inner_texts()),
+              "the snapshot's Explorer is in plain words, with nothing to write or stop")
     srcs = claim.locator("[data-src]")
     for i in range(srcs.count()):
         if srcs.nth(i).inner_text() == "file" or ".txt" in (srcs.nth(i).get_attribute("title") or ""):
@@ -965,8 +971,8 @@ def code_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.click("[data-xsel='M1']")
     pg.wait_for_selector(".finding[data-finding='base-works']", timeout=10000)
     fd = pg.locator(".finding[data-finding='base-works']")
-    if fd.locator(":scope > details").get_attribute("open") is None:
-        fd.locator(":scope > details > summary").click()
+    if fd.locator(":scope > details:not(.tw)").get_attribute("open") is None:
+        fd.locator(":scope > details:not(.tw) > summary").click()
     cl = pg.locator(".claim[data-claim='base-acc']")
     cl.wait_for(timeout=10000)
     if cl.locator("details").get_attribute("open") is None:
@@ -1386,7 +1392,7 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     check(pg.locator(".fe:has-text('Standing order')").count() >= 1, "a fired order is acknowledged, and is in the feed")
 
 
-def explorer_checks(pg, toy: Path, fresh: Path, out: Path) -> None:
+def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.click(f'button.proj[data-proj="{toy}"]')
     pg.click("#tab-explorer")
     pg.wait_for_selector(".xp .finding", timeout=20000)
@@ -1406,7 +1412,7 @@ def explorer_checks(pg, toy: Path, fresh: Path, out: Path) -> None:
     pg.wait_for_selector("#dlg[open]")
     check("The directive the team got" in pg.locator("#dlg-body").inner_text(), "clicking the work shows its directive")
     pg.click("#dlg-ok")
-    fd.locator(":scope > details > summary").click()
+    fd.locator(":scope > details:not(.tw) > summary").click()
     claim = pg.locator('.claim[data-claim="base-acc"]')
     check("Get the baseline right" in claim.locator(".corigin").inner_text() and "team t1" in claim.locator(".corigin").inner_text(),
           f"a claim under the finding says which work it came from ({claim.locator('.corigin').inner_text()!r})")
@@ -1503,6 +1509,41 @@ def explorer_checks(pg, toy: Path, fresh: Path, out: Path) -> None:
         pg.click("#tab-explorer")
         pg.wait_for_selector('[data-expf="all"]', timeout=5000)
     pg.click('[data-expf="all"]')
+
+    # plain words: a model writes the newcomer version, a second model reviews it, the team's wording stays a click down
+    pg.click('[data-xsel="M1"]')
+    pg.wait_for_selector(".plbar [data-plain='refresh']", timeout=5000)
+    check(pg.locator(".pl-gist").count() == 0 and "isn't in plain words yet" in pg.locator(".plbar").inner_text(),
+          f"before the plain words are written, the Explorer shows the team's wording and says so ({pg.locator('.plbar').inner_text()!r})")
+    pg.click(".plbar [data-plain='refresh']")
+    pg.wait_for_selector(".pl-lead .pl-gist", timeout=60000)
+    pg.wait_for_function("() => !document.querySelector('.plbar')", timeout=30000)
+    calls = [json.loads(x) for x in (app.tmp / "f" / "plain-calls.jsonl").read_text().splitlines()]
+    check(calls and all(c["kind"] == ("claude" if c["role"] == "write" else "codex") and c["cwd"] == str(toy) for c in calls)
+          and [c["keys"] for c in calls if c["role"] == "write"].count(["cl:base-acc"]) == 1
+          and sum(len(c["keys"]) for c in calls if c["role"] == "review") == sum(len(c["keys"]) for c in calls if c["role"] == "write"),
+          f"a writer and a reviewer of another kind ran in the project, and the reviewer sent one claim back ({calls})")
+    fd = pg.locator('.finding[data-finding="base-works"]')
+    if fd.locator(":scope > details:not(.tw)").get_attribute("open") is None:
+        fd.locator(":scope > details:not(.tw) > summary").click()
+    claim = pg.locator('.claim[data-claim="base-acc"]')
+    check(pg.locator(".pl-gist").inner_text().startswith("In plain words: A trustworthy baseline")
+          and "Plain check 1" in pg.locator("ul.crit").first.inner_text()
+          and "Plainly, where it stands now." in pg.locator(".stands").inner_text()
+          and fd.locator(":scope > .chead .fstate").inner_text().startswith("In plain words:")
+          and "(clearer)" in claim.locator(".cstate").inner_text() and "simply" in claim.locator(".cwhy").inner_text(),
+          f"the milestone, its checks, where it stands, the finding and the claim read in plain words (the claim rewritten: "
+          f"{claim.locator('.cstate').inner_text()!r})")
+    tw = pg.locator(".xdetail > details.tw")
+    tw.locator("summary").click()
+    check("Measure the baseline" in tw.inner_text() and "two more seeds are next" in tw.inner_text(),
+          "the milestone's own wording is one click down, under 'In the team's words'")
+    if claim.locator("details").get_attribute("open") is None:
+        claim.locator("summary").click()
+    check(claim.locator(".evid li").first.inner_text().startswith("Plain evidence")
+          and "in the team's words" in claim.inner_text().lower() and "the held-out split is clean" in claim.inner_text(),
+          "a claim's evidence reads in plain words, with its own wording kept inside it")
+    pg.screenshot(path=str(out / "explorer-plain.png"))
     pg.click(f'button.proj[data-proj="{fresh}"]')
     pg.wait_for_selector("#explorer h2:text('Set up the scientific objective and milestones')", timeout=10000)
     check(pg.locator("#explorer .choice").count() == 3, "a project without a record offers three ways to set one up")

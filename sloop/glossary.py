@@ -191,8 +191,8 @@ def merge_glossary_terms(repo: Path, items: list, source: str = "brief") -> list
             if 2 <= len(str(a).strip()) <= 80
         ]
         prev = by_key.get(k)
-        # Never let passive brief harvesting overwrite an explicit user-requested explanation
-        if prev and prev.get("source") == "explain" and source == "brief":
+        # Never let passive harvesting (the brief, the Explorer's plain words) overwrite a user-requested explanation
+        if prev and prev.get("source") == "explain" and source != "explain":
             continue
         entry = {
             "term": term,

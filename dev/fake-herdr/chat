@@ -65,6 +65,44 @@ if "# Project Brief" in prompt:
     else:
         print(json.dumps({"conversation_id": sid, "status": "SUCCESS", "response": reply}))
     sys.exit(0)
+if "# Plain words" in prompt:   # the Explorer's plain words (sloop/plain.py): a writer, and a reviewer that sends
+    review = "# Plain words review" in prompt   # claim base-acc back once, so a rewrite round runs
+    blocks = re.findall(r"```json\n(.*?)\n```", prompt, re.S)
+    pieces = json.loads(blocks[-1]) if blocks else []
+    with open(fd / "plain-calls.jsonl", "a") as f:
+        f.write(json.dumps({"kind": kind, "role": "review" if review else "write", "keys": [x["key"] for x in pieces],
+                            "cwd": os.getcwd()}) + "\n")
+    out = {}
+    for x in pieces:
+        k, rec = x["key"], x.get("record") or {}
+        if review:
+            bad = k == "cl:base-acc" and "(clearer)" not in json.dumps(x.get("plain"))
+            out[k] = {"answers": ["what it says", "its evidence", "how sure"], "answerable": 2 if bad else 5,
+                      "clarity": 3 if bad else 5, "accurate": True, "pass": not bad,
+                      "notes": "Say what the baseline is compared with." if bad else ""}
+            continue
+        words = " ".join(re.sub(r"[^\w\s%-]", " ", rec.get("title") or rec.get("statement") or k).split()[:8])
+        it = {"gist": f"In plain words: {words}{' (clearer)' if x.get('notes') else ''}.", "why": f"Why it matters, simply ({kind})."}
+        if x["kind"] == "milestone":
+            it["stands"] = "Plainly, where it stands now." if rec.get("where_it_stands") else ""
+            it["checks"] = [{"what": f"Plain check {i + 1}", "how": "Going fine." if c.get("note") else ""}
+                            for i, c in enumerate(rec.get("done_when") or [])]
+        if x["kind"] == "claim":
+            it["evidence"] = {str(e["i"]): f"Plain evidence {e['i'] + 1}." for e in rec.get("evidence") or []}
+        out[k] = it
+    reply = "```json\n" + json.dumps({"items": out, "glossary": [] if review else [
+        {"term": "held-out", "definition": "Kept aside while fitting, so the test is on data the method never saw."}]}) + "\n```"
+    sid = str(uuid.uuid4())
+    if kind == "claude":
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": reply, "session_id": sid}))
+    elif kind == "codex":
+        for e in ({"type": "thread.started", "thread_id": sid}, {"type": "turn.started"},
+                  {"type": "item.completed", "item": {"id": "item_1", "type": "agent_message", "text": reply, "phase": "final_answer"}},
+                  {"type": "turn.completed"}):
+            print(json.dumps(e))
+    else:
+        print(json.dumps({"conversation_id": sid, "status": "SUCCESS", "response": reply}))
+    sys.exit(0)
 if "# Explain term" in prompt:
     tm = re.search(r'Term to explain:\s*"([^"]+)"', prompt)
     term = tm.group(1) if tm else "this term"

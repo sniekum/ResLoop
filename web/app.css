@@ -533,6 +533,12 @@ ul.now{list-style:none;margin:2px 0 0;padding:0}ul.now li{padding:3px 0}ul.now .
 
 .crit-n{font:600 12px var(--mono);color:var(--soft);margin-right:4px}
 .crit-chip{color:var(--work);border-color:color-mix(in srgb,var(--work) 45%,var(--rule))}
+.pl-lead{margin:6px 0 4px;max-width:80ch}.pl-lead p{margin:4px 0;font-family:var(--prose);font-size:15.5px;line-height:1.5}
+.pl-lead .pl-gist{font-size:18px;line-height:1.45}
+.plbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px;color:var(--soft);padding:6px 10px;margin:0 0 10px;border:1px dashed var(--rule);border-radius:7px}
+.tw{margin:6px 0 2px;font-size:13px}.tw > summary{cursor:pointer;color:var(--soft);font-size:12.5px;width:max-content}
+.tw-body{margin:6px 0 4px;padding:6px 10px;border-left:2px solid var(--rule);color:var(--soft)}.tw-body p{margin:4px 0}
+.tw-doubt{color:var(--wait);font-weight:400}
 .argmap{border:1px solid var(--rule);border-radius:8px;padding:8px 12px;margin:12px 0;background:var(--sheet)}
 .argmap summary{font-size:13.5px;font-weight:600;color:var(--soft);cursor:pointer}
 .flash{animation:flashbg 1.4s ease-out}
@@ -703,5 +709,5 @@ body.snap .app > aside,body.snap #controls,body.snap #controls-off,body.snap #ta
 body.snap #chat-toggle,body.snap .askit,body.snap [data-ask],body.snap [data-ask-term],body.snap [data-reedit],
 body.snap [data-resetup],body.snap [data-code],body.snap [data-viz],body.snap [data-brief-refresh],
 body.snap [data-brief-stop],body.snap [data-slupdate],body.snap [data-slask],body.snap [data-slexport],
-body.snap [data-slprint],body.snap #vz-new,body.snap #vz-refine-btn,body.snap .vz-acts .btn-link,
+body.snap [data-slprint],body.snap [data-plain],body.snap #vz-new,body.snap #vz-refine-btn,body.snap .vz-acts .btn-link,
 body.snap [data-vz-del],body.snap [data-vz-rerun],body.snap #vz-retry,body.snap .selask{display:none !important}
