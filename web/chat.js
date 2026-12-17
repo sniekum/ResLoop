@@ -301,7 +301,9 @@ function draftHtml(d, i, j) {
     return `<div class="draft"><div class="dhead">Draft response (open question ${esc(thReq.id)})</div>
       <div class="dtext">${esc(d.text)}</div>${foot}</div>`;
   }
-  const why = !running ? "Start or resume the loop to send it." : slides && !recordOn ? "Overview Slides need a project record." : "";
+  const why = slides
+    ? (!recordOn ? "Overview Slides need a project record." : "")
+    : (!running ? "Start or resume the loop to send it." : "");
   const foot = d.sent ? `<div class="hint">Sent at ${esc(clock(d.sent))}${slides ? "" : ". The planner's reply is under Direct the Planner, on Command Center."}</div>`
     : chSending.has(key) ? `<div class="hint">${slides ? "Sending…" : "Sent. Waiting for the planner's reply…"}</div>`
     : `<div class="row"><button class="primary" data-chsend="${key}" ${why ? "disabled" : ""}>Send to the ${slides ? "reporter" : "planner"}</button>
@@ -350,7 +352,7 @@ async function sendDraft(i, j, text, {asAnswerQid = ""} = {}) {
     r = await runCmd("say", ["#" + asAnswerQid + " " + text]);
     if (r.ok) await post("/api/chat", {repo, op: "sent", thread: tid, i, j, text, answered_qid: asAnswerQid});
   } else if (d.kind === "slides") {
-    r = await runCmd("slides", [text]);
+    r = await post("/api/slides", {repo, op: "change", request: text});
     if (r.ok) await post("/api/chat", {repo, op: "sent", thread: tid, i, j, text});
   } else {
     const q = runCmd("msg", ["planner", text]);

@@ -5,10 +5,13 @@ import base64
 import html
 import json
 import mimetypes
+import os
 import re
+import time
 from pathlib import Path
 
 from . import config as cfg
+from .prompts import load_rules, rules_dir
 from .record import parse_milestones
 from .util import (
     Paths,
@@ -16,9 +19,12 @@ from .util import (
     directive_plain,
     heading_body,
     jsonl_dicts,
+    load_json,
     mtime,
     newest,
+    objective_file,
     read_text,
+    save_json,
     section,
     strip_markers,
     team_of,
@@ -70,6 +76,197 @@ def slides_diff(old: str, new: str) -> dict:
             "removed": [t for t in a if t not in titles]}
 
 
+def slides_busy_file(repo: Path) -> Path:
+    return Paths(repo).slides / "busy.json"
+
+
+def slides_err_file(repo: Path) -> Path:
+    return Paths(repo).slides / "last-error.json"
+
+
+def is_slides_busy(repo: Path) -> dict:
+    """Return busy metadata dict if standalone Overview Slides generation is currently running, else {}."""
+    from .briefing import _pid_alive
+
+    bf = slides_busy_file(repo)
+    d = load_json(bf, None)
+    if not isinstance(d, dict):
+        return {}
+    age = time.time() - float(d.get("t") or 0)
+    if age > max(cfg.CHAT_TIMEOUT_SEC + 60, 1200) or (d.get("pid") and not _pid_alive(int(d["pid"]))):
+        try:
+            bf.unlink()
+        except OSError:
+            pass
+        return {}
+    return d
+
+
+def resolve_reporter_model(override: str = "") -> tuple:
+    """Resolve REPORTER_MODEL against installed CLIs; empty setting prefers cfg.REPORTER's base harness."""
+    cfg.reload_if_changed()
+    chosen, configured, eff_lbl, models = cfg.resolve_model_setting("REPORTER_MODEL", override)
+    if not override and not configured:
+        base_kind = (cfg._BASE_ROLE_KINDS or {}).get("REPORTER_MODEL") or cfg._DEFAULT_SETTINGS["REPORTER"]["kind"]
+        if any(m["kind"] == base_kind and m["ok"] for m in models):
+            chosen, _, eff_lbl, models = cfg.resolve_model_setting("REPORTER_MODEL", base_kind)
+    return chosen, configured, eff_lbl, models
+
+
+def extract_slides_html(raw: str) -> str:
+    """Extract clean <section>...</section> slide elements from model output, stripping wrappers and <script>."""
+    txt = str(raw or "")
+    # Drop optional fenced code block markers while preserving section HTML inside
+    sections = []
+    for m in re.finditer(r"<section\b[^>]*>.*?</section\s*>", txt, re.S | re.I):
+        sec = re.sub(r"<script\b[^>]*>.*?</script\s*>", "", m.group(0), flags=re.S | re.I).strip()
+        if sec:
+            sections.append(sec)
+    return "\n\n".join(sections)
+
+
+def _extract_slides_note(raw: str) -> str:
+    txt = str(raw or "")
+    m = re.search(r"(?im)^##\s*(?:Note|For the human)\s*\n+(.+)$", txt, re.S)
+    if not m:
+        return ""
+    note = m.group(1)
+    note = re.sub(r"<section\b[^>]*>.*?</section\s*>", "", note, flags=re.S | re.I)
+    note = re.sub(r"```.*?```", "", note, flags=re.S)
+    return note.strip()[:3000]
+
+
+def generate_slides(
+    repo: Path,
+    request: str = "",
+    rebuild: bool = True,
+    model_override: str = "",
+    env=None,
+    on_proc=None,
+    is_stopped=None,
+) -> dict:
+    """Standalone read-only Overview Slides generation (works even when the loop is stopped).
+    Reads the project record under read-only sandbox and writes the resulting HTML deck + version history."""
+    from .briefing import _cli_command, _guarded, run_readonly
+
+    root = Path(repo)
+    p = Paths(root)
+    if not p.milestones.exists():
+        return {"ok": False, "error": "Overview Slides need a project record (research/MILESTONES.md)."}
+    chosen, _, eff_lbl, _ = resolve_reporter_model(model_override)
+    if not chosen or not chosen.get("ok"):
+        return {"ok": False, "error": f"Slides model '{eff_lbl}' isn't available on PATH."}
+
+    rules = load_rules()
+    rd = root / cfg.RECORD_DIR
+    kit = rules_dir() / "slides-kit.html"
+    kit_text = read_text(kit)
+    p.slides.mkdir(parents=True, exist_ok=True)
+    if not p.deck.exists() and p.record_deck.exists():
+        p.deck.write_text(read_text(p.record_deck))
+    prev = newest(p.deck, p.deck_md)
+    before = read_text(prev) if prev else ""
+    vs = jsonl_dicts(p.deck_versions)
+
+    L = [
+        "# Overview Slides (read-only generation)",
+        "",
+        "You are the **REPORTER** building the HTML Overview Slides deck that shows the researcher where this project stands.",
+        "**You can read files in this project folder, but NEVER create, modify, or delete any file.** Output the complete slide deck HTML directly in your reply.",
+        "",
+        "## Your rules",
+        rules.get("reporter", ""),
+        "",
+        "## Writing for the human",
+        rules.get("writing", ""),
+        "",
+        "## Read from disk",
+        f"- `{objective_file(rd).relative_to(root)}`: the project's scientific objective",
+        f"- `{cfg.RECORD_DIR}/MILESTONES.md`: the milestones and their status",
+        f"- `{cfg.RECORD_DIR}/CLAIMS.md` and `{cfg.RECORD_DIR}/claims.jsonl`: findings, claims, and evidence",
+        f"- `{cfg.RESULTS_FILE}`: the experiment registry, for concrete numbers and metrics",
+        f"- `{cfg.LOOP}/NOTEBOOK.md` and `{cfg.LOOP}/feed.jsonl` (if present): recent narrative progress and decisions",
+    ]
+    if not rebuild and prev and prev.exists():
+        L.append(f"- `{prev.relative_to(root)}`: the existing deck to update")
+    L.append("")
+    if rebuild:
+        L += [
+            "## Full regeneration requested",
+            "Build a fresh, cohesive slide deck from scratch from the current project record rather than patching old slides.",
+            "Organize every slide under `data-section` categories (`main`, `method`, `progress`, `upcoming`, optional `appendix`) "
+            "with section divider slides (`<section class=\"slide divider teal|sage|amber|slate\" data-section=\"...\">`) between categories.",
+            "",
+        ]
+    req_clean = str(request or "").strip()[:4000]
+    if req_clean:
+        L += ["## Requested change from the researcher", "> " + req_clean.replace("\n", "\n> "), ""]
+    L += [
+        "## Output format",
+        "- Reply with a series of `<section class=\"slide\" data-section=\"...\">...</section>` elements (no `<html>`, `<head>`, `<body>`, or `<style>`).",
+        "- Put `data-section=\"main\"`, `\"method\"`, `\"progress\"`, `\"upcoming\"`, or `\"appendix\"` (or `\"slug:Label\"`) on EVERY `<section>`.",
+        "- Use only classes from the slide kit below, unique `<h2>` titles on content slides, `<section class=\"slide cover\" data-section=\"main\">` first, "
+        "inline `<svg viewBox=\"...\">` for drawings, `<img src=\"/path/in/repo.png\">` for repo images, and `<a href=\"#M1\">M1</a>` / `<a href=\"#claim-id\">...</a>` links.",
+        "- Optionally end with a brief `## Note` section (1–3 bullets) summarizing what changed.",
+        "",
+    ]
+    if kit_text:
+        L += ["## Slide kit reference (`slides-kit.html`)", "```html", kit_text[:16000], "```", ""]
+    prompt = "\n".join(L)
+
+    busy_f, err_f = slides_busy_file(root), slides_err_file(root)
+    trigger = "regenerate" if rebuild else "change"
+    save_json(busy_f, {"pid": os.getpid(), "t": time.time(), "model": chosen["name"], "trigger": trigger})
+    try:
+        cmd = _guarded(_cli_command(chosen["kind"], chosen.get("args") or [], prompt, root), root)
+        text, err = run_readonly(chosen, cmd, root, env, on_proc, is_stopped, "Slides")
+    finally:
+        try:
+            busy_f.unlink()
+        except OSError:
+            pass
+
+    after = extract_slides_html(text) if text else ""
+    if after:
+        note = _extract_slides_note(text)
+        p.deck.write_text(after + "\n")
+        ver = (vs[-1]["v"] if vs else 0) + 1
+        (p.slides / "versions").mkdir(exist_ok=True)
+        (p.slides / "versions" / f"v{ver:03d}.html").write_text(after + "\n")
+        reasons = ["you asked to regenerate" if rebuild else "you asked"]
+        requests_list = [req_clean] if req_clean else []
+        entry = dict(
+            slides_diff(before, after),
+            v=ver,
+            t=time.time(),
+            reasons=reasons,
+            requests=requests_list,
+            note=note,
+            slides=len(split_slides(after)),
+            model=chosen["name"],
+        )
+        with p.deck_versions.open("a") as f:
+            f.write(json.dumps(entry) + "\n")
+        try:
+            p.root.mkdir(parents=True, exist_ok=True)
+            with p.feed.open("a") as f:
+                f.write(json.dumps(dict({k: entry[k] for k in ("v", "changed", "added", "removed", "requests")},
+                                        kind="slides", t=entry["t"])) + "\n")
+        except OSError:
+            pass
+        try:
+            err_f.unlink()
+        except OSError:
+            pass
+        return {"ok": True, "v": ver, "slides": entry["slides"], "model": chosen["name"]}
+
+    stopped = bool(is_stopped and is_stopped())
+    msg = "" if stopped else (err or "The model didn't return any <section> slides.")
+    if msg:
+        save_json(err_f, {"t": time.time(), "error": msg, "model": chosen["name"]})
+    return {"ok": False, "error": msg, "stopped": stopped}
+
+
 def slides_view(repo: Path, v: int = 0) -> dict:
     """The Slides tab: the deck (or one earlier version of it) and its versions, from files alone. The deck is HTML;
     decks and versions from before that are Markdown ("format" says which)."""
@@ -87,10 +284,26 @@ def slides_view(repo: Path, v: int = 0) -> dict:
         pf = newest(sd / "versions" / f"v{int(v) - 1:03d}.html", sd / "versions" / f"v{int(v) - 1:03d}.md")
         if pf:
             prev_deck = read_text(pf)
-    return {"on": (root / cfg.RECORD_DIR / "MILESTONES.md").exists(), "deck": deck, "prev_deck": prev_deck,
-            "prev_format": "html" if is_html_deck(prev_deck) else "md",
-            "v": v, "versions": vs[::-1][:60],
-            "format": "html" if is_html_deck(deck) else "md", "project": root.name}
+    _, configured, eff_lbl, _ = resolve_reporter_model()
+    kind_labels = {"agy": "Antigravity", "codex": "Codex", "claude": "Claude Code"}
+    base_kind = (cfg._BASE_ROLE_KINDS or {}).get("REPORTER_MODEL") or cfg._DEFAULT_SETTINGS["REPORTER"]["kind"]
+    err_info = load_json(slides_err_file(root), None)
+    last_err = str(err_info.get("error") or "") if isinstance(err_info, dict) else ""
+    return {
+        "on": (root / cfg.RECORD_DIR / "MILESTONES.md").exists(),
+        "deck": deck,
+        "prev_deck": prev_deck,
+        "prev_format": "html" if is_html_deck(prev_deck) else "md",
+        "v": v,
+        "versions": vs[::-1][:60],
+        "format": "html" if is_html_deck(deck) else "md",
+        "project": root.name,
+        "busy": is_slides_busy(root) or None,
+        "last_error": last_err,
+        "model_configured": configured,
+        "model_default": kind_labels.get(base_kind, base_kind),
+        "model_effective": eff_lbl,
+    }
 
 
 def export_slides_html(repo: Path, v: int = 0) -> tuple:

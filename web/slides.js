@@ -57,6 +57,8 @@ function renderSlides() {
     return;
   }
   const running = !!(ST && ST.running), live = running ? ST.state.slides : null;
+  const saBusy = !!(SL.busy && !SNAP), loopBusy = !!(live && live.busy), loopQueued = !!(live && live.queued);
+  const anyBusy = saBusy || loopBusy || loopQueued;
   const slides = slList(SL), n = slides.length;
   slIdx = Math.max(0, Math.min(slIdx, n - 1));
   const cur = SL.versions.find(x => x.v === SL.v), changed = new Set(cur ? cur.changed : []), added = new Set(cur ? cur.added : []);
@@ -66,16 +68,30 @@ function renderSlides() {
   const canCompare = !!(prevMatch && SL.v > 1 && changed.has(s.title));
   if (!canCompare) slCompare = false;
 
-  const status = live && live.busy ? "The reporter is updating the slides…" : live && live.queued ? "An update is waiting to start."
+  const status = saBusy ? `Regenerating the slides${SL.busy.model ? " with " + SL.busy.model : ""}…`
+    : loopBusy ? "The reporter is updating the slides…" : loopQueued ? "An update is waiting to start."
     : cur ? `Version ${cur.v}, ${slWhen(cur.t)}${cur.reasons && cur.reasons.length ? ", after " + cur.reasons.join(", ") : ""}` : "";
   const tools = `<div class="sltool">
       <select id="sl-ver" aria-label="Version"><option value="0">Latest</option>${SL.versions.map(x => `<option value="${x.v}"${x.v === slVer ? " selected" : ""}>Version ${x.v}, ${esc(slWhen(x.t))}</option>`).join("")}</select>
       <span class="hint grow">${esc(status)}</span>
       ${canCompare ? `<button data-slcmp class="${slCompare ? "primary" : ""}">${slCompare ? "Hide diff" : `Compare with v${SL.v - 1}`}</button>` : ""}
-      ${running ? `<button data-slupdate>Update now</button><button data-slask>Ask for a change…</button>` : ""}
       ${n ? `<button data-ask="slide" data-askid="${slIdx}">Ask Advisor</button><button data-slexport>Export HTML</button><button data-slprint>Print / PDF</button>` : ""}</div>`;
+  const autoLbl = SL.model_default ? `Default (${SL.model_default})` : "Default";
+  const genPicker = typeof modelSelectHtml === "function"
+    ? modelSelectHtml("REPORTER_MODEL", SL.model_configured, {ariaLabel: "Overview Slides model", autoLabel: autoLbl})
+    : "";
+  const genActs = saBusy
+    ? `<span class="hint">Regenerating${SL.busy.model ? ` (${esc(SL.busy.model)})` : ""}…</span><button type="button" class="quiet" data-slstop>Stop</button>`
+    : (loopBusy || loopQueued)
+      ? `<span class="hint">${loopBusy ? "Updating slides…" : "Update queued…"}</span>`
+      : `<button type="button" data-slregen>${n ? "Regenerate" : "Generate slides"}</button><button type="button" data-slask>Ask for a change…</button>`;
+  const genBar = SNAP ? "" : `<div class="slgen${anyBusy ? " slgen-busy" : ""}">
+      <span class="msel-lbl">Slides model</span>${genPicker}
+      <span class="slgen-acts">${genActs}</span>
+      ${SL.last_error && !anyBusy ? `<div class="plbar-err">${esc(SL.last_error)}</div>` : ""}
+    </div>`;
   if (!n) {
-    box.innerHTML = `<div class="slmain solo">${tools}<section><h2>No slides yet</h2><p class="prose">The reporter makes them from the project record after the next checkpoint${running ? ", or now if you press <em>Update now</em>" : ", once the run is going"}.</p></section></div>`;
+    box.innerHTML = `<div class="slmain solo">${tools}${genBar}<section><h2>No slides yet</h2><p class="prose">Overview Slides summarize the project record after each checkpoint, or right now if you press <em>Generate slides</em> above.</p></section></div>`;
     return;
   }
   const chg = cur && (cur.changed.length || cur.added.length || cur.removed.length || cur.note || (cur.requests || []).length)
@@ -122,7 +138,7 @@ function renderSlides() {
   const navSec = s && s.section ? `<span class="slnav-sec slsec-${esc(s.section.color)}">${esc(s.section.label)}</span>` : "";
 
   box.innerHTML = `<div class="sl"><nav class="sllist">${listHtml}</nav>
-      <div class="slmain">${tools}${chg}
+      <div class="slmain">${tools}${genBar}${chg}
         ${view}
         <div class="row slnav"><button data-slgo="-1"${slIdx ? "" : " disabled"}>← Previous</button>${navSec}<span class="hint">${slIdx + 1} of ${n}</span><button data-slgo="1"${slIdx < n - 1 ? "" : " disabled"}>Next →</button></div>
       </div></div>`;
@@ -147,7 +163,7 @@ function titleLink(slides, t) { const i = slides.findIndex(x => x.title === t); 
 function goSlide(i) { if (!SL) return; slIdx = i; slCompare = false; store.set("slide:" + SEL, i); renderSlides(); }
 
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-sl],[data-slgo],[data-slcmp],[data-slupdate],[data-slask],[data-slprint],[data-slexport]"); if (!b) return;
+  const b = e.target.closest("[data-sl],[data-slgo],[data-slcmp],[data-slregen],[data-slstop],[data-slupdate],[data-slask],[data-slprint],[data-slexport]"); if (!b) return;
   const d = b.dataset;
   if (d.sl !== undefined) return goSlide(+d.sl);
   if (d.slgo) return goSlide(slIdx + +d.slgo);
@@ -157,11 +173,30 @@ document.addEventListener("click", async (e) => {
     const a = document.createElement("a"); a.href = url; a.download = ""; document.body.appendChild(a); a.click(); a.remove();
     toast("Exporting standalone HTML"); return;
   }
-  if (d.slupdate !== undefined) { const r = await runCmd("slides", []); toast(r.ok ? "Updating the slides" : "Couldn't ask for an update"); if (!r.ok) tell("Couldn't update them", `<p>${esc(r.msg)}</p>`); return; }
+  if (d.slstop !== undefined) {
+    b.disabled = true;
+    await post("/api/slides", {repo: SEL, op: "stop"});
+    toast("Stopping slide regeneration");
+    loadSlides(true);
+    return;
+  }
+  if (d.slregen !== undefined || d.slupdate !== undefined) {
+    const op = d.slregen !== undefined ? "regenerate" : "update";
+    b.disabled = true;
+    const r = await post("/api/slides", {repo: SEL, op});
+    toast(r.ok ? (op === "regenerate" ? "Regenerating the slides" : "Updating the slides") : "Couldn't start slide update");
+    if (!r.ok) { b.disabled = false; tell("Couldn't update the slides", `<p>${esc(r.msg || "Unknown error.")}</p>`); }
+    else { loadSlides(true); refreshProject(); }
+    return;
+  }
   if (d.slask !== undefined) {
-    const text = await ask({title: "Ask for a change to the slides", body: "<p>The reporter makes it in an update that starts now. For example: “add a slide comparing the two ablations”, or “explain the evidence standard more simply”.</p>", input: "", ok: "Send"});
+    const text = await ask({title: "Ask for a change to the slides", body: "<p>The slides agent makes this change in a new version that starts now. For example: “add a slide comparing the two ablations”, or “explain the evidence standard more simply”.</p>", input: "", ok: "Send"});
     if (!text || !text.trim()) return;
-    const r = await runCmd("slides", [text.trim()]); toast(r.ok ? "Sent to the reporter" : "Couldn't send it"); if (!r.ok) tell("Couldn't send it", `<p>${esc(r.msg)}</p>`); return;
+    const r = await post("/api/slides", {repo: SEL, op: "change", request: text.trim()});
+    toast(r.ok ? "Updating the slides" : "Couldn't send it");
+    if (!r.ok) tell("Couldn't send it", `<p>${esc(r.msg || "Unknown error.")}</p>`);
+    else { loadSlides(true); refreshProject(); }
+    return;
   }
   if (d.slprint !== undefined) {
     if (inWindow() && window.pywebview.api.open_print) { await window.pywebview.api.open_print(SEL); toast("Opened in your browser, to print"); }
@@ -175,7 +210,7 @@ document.addEventListener("keydown", (e) => {
   if (to === undefined) return;
   e.preventDefault(); if (to >= 0 && to < n && to !== slIdx) goSlide(to);
 });
-setInterval(() => { if (VIEW === "slides" && !window.SSE_OK) loadSlides(); }, 4000);
+setInterval(() => { if (VIEW === "slides" && (!window.SSE_OK || (SL && SL.busy))) loadSlides(); }, 2500);
 
 // ── the print view: every slide, one per page ──
 async function printDeck(repo) {

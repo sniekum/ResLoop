@@ -762,10 +762,30 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     pg.click("#tab-slides")
     pg.wait_for_selector(".sl .dpage", timeout=10000)
     n0 = pg.locator("#sl-ver option").count()
+    # Slides tab exposes inline REPORTER_MODEL dropdown + Regenerate button right in the toolbar
+    pg.wait_for_selector("#slides .slgen select[data-model-key='REPORTER_MODEL']", timeout=10000)
+    check(pg.locator("#slides [data-slregen]").is_visible(),
+          "Overview Slides toolbar includes the model picker and Regenerate button")
+    pg.select_option("#slides select[data-model-key='REPORTER_MODEL']", "claude:opus")
+    pg.wait_for_selector("#slides select[data-effort-key='REPORTER_MODEL']", timeout=5000)
+    pg.select_option("#slides select[data-effort-key='REPORTER_MODEL']", "high")
+    pg.wait_for_function("() => !document.querySelector('#slides select[data-effort-key=\"REPORTER_MODEL\"]')?.disabled && document.querySelector('#slides select[data-effort-key=\"REPORTER_MODEL\"]')?.value === 'high'", timeout=5000)
+    pg.click("#slides [data-slregen]")
+    pg.wait_for_function(f"() => document.querySelectorAll('#sl-ver option').length > {n0}", timeout=60000)
+    # Verify running loop restarted the reporter with the newly selected model & effort
+    rep_starts = [json.loads(x) for x in (app.tmp / "f" / "calls.jsonl").read_text().splitlines()
+                  if '"cmd": "agent start"' in x and "-reporter" in x]
+    check(bool(rep_starts) and "--kind" in rep_starts[-1]["args"]
+          and rep_starts[-1]["args"][rep_starts[-1]["args"].index("--kind") + 1] == "claude"
+          and "opus" in rep_starts[-1]["args"] and "high" in rep_starts[-1]["args"],
+          f"Regenerate with a new Slides model restarts the live reporter with that model/effort ({rep_starts[-1:]})")
+    pg.select_option("#slides select[data-model-key='REPORTER_MODEL']", "")
+    pg.wait_for_selector("#slides select[data-effort-key='REPORTER_MODEL']", state="detached", timeout=5000)
+    n1 = pg.locator("#sl-ver option").count()
     pg.click("[data-slask]")
     pg.fill("#dlg-input", "Add a slide that sums up the open questions.")
     pg.click("#dlg-ok")
-    pg.wait_for_function(f"() => document.querySelectorAll('#sl-ver option').length > {n0}", timeout=60000)
+    pg.wait_for_function(f"() => document.querySelectorAll('#sl-ver option').length > {n1}", timeout=60000)
     pg.wait_for_selector(".sli:has-text('Your request')", timeout=10000)
     pg.click(".sli:has-text('Your request')")
     check("sums up the open questions" in pg.locator(".dpage").inner_text()
@@ -831,14 +851,53 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
           and agy_vals == ["agy:gemini-4-neon", "agy:gemini-4-carbon"]
           and not any("claude" in v for v in agy_vals) and not any("orchestrator" in v for v in agy_vals),
           f"Model picker groups base models cleanly with Gemini-only Antigravity models ({opt_vals})")
-    # Settings dialog must NOT contain model selectors (they moved inline onto each surface) and exposes disk guardrails + Storage Inspector
+    # Settings dialog exposes Loop agent models (shared across teams) + disk guardrails + Storage Inspector,
+    # while keeping single-surface models (including Overview Slides REPORTER_MODEL) inline on their own tabs
     pg.click("#settings-btn")
-    pg.wait_for_selector("#settings-dlg[open] .set-row", timeout=5000)
-    check(pg.locator("#settings-dlg [data-setk$='_MODEL']").count() == 0
+    pg.wait_for_selector("#settings-dlg[open] .set-role-row select[data-model-key='CODER_MODEL']", timeout=5000)
+    role_keys = pg.locator("#settings-dlg .set-role-row select[data-model-key]").evaluate_all("els => els.map(e => e.dataset.modelKey)")
+    check(role_keys == ["PLANNER_MODEL", "CODER_MODEL", "BUGS_MODEL", "SCIENCE_MODEL"]
+          and pg.locator("#settings-dlg [data-setk$='_MODEL']").count() == 0
+          and pg.locator("#settings-dlg select[data-model-key='REPORTER_MODEL']").count() == 0
+          and pg.locator("#settings-dlg select[data-model-key='BRIEFING_MODEL']").count() == 0
+          and pg.locator("#settings-dlg select[data-model-key='ADVISOR_MODEL']").count() == 0
           and pg.locator("#settings-dlg [data-setk='DISK_WARN_FREE_GB']").count() == 1
           and pg.locator("#settings-dlg [data-setk='DISK_PAUSE_FREE_GB']").count() == 1
           and pg.locator("#settings-storage-btn").is_visible(),
-          "Settings dialog omits model selectors and includes disk guardrails + Inspect project storage button")
+          f"Settings dialog includes the 4 shared Loop agent role pickers + disk guardrails and omits single-surface models ({role_keys})")
+    # Changing a role model in Settings updates its paired effort picker without saving on Cancel
+    pg.select_option("#settings-dlg select[data-model-key='CODER_MODEL']", "claude:opus")
+    pg.wait_for_selector("#settings-dlg select[data-effort-key='CODER_MODEL']", timeout=5000)
+    pg.select_option("#settings-dlg select[data-effort-key='CODER_MODEL']", "high")
+    pg.click("#settings-cancel")
+    pg.wait_for_selector("#settings-dlg", state="hidden", timeout=5000)
+    cfg_after_cancel = app.get("/api/config")
+    check(cfg_after_cancel.get("values", {}).get("CODER_MODEL", "") == "",
+          f"Cancelling Settings does not persist role model edits ({cfg_after_cancel.get('values', {}).get('CODER_MODEL')!r})")
+    # Re-open Settings, set Coder / Bug reviewer / Science reviewer models, screenshot, Save, verify, then reset
+    pg.click("#settings-btn")
+    pg.wait_for_selector("#settings-dlg[open] select[data-model-key='CODER_MODEL']", timeout=5000)
+    pg.select_option("#settings-dlg select[data-model-key='CODER_MODEL']", "agy:gemini-4-neon")
+    pg.wait_for_selector("#settings-dlg select[data-effort-key='CODER_MODEL']", timeout=5000)
+    pg.select_option("#settings-dlg select[data-effort-key='CODER_MODEL']", "xhigh")
+    pg.select_option("#settings-dlg select[data-model-key='BUGS_MODEL']", "codex:gpt-6.3-astra")
+    pg.wait_for_selector("#settings-dlg select[data-effort-key='BUGS_MODEL']", timeout=5000)
+    pg.select_option("#settings-dlg select[data-effort-key='BUGS_MODEL']", "high")
+    pg.select_option("#settings-dlg select[data-model-key='SCIENCE_MODEL']", "claude:opus")
+    pg.wait_for_selector("#settings-dlg select[data-effort-key='SCIENCE_MODEL']", timeout=5000)
+    pg.select_option("#settings-dlg select[data-effort-key='SCIENCE_MODEL']", "max")
+    pg.screenshot(path=str(out / "settings.png"))
+    pg.click("#settings-form button[type='submit']")
+    pg.wait_for_selector("#settings-dlg", state="hidden", timeout=5000)
+    cfg_saved = app.get("/api/config").get("values", {})
+    check(cfg_saved.get("CODER_MODEL") == "agy:gemini-4-neon@xhigh"
+          and cfg_saved.get("BUGS_MODEL") == "codex:gpt-6.3-astra@high"
+          and cfg_saved.get("SCIENCE_MODEL") == "claude:opus@max",
+          f"Saving Settings persists Coder, Bug reviewer, and Science reviewer models ({cfg_saved})")
+    # Reset role models back to defaults and open Storage Inspector from Settings
+    app.post("/api/config", {"values": {"CODER_MODEL": "", "BUGS_MODEL": "", "SCIENCE_MODEL": ""}})
+    pg.click("#settings-btn")
+    pg.wait_for_selector("#settings-dlg[open] #settings-storage-btn", timeout=5000)
     pg.click("#settings-storage-btn")
     pg.wait_for_selector("#storage-dlg[open] .st-summary", timeout=10000)
     st_txt = pg.locator("#storage-body").inner_text()
@@ -920,12 +979,15 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     t_tech = ask("Give me the exact numbers.").inner_text()
     check("Depth: technical." in t_tech, "Technical depth is forwarded to the Research Advisor")
     pg.click("#depth-plain")
-    # a project with no loop running: drafts wait for it
+    # a project with no loop running: planner drafts wait for a loop, while slide drafts only need a project record
     pg.click(f'button.proj[data-proj="{fresh}"]')
     pg.wait_for_function("() => !document.querySelector('#chat-msgs .cm:not(.empty)')", timeout=10000)
-    r = ask("Can you add a slide?")
-    check(r.locator("[data-chsend]").is_disabled() and "Start or resume the loop" in r.locator(".draft").inner_text(),
-          "each project has its own conversations; drafts wait for a running loop")
+    r_pl = ask("Should we add a milestone for ablations?")
+    check(r_pl.locator("[data-chsend]").is_disabled() and "Start or resume the loop" in r_pl.locator(".draft").inner_text(),
+          "each project has its own conversations; planner drafts wait for a running loop")
+    r_sl = ask("Can you add a slide?")
+    check(r_sl.locator("[data-chsend]").is_disabled() and "need a project record" in r_sl.locator(".draft").inner_text(),
+          "slide drafts only require a project record (and work even without a running loop)")
     pg.click("#chat-close")
     pg.click(f'button.proj[data-proj="{toy}"]')
 
@@ -1228,6 +1290,21 @@ def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     check(titles() == ["A trustworthy baseline", "A better loss", "Robustness", "Ablations"], "editing starts from the saved record")
     pg.click("#re-cancel")
     pg.wait_for_selector("#explorer:not([hidden])", timeout=5000)
+    # Standalone Overview Slides generation when NO loop is running (fresh has a saved record and no run)
+    pg.click("#tab-slides")
+    pg.wait_for_selector("#slides .slgen [data-slregen]", timeout=10000)
+    pg.select_option("#slides select[data-model-key='REPORTER_MODEL']", "codex:gpt-6.3-astra")
+    pg.wait_for_selector("#slides select[data-effort-key='REPORTER_MODEL']", timeout=5000)
+    pg.select_option("#slides select[data-effort-key='REPORTER_MODEL']", "high")
+    pg.wait_for_function("() => !document.querySelector('#slides select[data-effort-key=\"REPORTER_MODEL\"]')?.disabled && document.querySelector('#slides select[data-effort-key=\"REPORTER_MODEL\"]')?.value === 'high'", timeout=5000)
+    pg.click("#slides [data-slregen]")
+    pg.wait_for_selector("#slides .sl .dpage:has-text('Regenerated overview (codex)')", timeout=30000)
+    scalls = [json.loads(x) for x in (app.tmp / "f" / "slides-calls.jsonl").read_text().splitlines()]
+    check(len(scalls) == 1 and scalls[0]["kind"] == "codex" and scalls[0]["model"] == "gpt-6.3-astra"
+          and scalls[0]["effort"] == "high" and scalls[0]["rebuild"] is True
+          and pg.locator("#slides [data-slregen]").inner_text() == "Regenerate",
+          f"Overview Slides can be generated/regenerated at any time even with no loop running, honoring selected model + effort ({scalls})")
+    app.post("/api/config", {"values": {"REPORTER_MODEL": ""}})
     # a running loop: the edit waits for the next checkpoint
     pg.click(f'button.proj[data-proj="{toy}"]')
     pg.click("#tab-explorer")

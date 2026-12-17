@@ -193,7 +193,7 @@ if not me:
     err("agent_not_found")
 cwd = Path(me["cwd"])
 parts = name.split("-")
-role = ROLE_ALIAS.get(parts[-1], parts[-1])
+role = "reporter" if "reporter" in parts else ROLE_ALIAS.get(parts[-1], parts[-1])
 team = parts[-2] if re.fullmatch(r"t\d+", parts[-2]) else "t1"
 who = role if role in ("planner", "reporter") else f"{team}-{role}"
 fcntl.flock(lockf, fcntl.LOCK_UN)

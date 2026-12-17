@@ -22,6 +22,14 @@ AGENT_ARGS = {
     "science": ["--permission-mode", "auto"],                                 # claude
 }
 
+# Per-role model/effort overrides (also editable in Sloop's Settings dialog; empty = use the harness default above,
+# or e.g. "agy:gemini-4-neon@xhigh", "codex:gpt-6.3-astra@xhigh", "claude:opus@xhigh"):
+# PLANNER_MODEL = ""
+# CODER_MODEL = ""
+# BUGS_MODEL = ""
+# SCIENCE_MODEL = ""
+# REPORTER_MODEL = ""
+
 # The reporter makes the slides in projects with a project record (research/MILESTONES.md). Without flags of its
 # own (AGENT_ARGS "reporter"), it uses those of another agent of the same kind.
 # REPORTER = {"kind": "agy", "args": []}

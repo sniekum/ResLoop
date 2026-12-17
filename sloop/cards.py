@@ -385,10 +385,10 @@ class CardsMixin:
         ]
         return "\n".join(L) + "\n"
 
-    def reporter_card(self, a: Agent, fresh: bool, requests: list, out: Path) -> str:
+    def reporter_card(self, a: Agent, fresh: bool, requests: list, out: Path, rebuild: bool = False) -> str:
         R = lambda p: self.R(a, p)
         rd = self.repo / cfg.RECORD_DIR
-        L = ["# Update the slides", "",
+        L = ["# Regenerate the slides from scratch" if rebuild else "# Update the slides", "",
              f"_Task card from herdr_loop.py, {time.strftime('%Y-%m-%d %H:%M')}. You are the **REPORTER** of an "
              "automated research loop: you keep the slide deck that shows the human where the project stands._", ""]
         if fresh:
@@ -401,6 +401,12 @@ class CardsMixin:
               f"- `{R(self.p.results)}`: the experiment registry, for the numbers behind the evidence",
               f"- `{R(self.p.slides / 'changes.md')}`: what happened since the last version of the deck",
               f"- `{R(self.p.deck)}`: the deck so far" + ("" if self.p.deck.exists() else " (it doesn't exist yet)"), ""]
+        if rebuild:
+            L += ["## Full regeneration requested",
+                  "The researcher asked to **regenerate the entire slide deck from scratch** from the current project "
+                  "record. Rewrite the deck cleanly as a cohesive story following every rule above (narrative arc, "
+                  "`data-section` categories, section dividers, figures, and up-to-date numbers) rather than making "
+                  "minimal patches to old slides.", ""]
         if requests:
             L += ["## The human asked for these changes"] + ["> " + r.replace("\n", "\n> ") + "\n" for r in requests]
         kit = rules_dir() / "slides-kit.html"

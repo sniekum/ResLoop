@@ -344,8 +344,11 @@ class Loop(CardsMixin):
         except HerdrError:
             return False
 
+    def role_spec(self, role: str) -> dict:
+        return {"planner": cfg.PLANNER, "reporter": cfg.REPORTER}.get(role, cfg.TEAM_ROLES.get(role, {}))
+
     def role_args(self, role: str) -> list:
-        return {"planner": cfg.PLANNER, "reporter": cfg.REPORTER}.get(role, cfg.TEAM_ROLES.get(role, {})).get("args", [])
+        return list(self.role_spec(role).get("args") or [])
 
     def start_agent(self, a: Agent, pane: str) -> None:
         args = self.role_args(a.role)
@@ -363,7 +366,19 @@ class Loop(CardsMixin):
         self.ev(f"started {a.label} ({a.kind}) as '{a.name}'")
 
     def respawn_agent(self, a: Agent) -> str:
-        """Hard-restart an agent's process in herdr (closing its stale pane if possible and starting fresh)."""
+        """Hard-restart an agent's process in herdr (closing its stale pane if possible and starting fresh).
+        Reloads herdr_loop_config.py so any updated role model/harness in Settings takes effect immediately."""
+        try:
+            cfg.reload_if_changed()
+            spec = self.role_spec(a.role)
+            if spec.get("kind") and spec["kind"] != a.kind:
+                a.kind = spec["kind"]
+                with self.lock:
+                    if a.id in self.st["agents"]:
+                        self.st["agents"][a.id]["kind"] = a.kind
+                        self.save()
+        except Exception:
+            pass
         old_pane = self.st["agents"].get(a.id, {}).get("pane")
         if old_pane:
             try:
@@ -564,11 +579,23 @@ class Loop(CardsMixin):
             prompt = f"New task: read `{self.R(a, card)}` and do exactly what it says."
             try:
                 if headless:
-                    rc, diag_tail, _ = run_headless_turn(a.kind, self.role_args(a.role), a.cwd, prompt)
+                    try:
+                        cfg.reload_if_changed()
+                    except Exception:
+                        pass
+                    hspec = self.role_spec(a.role)
+                    hkind = hspec.get("kind") or a.kind
+                    hargs = list(hspec.get("args") or [])
+                    if hkind != a.kind:
+                        a.kind = hkind
+                        with self.lock:
+                            ast["kind"] = hkind
+                            self.save()
+                    rc, diag_tail, _ = run_headless_turn(hkind, hargs, a.cwd, prompt)
                     r = check()
                     if r is None and fix_msg and rc == 0:
                         self.ev(f"{a.label}: output missing or malformed; asking it to fix it")
-                        rc, diag_tail, _ = run_headless_turn(a.kind, self.role_args(a.role), a.cwd, fix_msg)
+                        rc, diag_tail, _ = run_headless_turn(hkind, hargs, a.cwd, fix_msg)
                         r = check()
                 else:
                     self.prompt_and_wait(a, prompt)
@@ -1468,27 +1495,53 @@ class Loop(CardsMixin):
 
     # ── slides ──
     def ensure_reporter(self) -> Agent:
+        cfg.reload_if_changed()
+        want_kind = cfg.REPORTER["kind"]
+        want_args = list(cfg.REPORTER.get("args") or [])
+        old_pane = None
+        old_kind_changed = False
         with self.lock:
             old = self.st["agents"].get("reporter")
-            if old and old.get("kind") != cfg.REPORTER["kind"]:
+            kind_changed = bool(old) and old.get("kind") != want_kind
+            args_changed = bool(old) and not kind_changed and (
+                (old.get("args") is not None and list(old.get("args") or []) != want_args)
+                or (old.get("args") is None and bool(getattr(cfg, "REPORTER_MODEL", "")))
+            )
+            if kind_changed or args_changed:
+                old_pane = old.get("pane")
+                old_kind_changed = kind_changed
                 del self.st["agents"]["reporter"]
                 self.agents.pop("reporter", None)
-                self.ev(f"the reporter is now {cfg.REPORTER['kind']} instead of {old.get('kind')}; the old reporter's "
-                        f"pane ('{old.get('name')}') isn't used any more and can be closed")
+                if kind_changed:
+                    self.ev(f"the reporter is now {want_kind} instead of {old.get('kind')}; closing old pane "
+                            f"'{old.get('name')}' and restarting")
+                else:
+                    self.ev(f"restarting reporter ({want_kind}) with updated model settings")
             if "reporter" not in self.st["agents"]:
-                name = f"{self.st['prefix']}-reporter" + (f"-{cfg.REPORTER['kind']}" if old else "")
-                self.st["agents"]["reporter"] = {"name": name, "kind": cfg.REPORTER["kind"], "role": "reporter",
-                                                 "team": None, "fresh": True, "turns": 0, "pane": None}
+                name = f"{self.st['prefix']}-reporter" + (f"-{want_kind}" if old_kind_changed else "")
+                self.st["agents"]["reporter"] = {"name": name, "kind": want_kind, "args": want_args,
+                                                 "role": "reporter", "team": None, "fresh": True, "turns": 0,
+                                                 "pane": None}
                 self.save()
             self.rebuild_agents()
+        if old_pane:
+            try:
+                herdr("pane", "close", str(old_pane))
+            except HerdrError:
+                pass
         a = self.agents["reporter"]
         self.ensure_group([a], f"loop:{self.st['prefix']}:reporter", self.repo)
         return a
 
-    def request_slides(self, reason: str, request: str = "") -> None:
+    def request_slides(self, reason: str, request: str = "", fresh: bool = False, human: bool = False) -> None:
         with self.lock:
-            self.st.setdefault("deck_requests", []).append({"t": time.time(), "reason": reason,
-                                                            "request": request.strip()[:4000]})
+            self.st.setdefault("deck_requests", []).append({
+                "t": time.time(),
+                "reason": reason,
+                "request": request.strip()[:4000],
+                "fresh": bool(fresh),
+                "human": bool(human),
+            })
             self.save()
         self.deck_wake.set()
 
@@ -1496,8 +1549,9 @@ class Loop(CardsMixin):
         while not self.exiting.is_set():
             self.deck_wake.wait(5)
             self.deck_wake.clear()
-            if (self.stop_req.is_set() or self.st.get("paused") or not self.st.get("deck_requests")
-                    or not self.record_on()):
+            reqs_q = self.st.get("deck_requests") or []
+            has_human = any(r.get("human") for r in reqs_q)
+            if self.stop_req.is_set() or not reqs_q or not self.record_on() or (self.st.get("paused") and not has_human):
                 continue
             with self.lock:
                 reqs, self.st["deck_requests"] = self.st["deck_requests"], []
@@ -1602,8 +1656,14 @@ class Loop(CardsMixin):
             self.save()
         card, out = self.p.slides / f"u{n:03d}.task.md", self.p.slides / f"u{n:03d}.report.md"
         requests = [r["request"] for r in reqs if r.get("request")]
-        self.marker_turn(a, card, lambda f: self.reporter_card(a, f, requests, out), out, "DECK",
-                         "UNCHANGED", "updating the slides")
+        rebuild = any(r.get("fresh") for r in reqs)
+        if rebuild:
+            with self.lock:
+                if "reporter" in self.st["agents"]:
+                    self.st["agents"]["reporter"]["fresh"] = True
+                    self.save()
+        self.marker_turn(a, card, lambda f: self.reporter_card(a, f, requests, out, rebuild=rebuild), out, "DECK",
+                         "UNCHANGED", "regenerating the slides" if rebuild else "updating the slides")
         after = read_text(self.p.deck)
         note = strip_markers(section(read_text(out), "For the human"))[:3000]
         if not after.strip() or after == before:
@@ -3002,8 +3062,12 @@ class Loop(CardsMixin):
             elif cmd == "slides":
                 if not self.record_on():
                     raise ValueError("the slides need a project record (research/MILESTONES.md)")
-                self.request_slides("you asked", " ".join(args))
-                yield ok("The reporter will update the slides" + (" with your change." if args else "."))
+                fresh = bool(args and args[0] == "--fresh")
+                msg_args = args[1:] if fresh else args
+                self.request_slides("you asked to regenerate" if fresh else "you asked", " ".join(msg_args),
+                                    fresh=fresh, human=True)
+                yield ok("The reporter is regenerating the slides from scratch." if fresh
+                         else ("The reporter will update the slides" + (" with your change." if msg_args else ".")))
             elif cmd == "note_remove":
                 if len(args) >= 2 and args[0] == "paused":
                     yield ok(self.remove_note(int(args[1]), which="paused"))

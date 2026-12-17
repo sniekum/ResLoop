@@ -246,8 +246,16 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-// ── Settings Dialog (edits herdr_loop_config.py safely; model selection lives inline on each surface) ──
-const MODEL_SETTING_KEYS = new Set(["BRIEFING_MODEL", "ADVISOR_MODEL", "DATAVIZ_MODEL", "PLAIN_MODEL", "PLAIN_REVIEW_MODEL"]);
+// ── Settings Dialog (edits herdr_loop_config.py safely; single-surface models stay inline on their tabs, while shared loop agent role models live here) ──
+const MODEL_SETTING_KEYS = new Set(["BRIEFING_MODEL", "ADVISOR_MODEL", "DATAVIZ_MODEL", "PLAIN_MODEL", "PLAIN_REVIEW_MODEL", "REPORTER_MODEL"]);
+const ROLE_MODEL_KEYS = ["PLANNER_MODEL", "CODER_MODEL", "BUGS_MODEL", "SCIENCE_MODEL"];
+const ROLE_MODEL_SET = new Set(ROLE_MODEL_KEYS);
+const ROLE_MODEL_META = {
+  PLANNER_MODEL: ["Planner", "Plans workstreams, updates the notebook, and coordinates checkpoints"],
+  CODER_MODEL: ["Coder", "Implements code and runs experiments across all teams"],
+  BUGS_MODEL: ["Bug / code reviewer", "Checks correctness, tests, and reproducibility on every step"],
+  SCIENCE_MODEL: ["Science reviewer", "Checks methodology, validity, and claims on every step"],
+};
 const SETTING_META = {
   MAX_TEAMS: ["Max parallel teams", "1–8 workstreams running in parallel worktrees"],
   CHECKPOINT_EVERY: ["Steps per checkpoint", "Steps per team between scheduled checkpoints"],
@@ -271,11 +279,23 @@ async function openSettings() {
   const dlg = $("#settings-dlg"), body = $("#settings-body"), busy = $("#settings-busy");
   busy.textContent = ""; body.innerHTML = `<div class="hint">Loading settings…</div>`;
   dlg.showModal();
-  const r = await get("/api/config").catch(() => null);
+  const [r] = await Promise.all([
+    get("/api/config").catch(() => null),
+    typeof ensureModels === "function" ? ensureModels().catch(() => null) : Promise.resolve(null),
+  ]);
   if (!r || !r.values) { body.innerHTML = `<div class="hint">Couldn't load settings.</div>`; return; }
-  $("#settings-path").innerHTML = `Saved to <code>${esc(r.file)}</code>. Changes apply to new runs (or after restarting a running loop).`;
-  const choices = r.choices || {};
-  body.innerHTML = Object.entries(r.values).filter(([k]) => !MODEL_SETTING_KEYS.has(k)).map(([k, v]) => {
+  $("#settings-path").innerHTML = `Saved to <code>${esc(r.file)}</code>. Changes apply to new runs (or after Restart process in Agents).`;
+  const choices = r.choices || {}, roleDefs = r.role_defaults || {};
+  const roleRows = ROLE_MODEL_KEYS.filter(k => k in r.values).map(k => {
+    const [lbl, help] = ROLE_MODEL_META[k] || [k, ""];
+    const autoLbl = roleDefs[k] ? `Default (${roleDefs[k]})` : "Default";
+    const picker = modelSelectHtml(k, r.values[k], {ariaLabel: `${lbl} model`, autoLabel: autoLbl, deferSave: true});
+    return `<div class="set-row set-role-row"><span><strong>${esc(lbl)}</strong><span class="hint">${esc(help)}</span></span>${picker}</div>`;
+  }).join("");
+  const roleSection = roleRows
+    ? `<div class="set-group-head"><h4>Loop agent models</h4><span class="hint">Shared across all teams. Leave on Default to use each CLI's own default model.</span></div>${roleRows}<div class="set-group-head"><h4>Loop &amp; automation</h4></div>`
+    : "";
+  const otherRows = Object.entries(r.values).filter(([k]) => !MODEL_SETTING_KEYS.has(k) && !ROLE_MODEL_SET.has(k)).map(([k, v]) => {
     const [lbl, help] = SETTING_META[k] || [k, ""];
     if (choices[k]) {
       const opts = choices[k].map(c => `<option value="${esc(c.value)}"${c.value === v ? " selected" : ""}${c.ok === false && c.value !== v ? " disabled" : ""}>${esc(c.label)}</option>`).join("");
@@ -289,6 +309,7 @@ async function openSettings() {
     }
     return `<label class="set-row"><span><strong>${esc(lbl)}</strong><span class="hint">${esc(help)}</span></span><input type="number" data-setk="${esc(k)}" data-settype="int" value="${esc(v)}"></label>`;
   }).join("");
+  body.innerHTML = roleSection + otherRows;
 }
 $("#settings-btn")?.addEventListener("click", openSettings);
 $("#settings-cancel")?.addEventListener("click", () => $("#settings-dlg").close());
@@ -418,6 +439,9 @@ document.addEventListener("click", async (e) => {
 $("#settings-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   const values = {}, busy = $("#settings-busy");
+  for (const el of $("#settings-body").querySelectorAll(".mpick[data-mpick-key][data-defer-save='1']")) {
+    values[el.dataset.mpickKey] = el.dataset.mpickVal || "";
+  }
   for (const el of $("#settings-body").querySelectorAll("[data-setk]")) {
     const k = el.dataset.setk;
     if (el.type === "checkbox") values[k] = el.checked;
@@ -427,7 +451,11 @@ $("#settings-form")?.addEventListener("submit", async (e) => {
   busy.className = "busy"; busy.textContent = "Saving…";
   const r = await post("/api/config", {values});
   if (r.ok) {
+    if (MODEL_CAT && MODEL_CAT.values) {
+      for (const k of ROLE_MODEL_KEYS) if (k in values) MODEL_CAT.values[k] = values[k];
+    }
     $("#settings-dlg").close(); toast("Settings saved");
+    refreshProject();
     if (VIEW === "overview") loadBriefing(true);
     if (VIEW === "explorer") loadExplorer(true);
     if (VIEW === "viz" && typeof loadViz === "function") loadViz(true);

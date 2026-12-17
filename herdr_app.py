@@ -244,7 +244,10 @@ def project_fingerprint(repo: Path) -> dict:
         "briefing": f"{sig(root / 'briefing.json')}:{sig(root / 'briefing.busy')}",
         "glossary": sig(root / "glossary.json"),
         "plain": f"{sig(root / 'plain.json')}:{sig(root / 'plain.busy')}",
-        "slides": f"{sig(root / 'slides' / 'versions.jsonl')}:{sig(root / 'slides' / 'deck.html')}",
+        "slides": ":".join(sig(p) for p in (
+            root / "slides" / "versions.jsonl", root / "slides" / "deck.html",
+            root / "slides" / "busy.json", root / "slides" / "last-error.json",
+        )),
         "chat": sig(chat_file(repo)),
         "viz": sig(H.viz_index_file(repo)),
         "storage": f"{sig(root / 'storage.json')}:{sig(root / 'storage-config.json')}",
@@ -1160,6 +1163,8 @@ def snapshot_data(repo: Path) -> tuple:
     for s in slides.values():  # an earlier version is in the snapshot by itself (web/snapshot.js pairs them)
         s.pop("prev_deck", None)
         s.pop("prev_format", None)
+        s["busy"] = None
+        s["last_error"] = ""
     viz, items, frames = H.viz_list_view(repo, set()), {}, {}
     for it in viz.get("items") or []:
         try:
@@ -1595,6 +1600,78 @@ def plain_post(repo: Path, body: dict) -> dict:
     return {"ok": True, "busy": True}
 
 
+SLIDES_LOCK = threading.Lock()
+SLIDES_RUNS: dict = {}  # loop_key -> {"proc": Popen|None, "stopped": bool, "model": str, "trigger": str}
+
+
+def slides_post(repo: Path, body: dict) -> dict:
+    """Regenerate or update Overview Slides at any time (routes to live loop when running, else standalone read-only CLI)."""
+    op = str(body.get("op") or "regenerate")
+    key = H.loop_key(repo)
+    if op == "stop":
+        with SLIDES_LOCK:
+            run = SLIDES_RUNS.get(key)
+            if run:
+                run["stopped"] = True
+            p = run.get("proc") if run else None
+        if p and p.poll() is None:
+            kill_group(p, signal.SIGTERM)
+        return {"ok": True}
+    if op not in ("regenerate", "update", "change"):
+        return {"ok": False, "msg": "unknown slides op"}
+    if not (repo / H.RECORD_DIR / "MILESTONES.md").exists():
+        return {"ok": False, "msg": "Overview Slides need a project record (research/MILESTONES.md)."}
+    req_text = str(body.get("request") or "").strip()
+    if op == "change" and not req_text:
+        return {"ok": False, "msg": "Describe the change you want."}
+
+    # If a loop is live for this project, route to its reporter (which live-reloads REPORTER_MODEL)
+    info = live_info(repo)
+    if info:
+        cmd_args = (["--fresh"] if op == "regenerate" else []) + ([req_text] if req_text else [])
+        r = ask(Path(info["sock"]), "slides", cmd_args, timeout=30)
+        return {"ok": bool(r.get("ok")), "msg": str(r.get("msg") or ""), "via": "loop"}
+
+    # Standalone generation when no loop is running
+    model_override = str(body.get("model") or "").strip()
+    chosen, _, eff_name, _ = H.resolve_reporter_model(model_override)
+    if not chosen or not chosen.get("ok"):
+        return {"ok": False, "msg": f"Slides model '{eff_name}' isn't available on PATH."}
+    rebuild = op == "regenerate"
+    trigger = "regenerate" if rebuild else "change"
+    with SLIDES_LOCK:
+        if key in SLIDES_RUNS or H.is_slides_busy(repo):
+            return {"ok": True, "busy": True, "model": eff_name, "via": "standalone"}
+        SLIDES_RUNS[key] = {"proc": None, "stopped": False, "model": chosen["name"], "trigger": trigger}
+    try:
+        H.Paths(repo).slides.mkdir(parents=True, exist_ok=True)
+        H.save_json(H.slides_busy_file(repo), {
+            "pid": os.getpid(), "t": time.time(), "model": chosen["name"], "trigger": trigger,
+        })
+    except OSError:
+        pass
+
+    def worker() -> None:
+        try:
+            H.generate_slides(
+                repo, request=req_text, rebuild=rebuild, model_override=model_override, env=child_env(),
+                on_proc=lambda p: SLIDES_RUNS.get(key, {}).update(proc=p),
+                is_stopped=lambda: bool(SLIDES_RUNS.get(key, {}).get("stopped")),
+            )
+        except Exception:
+            log_error(traceback.format_exc())
+        finally:
+            try:
+                H.slides_busy_file(repo).unlink()
+            except OSError:
+                pass
+            with SLIDES_LOCK:
+                SLIDES_RUNS.pop(key, None)
+
+    threading.Thread(target=worker, daemon=True, name="slides").start()
+    return {"ok": True, "busy": True, "model": chosen["name"], "via": "standalone"}
+
+
 VIZ_RUNS_LOCK = threading.Lock()
 VIZ_RUNS: dict = {}  # f"{loop_key}/{vid}" -> {"proc": Popen|None, "stopped": bool}
 
@@ -1721,7 +1798,7 @@ def make_handler(conf: dict):
                     return self._json(H._config.editable_config())
                 if u.path == "/api/models":  # grouped base models + ordered thinking efforts across installed CLIs
                     cat = H._config.model_catalog(force=q.get("refresh") == "1")
-                    vals = {k: getattr(H._config, k, "") for k in H._config.MODEL_SETTING_KEYS}
+                    vals = {k: getattr(H._config, k, "") for k in (*H._config.MODEL_SETTING_KEYS, *H._config.ROLE_MODEL_KEYS)}
                     return self._json({
                         "ok": True,
                         "groups": cat["groups"],
@@ -1766,7 +1843,13 @@ def make_handler(conf: dict):
                 if u.path == "/api/glossary":  # merged project + core glossary for instant hover tooltips
                     return self._json(H.glossary_view(known_project(q.get("repo", ""))))
                 if u.path == "/api/slides":  # the Slides tab (from files)
-                    return self._json(H.slides_view(known_project(q.get("repo", "")), int(q.get("v") or 0)))
+                    repo = known_project(q.get("repo", ""))
+                    res = H.slides_view(repo, int(q.get("v") or 0))
+                    with SLIDES_LOCK:
+                        run = SLIDES_RUNS.get(H.loop_key(repo))
+                    if run and not res.get("busy"):
+                        res["busy"] = {"model": run.get("model") or "", "trigger": run.get("trigger") or "regenerate"}
+                    return self._json(res)
                 if u.path == "/api/slides/export":  # standalone single-file HTML slide deck download
                     try:
                         fname, doc = H.export_slides_html(known_project(q.get("repo", "")), int(q.get("v") or 0))
@@ -1931,6 +2014,8 @@ def make_handler(conf: dict):
                     return self._json(briefing_post(repo, body))
                 if path == "/api/plain":  # write or stop writing the Explorer's plain words
                     return self._json(plain_post(repo, body))
+                if path == "/api/slides":  # regenerate or update Overview Slides (running or stopped)
+                    return self._json(slides_post(repo, body))
                 if path == "/api/glossary/explain":
                     return self._json(H.explain_term(
                         repo, str(body.get("term", "")), str(body.get("context", "")), env=child_env()

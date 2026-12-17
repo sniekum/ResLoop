@@ -1094,6 +1094,77 @@ def unit(code: Path) -> None:
         check(rv_ok["subgoals"].get("D001-t1", {}).get("status") == "done",
               "Explorer marks the sub-goal done once DIRECTIVE_DONE passes review")
 
+        # 7) Role model settings (PLANNER_MODEL / CODER_MODEL / BUGS_MODEL / SCIENCE_MODEL / REPORTER_MODEL)
+        cfg_mod = H._config
+        all_roles = [
+            {"kind": "agy", "args": ["--mode=auto"]},
+            {"kind": "codex", "args": ["--sandbox", "workspace-write", "--ask-for-approval", "never"]},
+            {"kind": "claude", "args": ["--permission-mode", "auto"]},
+        ]
+        k1, a1 = cfg_mod._role_flags_for_spec("agy:gemini-4-neon@xhigh", "agy", ["--mode=auto", "--model", "old"], all_roles)
+        check(k1 == "agy" and a1 == ["--mode=auto", "--model", "gemini-4-neon-xhigh"],
+              f"same-harness agy role model preserves permission flags and replaces --model ({k1}, {a1})")
+        k2, a2 = cfg_mod._role_flags_for_spec("codex:gpt-5.4@high", "codex",
+                                              ["--sandbox", "workspace-write", "--ask-for-approval", "never"], all_roles)
+        check(k2 == "codex" and a2 == ["--sandbox", "workspace-write", "--ask-for-approval", "never",
+                                       "--model", "gpt-5.4", "-c", 'model_reasoning_effort="high"'],
+              f"same-harness codex role model preserves sandbox flags and adds effort ({k2}, {a2})")
+        k3, a3 = cfg_mod._role_flags_for_spec("claude:sonnet@high", "agy", ["--mode=auto"], all_roles)
+        check(k3 == "claude" and "--mode=auto" not in a3
+              and a3 == ["--permission-mode", "auto", "--model", "sonnet", "--effort", "high"],
+              f"switching role harness borrows target harness flags instead of keeping incompatible ones ({k3}, {a3})")
+        cfg_file = cfg_mod.config_file()
+        orig_cfg = cfg_file.read_text() if cfg_file.exists() else None
+        try:
+            ec = cfg_mod.update_user_config({
+                "CODER_MODEL": "claude:opus@high",
+                "BUGS_MODEL": "codex:gpt-5.4@xhigh",
+                "SCIENCE_MODEL": "claude:sonnet@medium",
+            })
+            check(ec["values"]["CODER_MODEL"] == "claude:opus@high"
+                  and ec["values"]["BUGS_MODEL"] == "codex:gpt-5.4@xhigh"
+                  and ec["values"]["SCIENCE_MODEL"] == "claude:sonnet@medium"
+                  and ec["role_defaults"]["CODER_MODEL"] == "Antigravity"
+                  and ec["role_defaults"]["BUGS_MODEL"] == "Codex"
+                  and ec["role_defaults"]["SCIENCE_MODEL"] == "Claude Code",
+                  f"update_user_config persists role models and returns role_defaults ({ec.get('role_defaults')})")
+            check(cfg_mod.TEAM_ROLES["coder"]["kind"] == "claude"
+                  and "--model" in cfg_mod.TEAM_ROLES["coder"]["args"]
+                  and "opus" in cfg_mod.TEAM_ROLES["coder"]["args"]
+                  and "--permission-mode" in cfg_mod.TEAM_ROLES["coder"]["args"]
+                  and "--mode=auto" not in cfg_mod.TEAM_ROLES["coder"]["args"]
+                  and cfg_mod.TEAM_ROLES["bugs"]["kind"] == "codex"
+                  and 'model_reasoning_effort="xhigh"' in cfg_mod.TEAM_ROLES["bugs"]["args"]
+                  and cfg_mod.TEAM_ROLES["science"]["kind"] == "claude"
+                  and "sonnet" in cfg_mod.TEAM_ROLES["science"]["args"],
+                  f"TEAM_ROLES reflects saved Settings role model overrides ({cfg_mod.TEAM_ROLES})")
+            # agent_model_label matches updated role when live kind matches, and doesn't mix flags if live kind is stale
+            check(cfg_mod.agent_model_label("claude", "coder") == "Claude Opus (High)"
+                  and "opus" not in cfg_mod.agent_model_label("agy", "coder").lower(),
+                  "agent_model_label reflects updated role model and avoids mixing flags across mismatched harnesses")
+            bad_err = False
+            try:
+                cfg_mod._coerce_setting("CODER_MODEL", "claude:opus@bogus")
+            except ValueError:
+                bad_err = True
+            check(bad_err, "role model settings reject unknown thinking efforts")
+            # Clear overrides back to defaults
+            cfg_mod.update_user_config({"CODER_MODEL": "", "BUGS_MODEL": "", "SCIENCE_MODEL": ""})
+            check(cfg_mod.TEAM_ROLES["coder"]["kind"] == "agy" and "--model" not in cfg_mod.TEAM_ROLES["coder"]["args"],
+                  "clearing role model overrides restores the role's default harness and args")
+            # extract_slides_html extracts <section> blocks cleanly and strips <script>
+            raw_sl = 'Here you go:\n```html\n<section class="slide" data-section="main"><h1>Hi</h1><script>alert(1)</script></section>\n```\n## Note\n- Fresh deck.\n'
+            cleaned_sl = H.extract_slides_html(raw_sl)
+            check('<section class="slide" data-section="main"><h1>Hi</h1></section>' == cleaned_sl,
+                  f"extract_slides_html extracts clean section HTML and strips script tags ({cleaned_sl!r})")
+        finally:
+            if orig_cfg is None:
+                cfg_file.unlink(missing_ok=True)
+            else:
+                cfg_file.write_text(orig_cfg)
+            cfg_mod._load_user_config()
+            H.reload_config()
+
 
 # ─────────────────────────────── runs with the stand-in herdr ───────────────────────────────
 class Run:

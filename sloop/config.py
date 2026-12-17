@@ -23,6 +23,11 @@ TEAM_ROLES = {                     # every team has these three agents
 AGENT_ARGS: dict = {}              # shortcut: {"planner": [...], "coder": [...], "bugs": [...], "science": [...]}
 REPORTER = {"kind": "agy", "args": []}     # keeps the slides (projects with a project record); without args of its
                                            # own, it uses those of another agent of the same kind
+PLANNER_MODEL = ""                 # model/effort override for Planner (empty = PLANNER/AGENT_ARGS default)
+CODER_MODEL = ""                   # model/effort override for Team Coders (empty = TEAM_ROLES/AGENT_ARGS default)
+BUGS_MODEL = ""                    # model/effort override for Bug / code reviewers (empty = default)
+SCIENCE_MODEL = ""                 # model/effort override for Science reviewers (empty = default)
+REPORTER_MODEL = ""                # model/effort override for Overview Slides reporter (empty = default)
 SLIDES_AFTER_CHECKPOINT = True     # the reporter updates the slides after every checkpoint (and whenever you ask)
 BRIEFING_AFTER_CHECKPOINT = True   # auto-refresh the independent Project Brief after every checkpoint
 BRIEFING_MODEL = ""                # model name from CHAT_MODELS for Project Brief (empty = first installed)
@@ -89,9 +94,33 @@ MODEL_SETTING_KEYS = (
     "PLAIN_MODEL",
     "PLAIN_REVIEW_MODEL",
 )
+ROLE_MODEL_KEYS = (
+    "PLANNER_MODEL",
+    "CODER_MODEL",
+    "BUGS_MODEL",
+    "SCIENCE_MODEL",
+    "REPORTER_MODEL",
+)
+_ROLE_SETTING_MAP = (
+    ("PLANNER_MODEL", "planner"),
+    ("CODER_MODEL", "coder"),
+    ("BUGS_MODEL", "bugs"),
+    ("SCIENCE_MODEL", "science"),
+    ("REPORTER_MODEL", "reporter"),
+)
+_DEFAULT_ROLE_ARGS = {
+    "agy": ["--mode=auto"],
+    "codex": ["--sandbox", "workspace-write", "--ask-for-approval", "never"],
+    "claude": ["--permission-mode", "auto"],
+}
 
 # Settings the app's Settings dialog and inline model pickers may safely inspect and edit (Mac-only)
 EDITABLE_KEYS = (
+    "PLANNER_MODEL",
+    "CODER_MODEL",
+    "BUGS_MODEL",
+    "SCIENCE_MODEL",
+    "REPORTER_MODEL",
     "MAX_TEAMS",
     "CHECKPOINT_EVERY",
     "TRIGGER_SINGLE_REVIEWER_CHANGES",
@@ -136,17 +165,33 @@ def _reset_defaults() -> None:
             g[k] = v
 
 
+_CONFIG_SIG = None
+_BASE_ROLE_KINDS: dict = {}
+
+
+def _config_sig():
+    cfg = config_file()
+    try:
+        if cfg.exists():
+            st = cfg.stat()
+            return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        pass
+    return None
+
+
 def _load_user_config() -> None:
+    global _CONFIG_SIG, _BASE_ROLE_KINDS
     _reset_defaults()
     cfg = config_file()
-    if not cfg.exists():
-        return
-    ns: dict = {}
-    exec(compile(cfg.read_text(), str(cfg), "exec"), ns)
     g = globals()
-    for k, v in ns.items():
-        if k.isupper() and k in _DEFAULT_SETTINGS:
-            g[k] = v
+    _CONFIG_SIG = _config_sig()
+    if cfg.exists():
+        ns: dict = {}
+        exec(compile(cfg.read_text(), str(cfg), "exec"), ns)
+        for k, v in ns.items():
+            if k.isupper() and k in _DEFAULT_SETTINGS:
+                g[k] = v
     legacy = {"codex": "bugs", "claude": "science"}  # v2 AGENT_ARGS keys
     for k, args in (g["AGENT_ARGS"] or {}).items():
         k = legacy.get(k, k) if legacy.get(k) not in g["AGENT_ARGS"] else k
@@ -159,6 +204,97 @@ def _load_user_config() -> None:
     if not g["REPORTER"]["args"]:  # e.g. the permission flags that keep an agent from stopping to ask
         same = [r["args"] for r in (g["PLANNER"], *g["TEAM_ROLES"].values()) if r["kind"] == g["REPORTER"]["kind"]]
         g["REPORTER"] = {**g["REPORTER"], "args": list(next((x for x in same if x), []))}
+    _BASE_ROLE_KINDS = {
+        "PLANNER_MODEL": g["PLANNER"]["kind"],
+        "CODER_MODEL": g["TEAM_ROLES"]["coder"]["kind"],
+        "BUGS_MODEL": g["TEAM_ROLES"]["bugs"]["kind"],
+        "SCIENCE_MODEL": g["TEAM_ROLES"]["science"]["kind"],
+        "REPORTER_MODEL": g["REPORTER"]["kind"],
+    }
+    _apply_role_model_overrides(g)
+
+
+def reload_if_changed() -> bool:
+    """Reload herdr_loop_config.py only if the file's mtime or size changed since last load."""
+    sig = _config_sig()
+    if sig == _CONFIG_SIG:
+        return False
+    _load_user_config()
+    return True
+
+
+def _role_flags_for_spec(spec: str, current_kind: str, current_args: list, all_roles: list) -> tuple:
+    """Resolve a role's '<kind>:<model_id>@<effort>' or '<harness>@<effort>' override into (new_kind, new_args),
+    preserving permission/sandbox flags when keeping the same harness or borrowing matching flags when switching."""
+    s = str(spec or "").strip()
+    if not s:
+        return current_kind, list(current_args or [])
+    base_spec, eff = split_model_spec(s)
+    new_kind, mid = "", ""
+    if ":" in base_spec:
+        k, m = base_spec.split(":", 1)
+        k, m = k.strip().lower(), m.strip()
+        if k in ("claude", "codex", "agy") and m and _MODEL_ID_RE.match(m):
+            new_kind, mid = k, m
+    else:
+        for cm in globals().get("CHAT_MODELS") or []:
+            if cm.get("name") == base_spec or cm.get("kind") == base_spec:
+                k = str(cm.get("kind") or "").strip().lower()
+                if k in ("claude", "codex", "agy"):
+                    new_kind = k
+                    break
+        if not new_kind and base_spec.lower() in ("claude", "codex", "agy"):
+            new_kind = base_spec.lower()
+    if not new_kind:
+        return current_kind, list(current_args or [])
+
+    if new_kind == current_kind:
+        base_args = _strip_model_and_effort_flags(current_args or [])
+    else:
+        # Switched harness: borrow non-model permission/sandbox flags from another role of that harness, else safe default
+        same = [_strip_model_and_effort_flags(r.get("args") or []) for r in all_roles if r.get("kind") == new_kind]
+        base_args = list(next((x for x in same if x), _DEFAULT_ROLE_ARGS.get(new_kind, [])))
+
+    extra = []
+    if mid:
+        if new_kind == "agy":
+            if eff and not _EFFORT_SUFFIX_RE.search(mid):
+                cli_mid = f"{mid}-{eff}"
+            elif not _EFFORT_SUFFIX_RE.search(mid):
+                av = model_catalog().get("agy_variants", {}).get(mid)
+                cli_mid = av["variants"].get(av["default"]) if av else mid
+            else:
+                cli_mid = mid
+            extra = ["--model", cli_mid]
+        elif new_kind == "claude":
+            extra = ["--model", mid] + (["--effort", eff] if eff else [])
+        elif new_kind == "codex":
+            extra = ["--model", mid] + (["-c", f'model_reasoning_effort="{eff}"'] if eff else [])
+    elif eff:
+        if new_kind == "claude":
+            extra = ["--effort", eff]
+        elif new_kind == "codex":
+            extra = ["-c", f'model_reasoning_effort="{eff}"']
+    return new_kind, base_args + extra
+
+
+def _apply_role_model_overrides(g: dict) -> None:
+    """Apply PLANNER_MODEL / CODER_MODEL / BUGS_MODEL / SCIENCE_MODEL / REPORTER_MODEL onto role configs."""
+    all_before = [dict(g["PLANNER"]), dict(g["REPORTER"]), *(dict(v) for v in g["TEAM_ROLES"].values())]
+    for key, role in _ROLE_SETTING_MAP:
+        spec = str(g.get(key) or "").strip()
+        if not spec:
+            continue
+        if role == "planner":
+            nk, na = _role_flags_for_spec(spec, g["PLANNER"]["kind"], g["PLANNER"]["args"], all_before)
+            g["PLANNER"] = {"kind": nk, "args": na}
+        elif role == "reporter":
+            nk, na = _role_flags_for_spec(spec, g["REPORTER"]["kind"], g["REPORTER"]["args"], all_before)
+            g["REPORTER"] = {"kind": nk, "args": na}
+        elif role in g["TEAM_ROLES"]:
+            cur = g["TEAM_ROLES"][role]
+            nk, na = _role_flags_for_spec(spec, cur["kind"], cur["args"], all_before)
+            g["TEAM_ROLES"][role] = {"kind": nk, "args": na}
 
 
 _MODEL_CAT_LOCK = threading.Lock()
@@ -451,12 +587,21 @@ def editable_config() -> dict:
         for opt in grp["options"]:
             lbl = opt["label"] + ("" if opt["ok"] else " (not installed)")
             flat_choices.append({"value": opt["value"], "label": lbl, "ok": opt["ok"]})
+    kind_labels = {"agy": "Antigravity", "codex": "Codex", "claude": "Claude Code"}
+    base_roles = _BASE_ROLE_KINDS or {
+        "PLANNER_MODEL": _DEFAULT_SETTINGS["PLANNER"]["kind"],
+        "CODER_MODEL": _DEFAULT_SETTINGS["TEAM_ROLES"]["coder"]["kind"],
+        "BUGS_MODEL": _DEFAULT_SETTINGS["TEAM_ROLES"]["bugs"]["kind"],
+        "SCIENCE_MODEL": _DEFAULT_SETTINGS["TEAM_ROLES"]["science"]["kind"],
+        "REPORTER_MODEL": _DEFAULT_SETTINGS["REPORTER"]["kind"],
+    }
     return {
         "file": str(config_file()),
         "exists": config_file().exists(),
         "values": {k: g[k] for k in EDITABLE_KEYS},
         "defaults": {k: _DEFAULT_SETTINGS[k] for k in EDITABLE_KEYS},
         "model_groups": cat["groups"],
+        "role_defaults": {k: kind_labels.get(v, v) for k, v in base_roles.items()},
         "choices": {
             "BRIEFING_MODEL": flat_choices,
             "ADVISOR_MODEL": flat_choices,
@@ -702,7 +847,10 @@ def agent_model_label(kind: str, role: str = "", args: list = None, session_id: 
         rc = {"planner": globals().get("PLANNER"), "reporter": globals().get("REPORTER")}.get(
             role, (globals().get("TEAM_ROLES") or {}).get(role) or {}
         )
-        args = (rc or {}).get("args") or []
+        if not rc or not kind or str(rc.get("kind") or "").lower() == kind:
+            args = (rc or {}).get("args") or []
+        else:
+            args = []
     mod, eff = _parse_args_model_effort(args or [])
     if not mod or not eff:
         dmod, deff = _cli_default_model_effort(kind, session_id=session_id)
@@ -765,7 +913,7 @@ def _coerce_setting(key: str, val):
         return items
     if isinstance(default, str):
         s = str(val or "").strip()
-        if key in MODEL_SETTING_KEYS:
+        if key in MODEL_SETTING_KEYS or key in ROLE_MODEL_KEYS:
             chat_models = globals().get("CHAT_MODELS") or []
             valid_kinds = {str(m.get("kind") or "") for m in chat_models} & {"claude", "codex", "agy"}
             valid = {""} | {str(m.get("name") or m.get("kind") or "") for m in chat_models} | valid_kinds

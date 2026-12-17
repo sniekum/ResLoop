@@ -403,6 +403,7 @@ function refreshModelPickers() {
   if (typeof renderRecordChat === "function" && typeof RE !== "undefined" && RE && typeof RC !== "undefined" && RC) renderRecordChat();
   if (typeof renderViz === "function" && VIEW === "viz" && typeof VZ !== "undefined" && VZ) renderViz();
   if (typeof renderExplorer === "function" && VIEW === "explorer" && typeof XP !== "undefined" && XP) renderExplorer();
+  if (typeof renderSlides === "function" && VIEW === "slides" && typeof SL !== "undefined" && SL) renderSlides();
 }
 async function ensureModels(force = false) {
   if (SNAP || modelCatLoading || (MODEL_CAT && !force)) return MODEL_CAT;
@@ -416,7 +417,7 @@ async function ensureModels(force = false) {
   } catch (e) {} finally { modelCatLoading = false; }
   return MODEL_CAT;
 }
-function modelSelectHtml(settingKey, currentVal, {ariaLabel = "Model", autoLabel = "", cls = ""} = {}) {
+function modelSelectHtml(settingKey, currentVal, {ariaLabel = "Model", autoLabel = "", cls = "", deferSave = false} = {}) {
   if (SNAP) return "";
   const raw = currentVal !== undefined && currentVal !== null
     ? String(currentVal)
@@ -446,7 +447,8 @@ function modelSelectHtml(settingKey, currentVal, {ariaLabel = "Model", autoLabel
       `<option value="${esc(e)}"${effort === e ? " selected" : ""}>${esc(effortLabel(e))}</option>`).join("");
     effHtml = `<select class="msel msel-eff" data-effort-key="${esc(settingKey)}" aria-label="${esc(ariaLabel)} thinking effort" title="${esc(defTip)}">${effOpts}</select>`;
   }
-  return `<span class="mpick${effHtml ? " has-eff" : ""}${cls ? " " + esc(cls) : ""}" data-mpick-key="${esc(settingKey)}" data-mpick-aria="${esc(ariaLabel)}" data-mpick-auto="${esc(autoLabel)}" data-mpick-cls="${esc(cls)}">`
+  const deferAttr = deferSave ? ` data-defer-save="1" data-mpick-val="${esc(raw)}"` : "";
+  return `<span class="mpick${effHtml ? " has-eff" : ""}${cls ? " " + esc(cls) : ""}" data-mpick-key="${esc(settingKey)}" data-mpick-aria="${esc(ariaLabel)}" data-mpick-auto="${esc(autoLabel)}" data-mpick-cls="${esc(cls)}"${deferAttr}>`
     + `<select class="msel" data-model-key="${esc(settingKey)}" aria-label="${esc(ariaLabel)}" title="${esc(ariaLabel)}">${opts}</select>${effHtml}</span>`;
 }
 document.addEventListener("change", async (e) => {
@@ -456,7 +458,10 @@ document.addEventListener("change", async (e) => {
   const sel = mSel || eSel;
   const wrap = sel.closest(".mpick");
   const key = mSel ? mSel.dataset.modelKey : eSel.dataset.effortKey;
-  const prev = String((MODEL_CAT && MODEL_CAT.values && MODEL_CAT.values[key]) ?? "");
+  const defer = !!(wrap && wrap.dataset.deferSave === "1");
+  const prev = defer
+    ? String(wrap.dataset.mpickVal ?? "")
+    : String((MODEL_CAT && MODEL_CAT.values && MODEL_CAT.values[key]) ?? "");
   let nextVal = "";
   if (mSel) {
     const newBase = mSel.value;
@@ -468,6 +473,14 @@ document.addEventListener("change", async (e) => {
     const curBase = (wrap && wrap.querySelector("select[data-model-key]")?.value) || splitModelSpec(prev).base;
     const newEff = eSel.value;
     nextVal = curBase ? (newEff ? `${curBase}@${newEff}` : curBase) : "";
+  }
+  if (defer) {
+    const tmp = document.createElement("div");
+    tmp.innerHTML = modelSelectHtml(key, nextVal, {
+      ariaLabel: wrap.dataset.mpickAria, autoLabel: wrap.dataset.mpickAuto, cls: wrap.dataset.mpickCls, deferSave: true,
+    });
+    if (tmp.firstElementChild) wrap.replaceWith(tmp.firstElementChild);
+    return;
   }
   if (wrap) for (const s of wrap.querySelectorAll("select")) s.disabled = true;
   const r = await post("/api/config", {values: {[key]: nextVal}});
@@ -491,6 +504,7 @@ document.addEventListener("change", async (e) => {
   }
   if (key === "DATAVIZ_MODEL" && typeof loadViz === "function" && VIEW === "viz") loadViz(true);
   if ((key === "PLAIN_MODEL" || key === "PLAIN_REVIEW_MODEL") && typeof loadExplorer === "function" && VIEW === "explorer") loadExplorer(true);
+  if (key === "REPORTER_MODEL" && typeof loadSlides === "function" && VIEW === "slides") loadSlides(true);
 });
 
 // ── state ──
