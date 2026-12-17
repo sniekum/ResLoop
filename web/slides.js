@@ -52,8 +52,8 @@ function renderSlides() {
   const box = $("#slides");
   if (!SL) { box.innerHTML = ""; return; }
   if (!SL.on) {
-    box.innerHTML = `<div class="start"><section><h2>Slides need a project record</h2><div class="prose">
-      <p>The slides show where the project stands by its objective, milestones and claims, so they're made from the project record. The Explorer tab explains how to start one.</p></div></section></div>`;
+    box.innerHTML = `<div class="start"><section><h2>Overview Slides need a project record</h2><div class="prose">
+      <p>The overview slides show where the project stands by its objective, milestones and claims, so they're made from the project record. The Milestones tab explains how to start one.</p></div></section></div>`;
     return;
   }
   const running = !!(ST && ST.running), live = running ? ST.state.slides : null;

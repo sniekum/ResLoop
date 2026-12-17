@@ -494,7 +494,7 @@ document.addEventListener("click", async (e) => {   // write/rewrite summaries n
   b.disabled = true;
   const r = await post("/api/plain", {repo: SEL, op});
   if (!r.ok) { b.disabled = false; tell("Couldn't rewrite summaries", `<p>${esc(r.msg || "Something went wrong.")}</p>`); }
-  else if (op === "rewrite") toast("Rewriting Explorer summaries from scratch…");
+  else if (op === "rewrite") toast("Rewriting milestone summaries from scratch…");
   loadExplorer(true);
 });
 document.addEventListener("click", async (e) => {

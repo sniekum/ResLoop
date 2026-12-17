@@ -292,7 +292,7 @@ def generate_plain(repo: Path, trigger: str = "manual", env: dict = None, on_pro
     call = call or _call
     writer, reviewer = plain_models()
     if not writer:
-        raise ValueError("No model is installed to write plain words. Choose an installed Writer model in the Explorer.")
+        raise ValueError("No model is installed to write plain words. Choose an installed Writer model in Milestones.")
     p = Paths(repo)
     p.root.mkdir(parents=True, exist_ok=True)
     rv = record_view(repo)

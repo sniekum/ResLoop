@@ -272,7 +272,7 @@ function renderRequests(s) {
   for (const p of (s.record && s.record.proposals) || [])
     want.push(["p:" + p.id, `<div class="rhead"><mark>The planner proposes changing the milestones</mark><span class="qid">${esc(p.id)}</span></div>
       <div class="prose">${md(p.why)}</div>
-      <div class="row end"><span class="hint">Approved changes take effect at the next checkpoint.</span><button class="primary" data-xopen="proposal">Review it in the Explorer</button></div>`]);
+      <div class="row end"><span class="hint">Approved changes take effect at the next checkpoint.</span><button class="primary" data-xopen="proposal">Review it in Milestones</button></div>`]);
   for (const o of (s.orders_view && s.orders_view.fired) || []) {
     const then = {pause: "The loop pauses after the current turns; press Resume in the header to go on.",
       stop: "The loop stops after the current turns.", checkpoint: "A checkpoint runs after the teams' current steps.",
@@ -650,13 +650,13 @@ function renderStart(u) {
       : "";
     html += `<section class="onboard-step">
       <div class="step-head"><span class="step-num">1</span><div><h2>Set up your scientific objective and milestones</h2>
-        <p class="hint">Every run works toward these — they power Command Center, Explorer, and Slides.</p></div></div>
+        <p class="hint">Every run works toward these — they power Command Center, Overview Slides, and Milestones.</p></div></div>
       ${priorNote}${setupChoicesHtml(u.goal_files || [])}</section>
     <section class="onboard-step onboard-next">
       <div class="step-head"><span class="step-num">2</span><div><h2>Start the run</h2>
         <p class="hint">Save your objective and milestones above to unlock launch options right here.</p></div></div>
       <details class="skip-setup"><summary>Or start an exploratory run without milestones</summary>
-        <p class="hint">Explorer and Slides stay off until you define an objective and milestones.</p>
+        <p class="hint">Overview Slides and Milestones stay off until you define an objective and milestones.</p>
         ${launchFormHtml(u, {exploratory: true})}</details></section>`;
   } else {
     html += `<section><h2>${r && r.phase === "done" ? "Start a new run (the last one finished)" : "Start a run"}</h2>${launchFormHtml(u, {exploratory: false})}</section>`;

@@ -254,7 +254,7 @@ const SETTING_META = {
   TRIGGER_SINGLE_REVIEWER_CHANGES: ["Single-reviewer churn trigger", "Consecutive CHANGES from one reviewer before calling an early checkpoint"],
   SLIDES_AFTER_CHECKPOINT: ["Update slides after checkpoints", "Run the reporter automatically after every checkpoint"],
   BRIEFING_AFTER_CHECKPOINT: ["Auto-refresh Project Brief after checkpoints", "Synthesize recent progress, sticking points, and next steps after each checkpoint"],
-  PLAIN_AFTER_CHECKPOINT: ["Plain words in the Explorer after checkpoints", "After each checkpoint, rewrite the parts of the record that changed in plain words, and have a second model check them"],
+  PLAIN_AFTER_CHECKPOINT: ["Plain words in Milestones after checkpoints", "After each checkpoint, rewrite the parts of the record that changed in plain words, and have a second model check them"],
   HEADLESS_REVIEWERS: ["Headless reviewers (beta)", "Run step/checkpoint reviews via codex exec / claude -p instead of herdr panes"],
   ISOLATE_LEAD_TEAM: ["Isolate Team 1 in worktree", "Keep your main checkout clean by giving Team 1 its own worktree too (new runs)"],
   TEAM_LOCAL_REPLAN: ["Local replan for finished teams", "Replan a finished team immediately while another team is on a long wait/turn"],

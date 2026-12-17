@@ -8,11 +8,11 @@ function chatLooking() {
   if (VIEW === "slides" && SL && SL.on) {
     const s = slList(SL), x = s[Math.min(slIdx, s.length - 1)];
     const old = SL.versions && SL.versions.length && SL.v && SL.v !== SL.versions[0].v ? `, in version ${SL.v} (not the latest)` : "";
-    return x ? `the Slides tab, slide ${slIdx + 1} of ${s.length} (“${x.title}”)${old}` : "the Slides tab";
+    return x ? `the Overview Slides tab, slide ${slIdx + 1} of ${s.length} (“${x.title}”)${old}` : "the Overview Slides tab";
   }
   if (VIEW === "explorer" && XP && XP.on) {
     const m = (XP.milestones || []).find(m => m.id === xpSel);
-    return m ? `the Explorer, milestone ${m.id} (“${m.title}”)` : `the Explorer (${xpSel || "scientific objective"})`;
+    return m ? `the Milestones tab, milestone ${m.id} (“${m.title}”)` : `the Milestones tab (${xpSel || "scientific objective"})`;
   }
   if (VIEW === "viz" && typeof vzCurrent === "function" && vzCurrent()) {
     const v = vzCurrent();
@@ -301,7 +301,7 @@ function draftHtml(d, i, j) {
     return `<div class="draft"><div class="dhead">Draft response (open question ${esc(thReq.id)})</div>
       <div class="dtext">${esc(d.text)}</div>${foot}</div>`;
   }
-  const why = !running ? "Start or resume the loop to send it." : slides && !recordOn ? "Slides need a project record." : "";
+  const why = !running ? "Start or resume the loop to send it." : slides && !recordOn ? "Overview Slides need a project record." : "";
   const foot = d.sent ? `<div class="hint">Sent at ${esc(clock(d.sent))}${slides ? "" : ". The planner's reply is under Direct the Planner, on Command Center."}</div>`
     : chSending.has(key) ? `<div class="hint">${slides ? "Sending…" : "Sent. Waiting for the planner's reply…"}</div>`
     : `<div class="row"><button class="primary" data-chsend="${key}" ${why ? "disabled" : ""}>Send to the ${slides ? "reporter" : "planner"}</button>

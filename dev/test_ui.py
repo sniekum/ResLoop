@@ -47,9 +47,11 @@ def copy_code(dest: Path, ref):
             if src.is_file():
                 (dest / f).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, dest / f)
-    # plain words only when the Explorer's button asks (dev/test_record.py checks the loop's own run of them)
+    # plain words only when the Explorer's button asks (dev/test_record.py checks the loop's own run of them);
+    # disable host free-disk thresholds so the suite stays deterministic even on a nearly-full developer SSD
     (dest / "herdr_loop_config.py").write_text(f"NOTIFY_MACOS = False\nCLEAR_WAIT_SEC = 0\nAPP_PORT = {PORT}\n"
-                                               "PLAIN_AFTER_CHECKPOINT = False\n")
+                                               "PLAIN_AFTER_CHECKPOINT = False\n"
+                                               "DISK_WARN_FREE_GB = 0\nDISK_PAUSE_FREE_GB = 0\n")
 
 
 def make_repo(path: Path, files: dict) -> None:
@@ -212,7 +214,10 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
         pg.wait_for_selector(QSEL, timeout=30000)
         pg.wait_for_timeout(800)
         pg.screenshot(path=str(out / "overview.png"))
-        check(pg.locator("#tab-overview").inner_text() == "Command Center", "the main tab is named Command Center")
+        check(pg.locator("#tab-overview").inner_text() == "Command Center"
+              and pg.locator("#tab-slides").inner_text() == "Overview Slides"
+              and pg.locator("#tab-explorer").inner_text() == "Milestones",
+              "the top tabs are named Command Center, Overview Slides, and Milestones")
         check(pg.locator("#sub").inner_text().strip() == "", "header omits noisy Plan/checkpoint trivia during normal running")
         check(pg.locator("#teams [data-restart], #teams [data-respawn], #planner [data-restart]").count() == 0,
               "Command Center Teams card has no redundant Reset/Restart action buttons")
