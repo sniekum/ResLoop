@@ -297,6 +297,169 @@ def _apply_role_model_overrides(g: dict) -> None:
             g["TEAM_ROLES"][role] = {"kind": nk, "args": na}
 
 
+_CLI_NAMES = {"agy": "Antigravity", "claude": "Claude Code", "codex": "Codex"}
+_ROLE_LABELS = {
+    "planner": "Planner",
+    "coder": "Coder",
+    "bugs": "Bug / code reviewer",
+    "science": "Science reviewer",
+    "reporter": "Overview Slides reporter",
+}
+_ROLE_KEY_BY_ROLE = {role: key for key, role in _ROLE_SETTING_MAP}
+
+
+def _cli_installed(kind: str, path: str = None) -> bool:
+    return kind in ("claude", "codex", "agy") and bool(shutil.which(kind, path=path))
+
+
+def installed_clis(path: str = None) -> list:
+    """Installed supported agent CLIs on PATH, in fallback priority order."""
+    return [k for k in ("agy", "claude", "codex") if _cli_installed(k, path=path)]
+
+
+def _raw_role_config(role: str) -> dict:
+    g = globals()
+    if role == "planner":
+        return dict(g["PLANNER"])
+    if role == "reporter":
+        return dict(g["REPORTER"])
+    return dict((g["TEAM_ROLES"] or {}).get(role) or {"kind": "claude", "args": []})
+
+
+def _borrow_args_for_kind(kind: str) -> list:
+    g = globals()
+    all_roles = [g["PLANNER"], g["REPORTER"], *(g["TEAM_ROLES"] or {}).values()]
+    same = [_strip_model_and_effort_flags(r.get("args") or []) for r in all_roles if r.get("kind") == kind]
+    return list(next((x for x in same if x), _DEFAULT_ROLE_ARGS.get(kind, [])))
+
+
+def _resolve_default_kind(role: str, base_kind: str, avail: list, coder_kind: str = "") -> tuple:
+    """Resolve a role's default harness against installed CLIs. Returns (kind, fell_back)."""
+    if base_kind in avail or not avail:
+        return base_kind, False
+    if role in ("bugs", "science") and coder_kind:
+        other = next((k for k in avail if k != coder_kind), None)
+        if other:
+            return other, True
+    return avail[0], True
+
+
+def resolve_role_spec(role: str, path: str = None) -> dict:
+    """Resolve effective (kind, args) for a loop role, automatically falling back to an installed CLI
+    when the role is on Default (no explicit *_MODEL override) and its default CLI isn't installed.
+    Explicit *_MODEL overrides never silently fall back so preflight can report the missing CLI clearly."""
+    g = globals()
+    key = _ROLE_KEY_BY_ROLE.get(role, "")
+    override = str(g.get(key) or "").strip() if key else ""
+    raw = _raw_role_config(role)
+    raw_kind = str(raw.get("kind") or "").strip().lower()
+    raw_args = list(raw.get("args") or [])
+    avail = installed_clis(path=path)
+
+    if override:
+        return {
+            "role": role,
+            "kind": raw_kind,
+            "args": raw_args,
+            "configured_kind": raw_kind,
+            "override": override,
+            "fallback": False,
+            "installed": raw_kind in avail,
+        }
+
+    coder_kind = ""
+    if role in ("bugs", "science"):
+        coder_raw = _raw_role_config("coder")
+        coder_ov = str(g.get("CODER_MODEL") or "").strip()
+        if coder_ov:
+            coder_kind = str(coder_raw.get("kind") or "").strip().lower()
+        else:
+            coder_kind, _ = _resolve_default_kind("coder", str(coder_raw.get("kind") or "").strip().lower(), avail)
+
+    kind, fell_back = _resolve_default_kind(role, raw_kind, avail, coder_kind=coder_kind)
+    args = _borrow_args_for_kind(kind) if fell_back else raw_args
+    return {
+        "role": role,
+        "kind": kind,
+        "args": args,
+        "configured_kind": raw_kind,
+        "override": "",
+        "fallback": fell_back,
+        "installed": kind in avail,
+    }
+
+
+def preflight_roles(path: str = None, include_reporter: bool = False) -> dict:
+    """Check loop role CLI availability (after default auto-fallback).
+    Returns {ok, installed_clis, missing, fallbacks, roles, message, fallback_note}."""
+    avail = installed_clis(path=path)
+    check_roles = ("planner", "coder", "bugs", "science") + (("reporter",) if include_reporter else ())
+    roles, missing, fallbacks = {}, [], []
+    for role in check_roles:
+        spec = resolve_role_spec(role, path=path)
+        roles[role] = spec
+        if not spec["installed"]:
+            missing.append({
+                "role": role,
+                "label": _ROLE_LABELS.get(role, role),
+                "kind": spec["kind"],
+                "cli_label": _CLI_NAMES.get(spec["kind"], spec["kind"]),
+                "explicit": bool(spec["override"]),
+                "setting": _ROLE_KEY_BY_ROLE.get(role, ""),
+            })
+        elif spec["fallback"]:
+            fallbacks.append({
+                "role": role,
+                "label": _ROLE_LABELS.get(role, role),
+                "from_kind": spec["configured_kind"],
+                "from_label": _CLI_NAMES.get(spec["configured_kind"], spec["configured_kind"]),
+                "to_kind": spec["kind"],
+                "to_label": _CLI_NAMES.get(spec["kind"], spec["kind"]),
+            })
+    pf = {
+        "ok": len(missing) == 0,
+        "installed_clis": avail,
+        "missing": missing,
+        "fallbacks": fallbacks,
+        "roles": roles,
+    }
+    pf["message"] = preflight_message(pf)
+    pf["fallback_note"] = preflight_fallback_note(pf)
+    return pf
+
+
+def preflight_message(pf: dict) -> str:
+    """Human-readable error when preflight_roles() fails, or '' when ready."""
+    if not pf or pf.get("ok"):
+        return ""
+    if not pf.get("installed_clis"):
+        return ("No supported agent CLI (claude, codex, or agy) is installed on PATH. "
+                "Install at least one (Claude Code, Codex, or Antigravity), then reopen Sloop.")
+    parts = []
+    for m in pf.get("missing") or []:
+        parts.append(f"{m['label']} is set to {m['cli_label']} ({m['kind']}), which isn't installed on PATH.")
+    return " ".join(parts) + " Choose an installed model in Settings or install the missing CLI."
+
+
+def preflight_fallback_note(pf: dict) -> str:
+    """Concise note explaining automatic fallback when 1+ default CLIs aren't installed, else ''."""
+    fbs = (pf or {}).get("fallbacks") or []
+    if not fbs or not pf.get("ok"):
+        return ""
+    missing_lbls = []
+    for fb in fbs:
+        if fb["from_label"] not in missing_lbls:
+            missing_lbls.append(fb["from_label"])
+    to_lbls = []
+    for fb in fbs:
+        if fb["to_label"] not in to_lbls:
+            to_lbls.append(fb["to_label"])
+    m_txt = " and ".join(missing_lbls)
+    t_txt = " / ".join(to_lbls)
+    verb = "isn't" if len(missing_lbls) == 1 else "aren't"
+    return f"{m_txt} {verb} installed — roles on Default automatically use {t_txt}."
+
+
 _MODEL_CAT_LOCK = threading.Lock()
 _MODEL_CAT_CACHE: dict = {"key": None, "t": 0.0, "data": None}
 _MODEL_CAT_TTL = 600.0
@@ -578,7 +741,7 @@ def model_display_name(spec: str, fallback: str = "") -> str:
     return lbl
 
 
-def editable_config() -> dict:
+def editable_config(path: str = None) -> dict:
     """Current values of the settings the app's Settings dialog and inline model pickers edit."""
     g = globals()
     cat = model_catalog()
@@ -587,7 +750,7 @@ def editable_config() -> dict:
         for opt in grp["options"]:
             lbl = opt["label"] + ("" if opt["ok"] else " (not installed)")
             flat_choices.append({"value": opt["value"], "label": lbl, "ok": opt["ok"]})
-    kind_labels = {"agy": "Antigravity", "codex": "Codex", "claude": "Claude Code"}
+    avail = installed_clis(path=path)
     base_roles = _BASE_ROLE_KINDS or {
         "PLANNER_MODEL": _DEFAULT_SETTINGS["PLANNER"]["kind"],
         "CODER_MODEL": _DEFAULT_SETTINGS["TEAM_ROLES"]["coder"]["kind"],
@@ -595,13 +758,22 @@ def editable_config() -> dict:
         "SCIENCE_MODEL": _DEFAULT_SETTINGS["TEAM_ROLES"]["science"]["kind"],
         "REPORTER_MODEL": _DEFAULT_SETTINGS["REPORTER"]["kind"],
     }
+    coder_base = base_roles.get("CODER_MODEL", "agy")
+    coder_eff, _ = _resolve_default_kind("coder", coder_base, avail)
+    role_defaults = {}
+    for key, role in _ROLE_SETTING_MAP:
+        bk = base_roles.get(key, "agy")
+        ek, _ = _resolve_default_kind(role, bk, avail, coder_kind=coder_eff)
+        role_defaults[key] = _CLI_NAMES.get(ek, ek)
+    pf = preflight_roles(path=path, include_reporter=False)
     return {
         "file": str(config_file()),
         "exists": config_file().exists(),
         "values": {k: g[k] for k in EDITABLE_KEYS},
         "defaults": {k: _DEFAULT_SETTINGS[k] for k in EDITABLE_KEYS},
         "model_groups": cat["groups"],
-        "role_defaults": {k: kind_labels.get(v, v) for k, v in base_roles.items()},
+        "role_defaults": role_defaults,
+        "preflight": {k: pf[k] for k in ("ok", "installed_clis", "missing", "fallbacks", "message", "fallback_note")},
         "choices": {
             "BRIEFING_MODEL": flat_choices,
             "ADVISOR_MODEL": flat_choices,
@@ -844,9 +1016,7 @@ def agent_model_label(kind: str, role: str = "", args: list = None, session_id: 
     """Human-readable active model (+ effort) label for a loop agent in the Agents tab."""
     kind = str(kind or "").lower()
     if args is None and role:
-        rc = {"planner": globals().get("PLANNER"), "reporter": globals().get("REPORTER")}.get(
-            role, (globals().get("TEAM_ROLES") or {}).get(role) or {}
-        )
+        rc = resolve_role_spec(role)
         if not rc or not kind or str(rc.get("kind") or "").lower() == kind:
             args = (rc or {}).get("args") or []
         else:

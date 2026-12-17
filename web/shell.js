@@ -292,8 +292,12 @@ async function openSettings() {
     const picker = modelSelectHtml(k, r.values[k], {ariaLabel: `${lbl} model`, autoLabel: autoLbl, deferSave: true});
     return `<div class="set-row set-role-row"><span><strong>${esc(lbl)}</strong><span class="hint">${esc(help)}</span></span>${picker}</div>`;
   }).join("");
+  const pf = r.preflight || {ok: true};
+  const pfNote = !pf.ok && pf.message
+    ? `<span class="err" style="display:block;font-size:12.5px;margin-top:4px">${esc(pf.message)}</span>`
+    : (pf.fallback_note ? `<span class="hint" style="margin-top:2px">${esc(pf.fallback_note)}</span>` : "");
   const roleSection = roleRows
-    ? `<div class="set-group-head"><h4>Loop agent models</h4><span class="hint">Shared across all teams. Leave on Default to use each CLI's own default model.</span></div>${roleRows}<div class="set-group-head"><h4>Loop &amp; automation</h4></div>`
+    ? `<div class="set-group-head"><h4>Loop agent models</h4><span class="hint">Shared across all teams. Leave on Default to use each CLI's own default model.</span>${pfNote}</div>${roleRows}<div class="set-group-head"><h4>Loop &amp; automation</h4></div>`
     : "";
   const otherRows = Object.entries(r.values).filter(([k]) => !MODEL_SETTING_KEYS.has(k) && !ROLE_MODEL_SET.has(k)).map(([k, v]) => {
     const [lbl, help] = SETTING_META[k] || [k, ""];
@@ -312,6 +316,9 @@ async function openSettings() {
   body.innerHTML = roleSection + otherRows;
 }
 $("#settings-btn")?.addEventListener("click", openSettings);
+document.addEventListener("click", (e) => {
+  if (e.target.closest("[data-open-settings]")) openSettings();
+});
 $("#settings-cancel")?.addEventListener("click", () => $("#settings-dlg").close());
 $("#settings-storage-btn")?.addEventListener("click", () => { $("#settings-dlg").close(); openStorageModal(true); });
 

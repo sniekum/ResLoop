@@ -15,7 +15,13 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 from sloop import config as _config  # noqa: E402
-from sloop.config import available_chat_models, resolve_model_setting  # noqa: E402, F401
+from sloop.config import (  # noqa: E402, F401
+    available_chat_models,
+    installed_clis,
+    preflight_roles,
+    resolve_model_setting,
+    resolve_role_spec,
+)
 from sloop.briefing import (  # noqa: E402, F401
     briefing_busy_file,
     briefing_file,
@@ -247,7 +253,8 @@ __all__ = [
     "slugify", "sock_alive", "sock_path", "split_note_input", "split_slides", "state_dir", "step_gist",
     "extract_slides_html", "generate_slides", "is_slides_busy",
     "strip_ansi", "strip_markers", "tail_file", "team_of", "wizard", "write_record",
-    "available_chat_models", "resolve_model_setting", "code_commit", "code_context", "code_file", "code_tree",
+    "available_chat_models", "installed_clis", "preflight_roles", "resolve_model_setting", "resolve_role_spec",
+    "code_commit", "code_context", "code_file", "code_tree",
     "CORE_GLOSSARY", "explain_term", "extract_briefing_terms", "glossary_file", "glossary_view", "merge_glossary_terms",
     "generate_plain", "is_plain_busy", "plain_busy_file", "plain_models", "plain_view", "read_live_plain_settings", "strip_status_prefix",
     "create_viz_job", "delete_viz", "inspect_reference",

@@ -597,6 +597,8 @@ function launchFormHtml(u, {exploratory = false} = {}) {
       <div class="hint">${exploratory ? "Files that describe what the project is trying to find out." : "Background papers or specs beyond research/OBJECTIVE.md and MILESTONES.md."}</div>
       <ul class="goals" id="goals">${goals || `<li class="hint">None found.</li>`}</ul>
       <div class="row"><input type="text" id="goal-add" placeholder="docs/spec.md" style="flex:1;min-width:200px"><button type="button" id="goal-add-btn">Add file</button></div></div>`;
+  const pf = u.preflight || {ok: true};
+  const blocked = !u.herdr.found || !pf.ok;
   return recStrip
     + `<div class="field"><label for="kick">${exploratory ? "What should this exploratory run focus on?" : "Starting note for the planner"} <span class="hint">(optional)</span></label>
       <textarea id="kick" rows="${exploratory ? 3 : 2}" placeholder="${exploratory ? "e.g. Explore whether the new loss beats the baseline on held-out data." : "e.g. Focus on M2 first; avoid retraining the base model (leave blank to start from your milestones)."}"></textarea></div>`
@@ -610,11 +612,14 @@ function launchFormHtml(u, {exploratory = false} = {}) {
         <div class="hint">Agents are named like <code>${esc(u.defaults.name)}-t1-coder</code> in herdr.</div></div>
       ${exploratory ? "" : extraDocs}
     </details>
-    <div class="row"><button type="button" class="primary" id="new-btn">Start run</button><span class="busy" id="new-busy"></span></div>`;
+    <div class="row"><button type="button" class="primary" id="new-btn"${blocked ? " disabled" : ""}>Start run</button><span class="busy" id="new-busy"></span></div>`
+    + (pf.ok && pf.fallback_note ? `<p class="hint" style="margin:8px 0 0">${esc(pf.fallback_note)}</p>` : "");
 }
 function renderStart(u) {
   renderHealth(null, u.disk_alerts || []);
-  const sig = JSON.stringify([SEL, u.exists, u.git, u.branch, u.goal_files, u.record, u.record_summary, u.prior_work, u.run && [u.run.id, u.run.phase], !!u.starting, !!u.old_loop, !!u.failed]);
+  const pf = u.preflight || {ok: true};
+  const blocked = !u.herdr.found || !pf.ok;
+  const sig = JSON.stringify([SEL, u.exists, u.git, u.branch, u.goal_files, u.record, u.record_summary, u.prior_work, pf, u.run && [u.run.id, u.run.phase], !!u.starting, !!u.old_loop, !!u.failed]);
   if (sig === startSig) { const o = $("#lastout"); if (o) o.textContent = u.output || ""; return; }
   startSig = sig;
   const el = $("#start"), r = u.run, resumable = r && r.phase !== "done";
@@ -641,7 +646,7 @@ function renderStart(u) {
       ${r.paused ? "<li>It was paused; it stays paused until you press Resume in the header.</li>" : ""}
       ${sw ? `<li>It works on the branch <code>${esc(r.branch)}</code>; you're on <code>${esc(u.branch)}</code>, so resuming switches back to it.</li>` : ""}
       ${r.version < 3 ? "<li>It was made by an older version; resuming upgrades it (Team 1 takes over your coder and reviewers).</li>" : ""}
-      </ul><div class="row"><button class="primary" id="resume-btn">Resume run</button><span class="busy" id="resume-busy"></span></div></section>`;
+      </ul><div class="row"><button class="primary" id="resume-btn"${blocked ? " disabled" : ""}>Resume run</button><span class="busy" id="resume-busy"></span></div>${pf.ok && pf.fallback_note ? `<p class="hint" style="margin:8px 0 0">${esc(pf.fallback_note)}</p>` : ""}</section>`;
     html += `<section><details><summary><strong>Start a new run instead</strong></summary>
       <p class="hint">The current run is archived inside the project; the planner can still read it.</p>${launchFormHtml(u, {exploratory: !u.record})}</details></section>`;
   } else if (!u.record) {
@@ -660,6 +665,10 @@ function renderStart(u) {
         ${launchFormHtml(u, {exploratory: true})}</details></section>`;
   } else {
     html += `<section><h2>${r && r.phase === "done" ? "Start a new run (the last one finished)" : "Start a run"}</h2>${launchFormHtml(u, {exploratory: false})}</section>`;
+  }
+  if (!pf.ok && pf.message) {
+    const canFix = (pf.installed_clis || []).length > 0;
+    html = `<div class="banner bad" style="margin:0 0 20px">${esc(pf.message)}${canFix ? ` <button type="button" class="quiet" data-open-settings="1" style="margin-left:8px">Open Settings</button>` : ""}</div>` + html;
   }
   if (!u.herdr.found) html = `<div class="banner bad" style="margin:0 0 20px">herdr isn't installed or isn't on PATH, so runs can't start. Install it from herdr.dev, then reopen the app.</div>` + html;
   else if (u.herdr.warn) html = `<div class="banner wait" style="margin:0 0 20px">${esc(u.herdr.warn)}</div>` + html;

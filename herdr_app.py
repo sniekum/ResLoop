@@ -442,6 +442,11 @@ def setup_info(repo: Path) -> dict:
         d["dirty"] = H.dirty(repo)
     d["goal_files"] = H.discover_goal_files(repo)
     d["record"] = (repo / H.RECORD_DIR / "MILESTONES.md").exists()
+    pf = H._config.preflight_roles(
+        path=child_env().get("PATH"),
+        include_reporter=bool(H.SLIDES_AFTER_CHECKPOINT and d["record"]),
+    )
+    d["preflight"] = {k: pf[k] for k in ("ok", "installed_clis", "missing", "fallbacks", "message", "fallback_note")}
     d["prior_work"] = H.repo_prior_work(repo)
     d["disk_alerts"] = H.storage_alerts_fast(repo)
     if d["record"]:
@@ -486,6 +491,12 @@ def start_run(repo: Path, body: dict) -> dict:
             except subprocess.TimeoutExpired:
                 raise ValueError("The last loop is still shutting down. Try again in a moment.")
         ensure_herdr()
+        pf = H._config.preflight_roles(
+            path=child_env().get("PATH"),
+            include_reporter=bool(H.SLIDES_AFTER_CHECKPOINT and (repo / H.RECORD_DIR / "MILESTONES.md").exists()),
+        )
+        if not pf["ok"]:
+            raise ValueError(pf["message"])
         mode = body.get("mode")
         cmd = [sys.executable, "-u", str(HERE / "herdr_loop.py"), "run", "--repo", str(repo), "--yes"]
         kick = None
@@ -1795,7 +1806,7 @@ def make_handler(conf: dict):
                 if u.path == "/ws/term":
                     return self.terminal(q)
                 if u.path == "/api/config":  # safe settings editor for herdr_loop_config.py
-                    return self._json(H._config.editable_config())
+                    return self._json(H._config.editable_config(path=child_env().get("PATH")))
                 if u.path == "/api/models":  # grouped base models + ordered thinking efforts across installed CLIs
                     cat = H._config.model_catalog(force=q.get("refresh") == "1")
                     vals = {k: getattr(H._config, k, "") for k in (*H._config.MODEL_SETTING_KEYS, *H._config.ROLE_MODEL_KEYS)}

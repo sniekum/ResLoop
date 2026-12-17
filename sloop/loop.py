@@ -247,10 +247,11 @@ class Loop(CardsMixin):
         with self.lock:
             if tid not in self.st["teams"]:
                 self.st["teams"][tid] = self.new_team_state(tid)
-            for role, rcfg in cfg.TEAM_ROLES.items():
+            for role in cfg.TEAM_ROLES:
                 aid = f"{tid}.{role}"
                 if aid not in self.st["agents"]:
-                    self.st["agents"][aid] = {"name": f"{self.st['prefix']}-{tid}-{role}", "kind": rcfg["kind"],
+                    spec = self.role_spec(role)
+                    self.st["agents"][aid] = {"name": f"{self.st['prefix']}-{tid}-{role}", "kind": spec["kind"],
                                               "role": role, "team": tid, "fresh": True, "turns": 0, "pane": None}
             self.save()
         self.rebuild_agents()
@@ -345,7 +346,7 @@ class Loop(CardsMixin):
             return False
 
     def role_spec(self, role: str) -> dict:
-        return {"planner": cfg.PLANNER, "reporter": cfg.REPORTER}.get(role, cfg.TEAM_ROLES.get(role, {}))
+        return cfg.resolve_role_spec(role)
 
     def role_args(self, role: str) -> list:
         return list(self.role_spec(role).get("args") or [])
@@ -1496,8 +1497,9 @@ class Loop(CardsMixin):
     # ── slides ──
     def ensure_reporter(self) -> Agent:
         cfg.reload_if_changed()
-        want_kind = cfg.REPORTER["kind"]
-        want_args = list(cfg.REPORTER.get("args") or [])
+        spec = cfg.resolve_role_spec("reporter")
+        want_kind = spec["kind"]
+        want_args = list(spec.get("args") or [])
         old_pane = None
         old_kind_changed = False
         with self.lock:

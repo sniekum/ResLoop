@@ -283,6 +283,34 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
           ST = {...ST, setup: {...ST.setup, run: {...ST.setup.run, phase: "done"}}}; renderHeader(); r.push($("#resume").disabled);
           ST = keep; renderHeader(); return r; }""")
         check(got == [True, False, True, True], f"a stopped run can be resumed from the header, a finished one can't ({got})")
+        # Preflight blocking banner + quiet fallback hint on Start card, and greyed-out uninstalled CLIs in model pickers
+        pf_ui = pg.evaluate("""() => {
+          const keep = ST, res = {};
+          startSig = "";
+          renderStart({...keep.setup, preflight: {ok: false, installed_clis: ["claude"], missing: [{role: "coder"}], fallbacks: [],
+            message: "Coder is set to Codex (codex), which isn't installed on PATH.", fallback_note: ""}});
+          res.badBanner = ($("#start .banner.bad")?.innerText || "").includes("Coder is set to Codex");
+          res.openSetBtn = $("#start [data-open-settings]").length ? true : !!$("#start [data-open-settings]");
+          res.startDisabled = !!$("#new-btn")?.disabled;
+          startSig = "";
+          renderStart({...keep.setup, record: true, record_summary: {total: 1}, preflight: {ok: true, installed_clis: ["claude"], missing: [], fallbacks: [{role: "coder"}],
+            message: "", fallback_note: "Antigravity and Codex aren't installed — roles on Default automatically use Claude Code."}});
+          res.noBadOnFb = !$("#start .banner.bad");
+          res.fbShown = ($("#start").innerText || "").includes("automatically use Claude Code");
+          res.startEnabled = !$("#new-btn")?.disabled;
+          startSig = "";
+          renderStart(keep.setup);
+          const origCat = MODEL_CAT;
+          MODEL_CAT = {...origCat, groups: origCat.groups.map(g => g.kind === "agy" ? {...g, ok: false, options: g.options.map(o => ({...o, ok: false}))} : g)};
+          const html = modelSelectHtml("CODER_MODEL", "", {ariaLabel: "Coder", autoLabel: "Default (Claude Code)"});
+          MODEL_CAT = origCat;
+          res.keepsGreyedOut = html.includes("Antigravity (not installed)") && html.includes("disabled");
+          return res;
+        }""")
+        check(pf_ui.get("badBanner") and pf_ui.get("openSetBtn") and pf_ui.get("startDisabled")
+              and pf_ui.get("noBadOnFb") and pf_ui.get("fbShown") and pf_ui.get("startEnabled")
+              and pf_ui.get("keepsGreyedOut"),
+              f"Start card surfaces preflight errors/fallback hints cleanly while keeping uninstalled CLIs greyed out ({pf_ui})")
         ctx2 = b.new_context(viewport={"width": 1440, "height": 900}, color_scheme="dark")
         pg2 = ctx2.new_page()
         pg2.goto(app.url)

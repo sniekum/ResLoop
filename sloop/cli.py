@@ -129,8 +129,8 @@ def base_state(run_id: str, repo: Path, prefix: str, branch, goals: list, prior:
         "version": 3, "run_id": run_id, "repo": str(repo), "prefix": prefix, "branch": branch,
         "goal_files": goals, "prior": prior, "checkpoint_every": every, "phase": "running",
         "next_step": 1, "plan_no": 0, "checkpoint": None, "checkpoints": [], "teams": {},
-        "agents": {"planner": {"name": f"{prefix}-planner", "kind": cfg.PLANNER["kind"], "role": "planner",
-                               "team": None, "fresh": True, "turns": 0, "pane": None}},
+        "agents": {"planner": {"name": f"{prefix}-planner", "kind": cfg.resolve_role_spec("planner")["kind"],
+                               "role": "planner", "team": None, "fresh": True, "turns": 0, "pane": None}},
         "planner_health": new_health(), "orders": [], "order_seq": 0, "pending": [], "q_seq": 0,
         "review_errors": [], "review_error_seq": 0,
         "msg_seq": 0, "convo": [], "tells": {}, "notes_seen": {}, "paused": False,
@@ -249,6 +249,9 @@ def cmd_run(args) -> int:
         sys.exit("herdr not found on PATH")
     repo = find_repo(args.repo)
     p = Paths(repo)
+    pf = cfg.preflight_roles(include_reporter=bool(cfg.SLIDES_AFTER_CHECKPOINT and p.milestones.exists()))
+    if not pf["ok"]:
+        sys.exit(pf["message"])
     sp = sock_path(repo)
     if sp.exists():
         try:
@@ -283,11 +286,21 @@ def cmd_run(args) -> int:
         st["review_errors"] = []
         for t in st["teams"].values():
             t["error"] = None
+        for aid, ainfo in (st.get("agents") or {}).items():
+            role = ainfo.get("role") or ""
+            if role and ainfo.get("kind") and not shutil.which(str(ainfo["kind"])):
+                spec = cfg.resolve_role_spec(role)
+                if spec["installed"] and spec["kind"] != ainfo["kind"]:
+                    ainfo["kind"] = spec["kind"]
+                    ainfo["pane"] = None
+                    ainfo["fresh"] = True
     else:
         st = wizard(p, args)
     p.root.mkdir(parents=True, exist_ok=True)
     save_json(p.state, st)
     setup_logging(p)
+    if pf.get("fallback_note"):
+        cfg.log.info("Auto-fallback: %s", pf["fallback_note"])
     loop = Loop(p, st, args)
     if cfg.LEAD not in st["teams"]:
         loop.add_team(cfg.LEAD)

@@ -103,13 +103,13 @@ def is_slides_busy(repo: Path) -> dict:
 
 
 def resolve_reporter_model(override: str = "") -> tuple:
-    """Resolve REPORTER_MODEL against installed CLIs; empty setting prefers cfg.REPORTER's base harness."""
+    """Resolve REPORTER_MODEL against installed CLIs; empty setting uses resolve_role_spec('reporter')."""
     cfg.reload_if_changed()
     chosen, configured, eff_lbl, models = cfg.resolve_model_setting("REPORTER_MODEL", override)
     if not override and not configured:
-        base_kind = (cfg._BASE_ROLE_KINDS or {}).get("REPORTER_MODEL") or cfg._DEFAULT_SETTINGS["REPORTER"]["kind"]
-        if any(m["kind"] == base_kind and m["ok"] for m in models):
-            chosen, _, eff_lbl, models = cfg.resolve_model_setting("REPORTER_MODEL", base_kind)
+        eff_kind = cfg.resolve_role_spec("reporter")["kind"]
+        if any(m["kind"] == eff_kind and m["ok"] for m in models):
+            chosen, _, eff_lbl, models = cfg.resolve_model_setting("REPORTER_MODEL", eff_kind)
     return chosen, configured, eff_lbl, models
 
 
@@ -286,7 +286,9 @@ def slides_view(repo: Path, v: int = 0) -> dict:
             prev_deck = read_text(pf)
     _, configured, eff_lbl, _ = resolve_reporter_model()
     kind_labels = {"agy": "Antigravity", "codex": "Codex", "claude": "Claude Code"}
+    avail = cfg.installed_clis()
     base_kind = (cfg._BASE_ROLE_KINDS or {}).get("REPORTER_MODEL") or cfg._DEFAULT_SETTINGS["REPORTER"]["kind"]
+    eff_def_kind, _ = cfg._resolve_default_kind("reporter", base_kind, avail)
     err_info = load_json(slides_err_file(root), None)
     last_err = str(err_info.get("error") or "") if isinstance(err_info, dict) else ""
     return {
@@ -301,7 +303,7 @@ def slides_view(repo: Path, v: int = 0) -> dict:
         "busy": is_slides_busy(root) or None,
         "last_error": last_err,
         "model_configured": configured,
-        "model_default": kind_labels.get(base_kind, base_kind),
+        "model_default": kind_labels.get(eff_def_kind, eff_def_kind),
         "model_effective": eff_lbl,
     }
 

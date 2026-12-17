@@ -1157,6 +1157,59 @@ def unit(code: Path) -> None:
             cleaned_sl = H.extract_slides_html(raw_sl)
             check('<section class="slide" data-section="main"><h1>Hi</h1></section>' == cleaned_sl,
                   f"extract_slides_html extracts clean section HTML and strips script tags ({cleaned_sl!r})")
+
+            # 8) Auto-fallback & preflight when one or more CLIs aren't installed on PATH
+            def make_bin(*names):
+                d = Path(tempfile.mkdtemp(prefix="sloop-bin-"))
+                for nm in names:
+                    f = d / nm
+                    f.write_text("#!/bin/sh\nexit 0\n")
+                    f.chmod(0o755)
+                return d
+
+            bins = [make_bin("claude"), make_bin("claude", "codex"), make_bin("agy", "claude"), make_bin()]
+            try:
+                b_cl, b_cl_cx, b_agy_cl, b_none = [str(b) for b in bins]
+                pf_cl = cfg_mod.preflight_roles(path=b_cl, include_reporter=True)
+                check(pf_cl["ok"] and all(r["kind"] == "claude" for r in pf_cl["roles"].values())
+                      and "--permission-mode" in pf_cl["roles"]["coder"]["args"]
+                      and "--mode=auto" not in pf_cl["roles"]["coder"]["args"]
+                      and "Antigravity" in pf_cl["fallback_note"] and "Codex" in pf_cl["fallback_note"]
+                      and "Claude Code" in pf_cl["fallback_note"],
+                      f"Claude-only PATH auto-falls back all default roles cleanly with Claude args ({pf_cl['fallback_note']!r})")
+                ec_cl = cfg_mod.editable_config(path=b_cl)
+                check(all(v == "Claude Code" for v in ec_cl["role_defaults"].values()),
+                      f"editable_config reports effective fallback defaults when only Claude is installed ({ec_cl['role_defaults']})")
+
+                pf_cl_cx = cfg_mod.preflight_roles(path=b_cl_cx, include_reporter=True)
+                check(pf_cl_cx["ok"] and pf_cl_cx["roles"]["planner"]["kind"] == "claude"
+                      and pf_cl_cx["roles"]["coder"]["kind"] == "claude"
+                      and pf_cl_cx["roles"]["bugs"]["kind"] == "codex"
+                      and pf_cl_cx["roles"]["science"]["kind"] == "claude",
+                      f"Claude+Codex PATH preserves dual-provider review ({ {k: v['kind'] for k, v in pf_cl_cx['roles'].items()} })")
+
+                pf_agy_cl = cfg_mod.preflight_roles(path=b_agy_cl)
+                check(pf_agy_cl["ok"] and pf_agy_cl["roles"]["coder"]["kind"] == "agy"
+                      and pf_agy_cl["roles"]["bugs"]["kind"] == "claude"
+                      and pf_agy_cl["roles"]["science"]["kind"] == "claude",
+                      f"Antigravity+Claude PATH falls back Bug reviewer to Claude (cross-provider from Coder) ({ {k: v['kind'] for k, v in pf_agy_cl['roles'].items()} })")
+
+                pf_none = cfg_mod.preflight_roles(path=b_none)
+                check((not pf_none["ok"]) and pf_none["installed_clis"] == []
+                      and "No supported agent CLI" in pf_none["message"],
+                      f"zero installed CLIs fails preflight with clear guidance ({pf_none['message']!r})")
+
+                # Explicit override pointing at an uninstalled CLI fails preflight instead of silently falling back
+                cfg_mod.update_user_config({"CODER_MODEL": "codex:gpt-5.4@high"})
+                pf_exp = cfg_mod.preflight_roles(path=b_cl)
+                check((not pf_exp["ok"]) and len(pf_exp["missing"]) == 1
+                      and pf_exp["missing"][0]["role"] == "coder" and pf_exp["missing"][0]["explicit"] is True
+                      and "Coder is set to Codex" in pf_exp["message"],
+                      f"explicitly configured missing CLI fails preflight cleanly ({pf_exp['message']!r})")
+                cfg_mod.update_user_config({"CODER_MODEL": ""})
+            finally:
+                for b in bins:
+                    shutil.rmtree(b, ignore_errors=True)
         finally:
             if orig_cfg is None:
                 cfg_file.unlink(missing_ok=True)
