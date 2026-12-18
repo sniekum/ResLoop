@@ -524,3 +524,42 @@ function teamName(tid) {
   return m ? `Team ${m[1]}` : s;
 }
 const agentTitle = (a) => a.team ? `${teamName(a.team)} · ${nice[a.role] || a.role}` : nice[a.role] || a.role;
+
+function fmtProgElapsed(startedAt) {
+  const s0 = Number(startedAt);
+  if (!s0 || !isFinite(s0)) return "";
+  const sec = Math.max(0, Math.floor(Date.now() / 1000 - s0));
+  if (sec < 5) return "";
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60), rem = sec % 60;
+  if (m < 60) return `${m}m ${String(rem).padStart(2, "0")}s`;
+  const h = Math.floor(m / 60), rm = m % 60;
+  return `${h}h ${String(rm).padStart(2, "0")}m`;
+}
+function progressBarHtml({pct = 0, ariaLabel = "Progress", detail = "", steps = null, startedAt = 0} = {}) {
+  const p = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+  const elTxt = fmtProgElapsed(startedAt);
+  const elSpan = startedAt ? `<span class="prog-el" data-prog-since="${esc(String(startedAt))}">${esc(elTxt)}</span>` : "";
+  const stepsHtml = Array.isArray(steps) && steps.length
+    ? `<span class="prog-steps">${steps.map(st => {
+        const cls = st.state === "done" ? "done" : st.state === "active" ? "active" : "";
+        const mark = st.state === "done" ? "✓ " : st.state === "active" ? "● " : "";
+        return `<span class="prog-step ${cls}">${mark}${esc(st.label || "")}</span>`;
+      }).join(`<span class="prog-sep" aria-hidden="true">·</span>`)}</span>`
+    : (detail ? `<span class="prog-detail">${esc(detail)}</span>` : `<span></span>`);
+  return `<div class="prog-wrap">
+    <div class="prog-track" role="progressbar" aria-label="${esc(ariaLabel)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${p}">
+      <div class="prog-fill" style="width:${p}%"></div>
+    </div>
+    <div class="prog-foot">${stepsHtml}<span class="prog-meta"><span class="prog-pct">${p}%</span>${elSpan}</span></div>
+  </div>`;
+}
+if (!SNAP) {
+  setInterval(() => {
+    const els = document.querySelectorAll("[data-prog-since]");
+    for (const el of els) {
+      const txt = fmtProgElapsed(el.dataset.progSince);
+      if (el.textContent !== txt) el.textContent = txt;
+    }
+  }, 1000);
+}

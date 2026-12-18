@@ -340,6 +340,41 @@ def resumable_plain_job(repo: Path) -> dict:
     return d
 
 
+def plain_progress_pct(
+    done: int,
+    total: int,
+    active_chunks: list,
+    *,
+    has_reviewer: bool = True,
+    prev_pct: int = 0,
+) -> int:
+    """Compute a monotonic 0–99% progress estimate for Milestones plain-language generation.
+    `active_chunks` is a sequence of `(chunk_size, stage, round)` tuples for in-flight chunks so the bar
+    moves steadily through writing -> checking -> cold-reading -> reviewing even before the first chunk finishes."""
+    if total <= 0:
+        return max(int(prev_pct or 0), 4)
+    if done >= total:
+        return 100
+    partial = 0.0
+    for item in active_chunks or ():
+        try:
+            size, st, rnd = int(item[0]), str(item[1] or ""), int(item[2] or 0)
+        except (TypeError, ValueError, IndexError):
+            continue
+        if size <= 0:
+            continue
+        if not has_reviewer:
+            w = 0.78 if st == "fixing_lint" else 0.45
+        elif rnd >= 1:
+            w = 0.92 if st == "reviewing" else 0.84
+        else:
+            w = {"writing": 0.15, "fixing_lint": 0.40, "cold_reading": 0.55, "reviewing": 0.75, "rewriting": 0.84}.get(st, 0.15)
+        partial += size * w
+    raw = int(round(((max(0, done) + partial) / float(total)) * 100.0))
+    clamped = max(3, min(99, raw))
+    return max(int(prev_pct or 0), clamped)
+
+
 def is_plain_busy(repo: Path) -> dict:
     """The running rewrite's progress, or {} (a stale marker is removed)."""
     bf = plain_busy_file(repo)
@@ -705,15 +740,17 @@ def generate_plain(
     cancel = threading.Event()
     stopped = lambda: bool(cancel.is_set() or (is_stopped and is_stopped()))  # noqa: E731
     active_stages: dict = {}
+    chunk_sizes = {idx: len(ch) for idx, ch in enumerate(chunks)}
     stage_rank = {"rewriting": 5, "reviewing": 4, "cold_reading": 3, "fixing_lint": 2, "writing": 1}
     pending_keys = [s[0] for s in todo]
     done_keys = list(done_keys_init)
     total_all = len(done_keys) + len(pending_keys)
+    init_pct = plain_progress_pct(len(done_keys), total_all, [], has_reviewer=bool(reviewer))
     busy = {
-        "pid": os.getpid(), "t": time.time(), "model": writer["name"],
+        "pid": os.getpid(), "t": time.time(), "started_at": started_at, "model": writer["name"],
         "reviewer": (reviewer or {}).get("name", ""), "trigger": trigger,
         "scope": scope, "done": len(done_keys), "total": total_all, "stage": "writing",
-        "active_chunks": 0, "chunks_done": 0, "chunks_total": len(chunks),
+        "pct": init_pct, "active_chunks": 0, "chunks_done": 0, "chunks_total": len(chunks),
     }
 
     def _save_job_locked(pid_val: int = None) -> None:
@@ -732,14 +769,20 @@ def generate_plain(
 
     def _save_busy_locked() -> None:
         if active_stages:
-            top = max(active_stages.values(), key=lambda st: stage_rank.get(st, 0))
+            top = max((st for st, _ in active_stages.values()), key=lambda st: stage_rank.get(st, 0))
             busy["stage"] = top
         busy["active_chunks"] = len(active_stages)
+        active_prog = [(chunk_sizes.get(ci, 0), st, rn) for ci, (st, rn) in active_stages.items()]
+        busy["pct"] = plain_progress_pct(
+            busy["done"], busy["total"], active_prog,
+            has_reviewer=bool(reviewer), prev_pct=int(busy.get("pct") or 0),
+        )
+        busy["t"] = time.time()
         save_json(busy_f, busy)
 
-    def _set_stage(cidx: int, stage: str) -> None:
+    def _set_stage(cidx: int, stage: str, rnd: int = 0) -> None:
         with state_lock:
-            active_stages[cidx] = stage
+            active_stages[cidx] = (stage, rnd)
             _save_busy_locked()
 
     def _process_chunk(cidx: int, chunk: list) -> None:
@@ -774,7 +817,7 @@ def generate_plain(
                 shown_map = {k: _shown_under_plain(k, by_key[k][3], pmap, items_snap, texts) for k in by_key}
                 pieces = [{"key": k, "kind": by_key[k][1], "record": by_key[k][2], "shown_under": shown_map[k],
                            **({"earlier": texts[k], "notes": notes[k]} if k in notes else {})} for k in want]
-                _set_stage(cidx, "rewriting" if rnd else "writing")
+                _set_stage(cidx, "rewriting" if rnd else "writing", rnd)
                 pieces_json = "\n## Pieces\n```json\n" + json.dumps(pieces, ensure_ascii=False, indent=1) + "\n```\n"
                 full_prompt = prules["writer"] + (REWRITE_NOTE if rnd else "") + ctx + pieces_json
                 if rnd and writer_sid:
@@ -815,7 +858,7 @@ def generate_plain(
                         "key": k, "kind": by_key[k][1], "record": by_key[k][2], "shown_under": shown_map[k],
                         "earlier": texts[k], "notes": " ".join(lint_by_key[k]["failures"][:4]),
                     } for k in lint_bad]
-                    _set_stage(cidx, "fixing_lint")
+                    _set_stage(cidx, "fixing_lint", rnd)
                     fx_json = "\n## Pieces\n```json\n" + json.dumps(fix_pieces, ensure_ascii=False, indent=1) + "\n```\n"
                     full_fx_prompt = prules["writer"] + LINT_FIX_NOTE + ctx + fx_json
                     delta_fx_prompt = (
@@ -854,7 +897,7 @@ def generate_plain(
                 cold_map = {}
                 # Blind cold read runs strictly fresh on round 0; revision rounds verify targeted fixes in reviewer session
                 if cold_on and rnd == 0:
-                    _set_stage(cidx, "cold_reading")
+                    _set_stage(cidx, "cold_reading", rnd)
                     cold_map = _cold_read_plain_chunk(
                         ask, by_key, texts, shown_map, all_terms, reviewer, prules["cold_read"],
                         env, on_proc, stopped, call,
@@ -862,7 +905,7 @@ def generate_plain(
                     if stopped():
                         chunk_err = "Stopped."
                         break
-                _set_stage(cidx, "reviewing")
+                _set_stage(cidx, "reviewing", rnd)
                 pieces = [{
                     "key": k, "kind": by_key[k][1], "shown_under": shown_map[k], "plain": texts[k],
                     "record": by_key[k][2],
@@ -1058,7 +1101,7 @@ def plain_view(repo: Path, rv: dict) -> dict:
     writer, reviewer = plain_models()
     return {
         "items": items, "stale": stale,
-        "busy": {k: busy.get(k) for k in ("done", "total", "stage", "model", "reviewer", "scope", "active_chunks", "chunks_done", "chunks_total", "t")} if busy else None,
+        "busy": {k: busy.get(k) for k in ("done", "total", "stage", "pct", "started_at", "model", "reviewer", "scope", "active_chunks", "chunks_done", "chunks_total", "t")} if busy else None,
         "last_error": store.get("last_error", ""), "auto": read_live_plain_settings(),
         "model_ok": bool(writer),
         "model_configured": w_cfg, "model_effective": (writer["name"] if writer else w_eff),

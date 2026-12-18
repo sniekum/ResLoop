@@ -7,7 +7,7 @@
 ### 1. Mission & Story Standard
 - **Tell one clear story in plain words — never a lab log.** Write for two readers: the operator checking in between other work, and a smart newcomer from an adjacent field reading the deck with no presenter. Write slide wording from `slides/inputs.md` (the checked plain-language packet) and `slides/story.md` (the story contract). Use `CLAIMS.md`, `results.jsonl`, and `changes.md` only to verify exact numbers or details.
 - **Follow the story contract and storyline.** Every slide must serve a spine beat or a key finding in `story.md` and match its entry (including `data-slide-id`) in `storyline.json`. A slide serving neither is a tangent — cut it or move engineering minutiae to the Appendix.
-- **Teach before you report.** Introduce the problem, acceptance bar, concrete running examples, and key concepts *before* using them in results. Follow the `Terms` decisions in `story.md` (*teach* once on first use, *replace* with a plain phrase, or *cut*). Never coin hyphenated shorthand or internal phrases.
+- **Teach before you report — and make every slide self-contained.** Introduce the problem, acceptance bar, concrete running examples, and key concepts *before* using them in results. Follow the `Terms` decisions in `story.md` (*teach* once on first use, *replace* with a plain phrase, or *cut*). Never coin hyphenated shorthand or internal phrases. **Clarity and real understanding always beat bare minimalism:** never strip out a needed definition, cause-and-effect link, or operational intuition just to keep a slide short. A reader with no presenter should understand *what* each key idea means, *how* it works, and *why* it matters from the slide itself.
 - **Keep the deck breathable.** Aim for **12–18 crisp slides** early on and **20–32 slides** in a mature project. Give each mechanism step, key finding, or failure diagnosis its own uncrowded slide; the Milestones tab and Research Feed hold the full ledger.
 
 ### 2. Required Slide Categories & Section Transitions
@@ -20,12 +20,16 @@ Every `<section class="slide">` MUST carry `data-section` and `data-slide-id`. U
    - **Concrete Running Examples:** the 1–2 vivid examples from `OBJECTIVE.md` used throughout the deck.
    - **Executive Snapshot** *(optional for larger decks)*: calm one-slide summary of the main point and where the project stands today.
 
-2. **`data-section="method"` — Technical Explanations** *(teal accent; changes rarely, teaching order verified)*
+2. **`data-section="method"` — Technical Explanations** *(teal accent; changes rarely, teaching order verified, detailed enough to truly understand the approach)*
    - **Section Divider** announcing what this section teaches in 3–4 short signposts.
-   - **Anatomy & Key Vocabulary Diagram:** one inline SVG naming parts and terms before they appear elsewhere.
-   - **Whole-Pipeline Overview:** one `.flow` diagram showing inputs → stages → outputs.
-   - **One-Step-Per-Slide Walkthrough:** one slide per major step with a `.steps` progress strip, plain explanation (math only where it clarifies), and a plum `.callout` (`Running example`) tracing the same concrete example.
-   - **Comparison Table** *(when needed)*: compact side-by-side "At a Glance" slide when two stages or metrics could be confused.
+   - **Anatomy & Key Vocabulary Diagram:** one inline SVG naming parts, signals, and pathways, paired with plain definitions before they appear elsewhere.
+   - **Whole-Pipeline Overview:** one `.flow` diagram showing what goes in, each processing stage, what comes out, and when the method declines or stops.
+   - **Detailed Step-by-Step Walkthrough (one slide per major step; split a complex step across two slides if needed):** Give an adjacent-field reader a genuine high-level grasp of how the approach works — never reduce a step to three vague bullets. On each step slide, include a `.steps` progress strip and clearly cover:
+     1. **Definitions on the slide:** define every central concept, operational term, or symbol used in that step (e.g., what a "direction", "share carried", "steady swap", or "scale" actually means in concrete terms).
+     2. **Inputs, mechanism, and intuition:** what goes into the step, the concrete operation it performs, and *why* that operation works (or what pitfall it guards against).
+     3. **Measured vs. fitted vs. predicted (especially on formula or rule slides):** clearly distinguish what is read off the model, what parameters are fitted on training data, what is independently predicted on unseen tests, and what each term represents.
+     4. **Pass/fail bar and running example:** state what makes the step pass vs. fail or decline, and include a plum `.callout` (`Running example`) tracing the concrete running example through this exact step.
+   - **Comparison Table** *(when needed)*: compact side-by-side "At a Glance" slide when two stages, rules, or metrics could be confused.
 
 3. **`data-section="progress"` — Progress & Experiments** *(sage accent; organized by findings, not chronologically)*
    - **Section Divider** introducing the empirical findings.
@@ -48,12 +52,13 @@ Every `<section class="slide">` MUST carry `data-section` and `data-slide-id`. U
 - **Assertion headlines, parallel grammar, title-only test:** Every content headline states a claim the reader can agree or disagree with (never a topic label like *"Rank Results"*). Use specific nouns, active verbs, and consistent grammar across peer slides in a section. Add a one-line `<p class="sub">` answering "so what?".
 - **Match claim status firmness:** State `supported` claims directly; qualify `proposed` claims as early/unchecked; frame `contested` claims as open questions stating what would settle them; mention `refuted`/`retracted` claims only under what didn't work and why.
 - **One idea per slide, shown visually:** Prefer a diagram, `.flow`, `.poe`, `.traj`, `.meter`, `.stats`, or 2–3 contrasting `.card`s over bare bullets. Never exceed three columns or write a slide of bare bullets.
+- **Substantive, self-contained prose:** Flesh out each slide's main point enough that a reader truly understands *what* happened and *why* it matters — don't leave a slide as two bare stat boxes or cryptic half-sentences with undefined terms. Define non-obvious ideas where they first appear, and keep visual structure (cards, flows, callouts, diagrams) doing the organizing so richer explanations stay easy to scan.
 - **Zero internal loop jargon:** Never write team codes, directive/plan/checkpoint/question/proposal IDs (`t1`, `D003`, `c35`, `q13`, `mp3`), raw file paths, commit hashes, or `snake_case` identifiers.
-- **Only the 2–4 decisive numbers per slide:** Pair every number with its baseline or target bar (`97% vs. 80% bar`). Ban parenthetical stat dumps.
+- **Decisive numbers with context (no stat dumps):** Keep only the numbers that earn their place — typically **2–6 decisive numbers** per slide, each paired with its baseline, target bar, or plain meaning (`97% vs. 80% bar`). Ban parenthetical stat dumps, and never awkwardly spell numbers out as words just to dodge a counter.
 - **Selective claim links:** Link at most **1–2 decisive claims per slide** (`<a href="#claim-...">`). No inline chip/badge spam.
 - **Semantic colors:** `navy` (Main Story / structure), `teal` (Technical Explanations / method), `sage` (Progress / supported), `amber` (Upcoming / caution / open), `crimson` (failure / contested / surprise), `plum` (running examples), `slate` (baselines / Appendix).
 - **Drawings & figures:** label elements directly, mark targets with labeled dashed lines, keep labels ≥ 13px and non-overlapping, and start illustrative captions with `"Schematic of…"`. Reuse strong repo figures when available.
-- **Density & fit:** aim for **50–105 words per content slide** (hard cap 125 words). Never crowd a 1280×720 page — split into two clean slides rather than shrinking text.
+- **Density & fit:** Aim for **~80–160 words** on Main Story / Progress / Upcoming content slides (hard cap 215) and **~100–210 words** on Technical Explanations (`method`) slides (hard cap 270) — structured in cards, flows, diagrams, and callouts so everything breathes cleanly on a 1280×720 page without shrinking text. Split into two slides rather than crowding one page, and never starve a slide down to a sparse skeleton that hides the idea.
 
 ### 4. Stability, Updates & Requests
 - **Keep slide ids stable and leave unchanged slides untouched.** Only edit slides whose storyline entry, findings, or evidence actually changed. Avoid cosmetic rewording across untouched slides.

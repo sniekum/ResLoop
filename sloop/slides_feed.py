@@ -330,9 +330,11 @@ Check the deck strictly against these four standards:
    Experiments, Upcoming Work, optional Appendix), with a divider slide where the category changes?
 3. **Accuracy & candor against the record:** Do headline numbers, baselines/targets, claim statuses, caveats, and
    unresolved snags or overruled concerns match `research/` and `.herdr-loop/results.jsonl` faithfully?
-4. **Anti-clutter, plain language & 1280×720 fit:** No internal loop jargon (`t1`, `D003`, raw step/file IDs), no
-   parenthetical stat dumps, no inline claim-pill spam, takeaway titles (not generic labels), and uncrowded slides
-   (~50–125 words per content slide, no bare bullet walls).
+4. **Substance, plain language & 1280×720 fit:** No internal loop jargon (`t1`, `D003`, raw step/file IDs), no
+   parenthetical stat dumps, no inline claim-pill spam, takeaway titles (not generic labels), and well-structured
+   slides that explain their ideas clearly without feeling sparse or overcrowded (~80–160 words for summary/result
+   slides, ~100–210 words for Technical Explanations so key definitions, inputs/outputs, and mechanisms are truly
+   intelligible; no bare bullet walls).
 
 If the researcher requested a specific change, verify the deck actually fulfilled it.
 
@@ -700,6 +702,80 @@ def review_slides_deck(
     return rev, ""
 
 
+def slides_progress(
+    stage: str,
+    *,
+    two_stage: bool = True,
+    has_reviewer: bool = True,
+    cold_on: bool = True,
+    rnd: int = 0,
+    prev_pct: int = 0,
+) -> dict:
+    """Compute a monotonic stage progress snapshot for Overview Slides generation (standalone and live loop)."""
+    st = str(stage or "writing").strip().lower()
+    r = int(rnd or 0)
+    if two_stage:
+        base = [("storyline", "Plan")]
+        if has_reviewer:
+            base.append(("critiquing", "Critique"))
+        base.append(("writing", "Write"))
+    else:
+        base = [("writing", "Update")]
+        if st == "critiquing":
+            base.append(("critiquing", "Critique"))
+    if st == "fixing_lint":
+        base.append(("fixing_lint", "Fix checks"))
+    if has_reviewer:
+        if r >= 2 or st == "revising":
+            rev_n = r if st == "revising" else max(1, r - 1)
+            base.append(("revising", f"Revise {rev_n}" if rev_n > 1 else "Revise"))
+        if cold_on:
+            base.append(("cold_reading", "Cold read"))
+        base.append(("reviewing", "Review"))
+
+    # Compute honest monotonic percentage across stages and revision rounds
+    if st == "queued":
+        raw_pct = 5
+    elif not has_reviewer:
+        raw_pct = {"storyline": 30, "writing": 72 if two_stage else 55, "fixing_lint": 88}.get(st, 55)
+    elif r >= 2 and st in ("cold_reading", "reviewing"):
+        if r == 2:
+            raw_pct = 90 if st == "cold_reading" else 93
+        else:
+            raw_pct = 96 if st == "cold_reading" else 98
+    elif st == "revising":
+        raw_pct = 86 if r <= 1 else 95
+    elif two_stage:
+        raw_pct = {
+            "storyline": 12, "critiquing": 28, "writing": 46, "fixing_lint": 58,
+            "cold_reading": 68, "reviewing": 82 if cold_on else 78,
+        }.get(st, 46)
+    else:
+        raw_pct = {
+            "writing": 25, "critiquing": 42, "fixing_lint": 50,
+            "cold_reading": 64, "reviewing": 82 if cold_on else 76,
+        }.get(st, 25)
+    pct = max(int(prev_pct or 0), min(98, raw_pct))
+
+    # Mark each step done / active / pending
+    keys = [k for k, _ in base]
+    if st == "queued":
+        cur_pos = -1
+    elif st in keys:
+        cur_pos = keys.index(st)
+    else:
+        cur_pos = 0
+    steps = []
+    for i, (k, lbl) in enumerate(base):
+        state = "done" if (cur_pos >= 0 and i < cur_pos) else "active" if i == cur_pos else "pending"
+        steps.append({"key": k, "label": lbl, "state": state})
+    return {
+        "stage": st, "round": r, "pct": pct,
+        "two_stage": bool(two_stage), "has_reviewer": bool(has_reviewer), "cold_on": bool(cold_on),
+        "steps": steps, "step_idx": (cur_pos + 1) if cur_pos >= 0 else 0, "step_total": len(steps),
+    }
+
+
 def run_slides_pipeline(
     repo: Path,
     *,
@@ -762,9 +838,23 @@ def run_slides_pipeline(
     results = jsonl_dicts(p.results) if story_on else []
     stopped = lambda: bool(is_stopped and is_stopped())  # noqa: E731
 
+    cold_on = bool(getattr(cfg, "SLIDES_COLD_READ", True))
+    started_at = float(rj.get("started_at") or time.time())
+    max_pct = int(rj.get("pct") or 0)
+
     def stage(name: str, rev_name: str = "", rnd: int = 0) -> None:
+        nonlocal max_pct
+        info = slides_progress(
+            name, two_stage=two_stage, has_reviewer=bool(reviewer),
+            cold_on=cold_on, rnd=rnd, prev_pct=max_pct,
+        )
+        max_pct = info["pct"]
+        info["started_at"] = started_at
         if on_stage:
-            on_stage(name, rev_name, rnd)
+            try:
+                on_stage(name, rev_name, rnd, info)
+            except TypeError:
+                on_stage(name, rev_name, rnd)
 
     stage_order = {"init": 0, "story_done": 1, "html_done": 2, "lint_done": 3, "revise_done": 4}
     draft_f = p.slides / "draft.html"
@@ -783,7 +873,6 @@ def run_slides_pipeline(
         stage_done = "story_done" if (two_stage and load_storyline(root).get("slides")) else "init"
     start_rnd = int(rj.get("next_review_round") or 0) if stage_done in ("lint_done", "revise_done") else 0
     next_review_rnd = start_rnd
-    started_at = float(rj.get("started_at") or time.time())
     auto_resumes = int(rj.get("auto_resumes") or 0)
     keep_for_resume = False
 
@@ -799,7 +888,7 @@ def run_slides_pipeline(
         save_json(slides_job_file(root), {
             "pid": os.getpid() if pid_val is None else pid_val,
             "started_at": started_at, "updated_at": time.time(),
-            "stage_done": done_name, "next_review_round": next_review_rnd,
+            "stage_done": done_name, "next_review_round": next_review_rnd, "pct": max_pct,
             "rebuild": bool(rebuild), "two_stage": bool(two_stage),
             "requests": list(requests), "reasons": list(reasons),
             "model_override": model_override, "writer_name": writer_name,
@@ -901,7 +990,6 @@ def run_slides_pipeline(
                 save_checkpoint("lint_done", 0)
 
         # Stage 3: independent two-call review (cold read + accuracy check) and revision loop
-        cold_on = bool(getattr(cfg, "SLIDES_COLD_READ", True))
         if reviewer and not stopped():
             for rnd in range(start_rnd, SLIDES_REWRITES + 1):
                 if stopped():
@@ -1320,12 +1408,15 @@ def generate_slides(
         cand = extract_slides_html(text) if text else ""
         return cand, (_extract_slides_note(text) if cand else ""), err
 
-    def on_stage(st_name: str, rev_name: str, rnd: int) -> None:
-        save_json(busy_f, {
+    def on_stage(st_name: str, rev_name: str, rnd: int, info: dict = None) -> None:
+        data = {
             "pid": os.getpid(), "t": time.time(), "model": chosen["name"],
             "reviewer": rev_name or (reviewer or {}).get("name", ""),
             "trigger": trigger, "stage": st_name, "round": rnd,
-        })
+        }
+        if isinstance(info, dict):
+            data.update({k: info[k] for k in ("pct", "started_at", "two_stage", "has_reviewer", "cold_on", "steps", "step_idx", "step_total") if k in info})
+        save_json(busy_f, data)
 
     try:
         res = run_slides_pipeline(
@@ -1654,14 +1745,14 @@ html,body{{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 "Avenir
 .sl-frame > section.slide.cover,.sl-frame > section.slide.divider{{padding:0}}
 .sl-frame > section.slide h2{{margin:0;font:700 30px/1.2 "Helvetica Neue",Helvetica,Arial,sans-serif;color:#16324F;border-bottom:2px solid #087F8C;padding-bottom:8px}}
 .sl-frame > section.slide p.sub{{margin:-4px 0 2px;font-size:17px;color:#4A5C6E}}
-.sl-exp-grid{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:auto 0}}
+.sl-exp-grid{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:10px 0 0}}
 .sl-exp-card{{border:1px solid #D2DCE5;border-radius:8px;padding:16px 18px;background:#F4F7FA}}
 .sl-exp-card h3{{margin:0 0 6px;font:700 18px/1.25 "Helvetica Neue",Helvetica,Arial,sans-serif;color:#16324F}}
 .sl-exp-card p,.sl-exp-card ul{{margin:0;font-size:16px;line-height:1.42;color:#1C2833}}
 .sl-exp-card ul{{padding-left:18px}}
 .sl-exp-card li{{margin:5px 0}}
 .sl-exp-note{{padding:12px 16px;border-left:4px solid #087F8C;background:#ECF7F8;border-radius:0 6px 6px 0;font-size:16px;color:#1C2833}}
-.sl-exp-quiz{{margin:auto 0;padding-left:26px;font-size:19px;line-height:1.55;color:#1C2833}}
+.sl-exp-quiz{{margin:10px 0 0;padding-left:26px;font-size:19px;line-height:1.55;color:#1C2833}}
 .sl-exp-quiz li{{margin:10px 0}}
 .sl-foot{{position:absolute;left:28px;right:28px;bottom:14px;display:flex;justify-content:space-between;
   font-size:13px;color:var(--soft);pointer-events:none}}

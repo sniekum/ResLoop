@@ -48,7 +48,7 @@ You are critiquing the headlines-only storyline for an Overview Slides research 
 
 Evaluate the storyline strictly against the story contract and these five standards:
 1. **Main point & key findings:** Does the storyline clearly deliver the contract's main point and cover every key finding without overlap?
-2. **Section balance & scope:** Is emphasis proportional to the slide budget, and are all out-of-scope / engineering-plumbing items kept out of the main story?
+2. **Section balance & scope:** Is emphasis proportional to the slide budget, does Technical Explanations give enough dedicated slides for each core mechanism step and key concept to be explained concretely before results use them, and are out-of-scope / engineering-plumbing items kept out of the main story?
 3. **Narrative flow & transitions:** Does the storyline follow the spine and does each slide motivate the next without abrupt jumps?
 4. **No redundancy or chronological clutter:** Are Progress slides organized by findings (not experiment-by-experiment in time order), with no repeated slides?
 5. **Title-only test:** Read ONLY the slide headlines from Slide 1 to the end (ignoring slide bodies). Does the sequence of headlines tell one clear, persuasive research story?

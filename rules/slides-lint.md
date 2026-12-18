@@ -3,10 +3,14 @@
      blader/humanizer (MIT). See rules/THIRD_PARTY.md. -->
 
 ## Thresholds
-- words_low: 50
-- words_high: 105
-- words_cap: 125
-- numbers_max: 4
+- words_low: 65
+- words_high: 165
+- words_cap: 215
+- method_words_low: 90
+- method_words_high: 220
+- method_words_cap: 270
+- numbers_max: 6
+- numbers_fail_max: 10
 - claim_links_max: 2
 - em_dashes_max: 3
 - divider_min_slides: 8

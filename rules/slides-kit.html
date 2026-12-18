@@ -4,7 +4,7 @@
 
   The deck file holds only <section class="slide" data-section="..."> elements. Each is a fixed 1280×720 page:
   a title bar (the <h2>, its category tag from data-section, and its <p class="sub">), the body, and a footer the app
-  adds. The body's blocks are stacked vertically and centered.
+  adds. The body's blocks stack cleanly from the top below the title bar.
 
   Slide categories (REQUIRED data-section attribute on every <section class="slide">):
     data-section="main"      Main Story (navy)             data-section="method"    Technical Explanations (teal)
@@ -137,15 +137,17 @@
 </section>
 
 <!-- STEPS STRIP: where a slide sits in a multi-step method ("done" for earlier steps, "now" for this one).
-     Then the step's detail, often as two cards. -->
+     Technical Explanation slides should be concrete and self-contained: define key concepts, explain inputs/how/why,
+     state the pass/fail bar, and trace the running example in a plum callout. -->
 <section class="slide" data-section="method">
-  <h2>Step 2: Find Where the Count Is Stored</h2>
-  <p class="sub">Search for a few directions inside the layer that carry the count</p>
+  <h2>Step 2: Find the Few Directions in Layer 2 That Carry the Count</h2>
+  <p class="sub">A direction is a fixed weighted pattern across the layer's neurons; we keep the smallest set that transfers the count</p>
   <div class="steps"><span class="done">1. Find the layer</span><span class="now">2. Find the directions</span><span>3. Fit the rule</span><span>4. Test on new cases</span></div>
   <div class="cols">
-    <div class="card teal"><h3>How</h3><ol><li>Collect the layer's activity on pairs of strings that differ only in count.</li><li>Keep the few directions along which those pairs differ most.</li></ol></div>
-    <div class="card sage"><h3>The check</h3><ul><li>Swapping just those directions moves the answer: <strong>94%</strong> of pairs.</li><li>Swapping everything else does not: <strong>3%</strong>.</li></ul></div>
+    <div class="card teal"><h3>How it works</h3><ol><li><strong>Input:</strong> layer-2 activations from pairs of strings that differ only in how many <em>a</em>'s appear.</li><li><strong>Split the vector:</strong> project each layer-2 output onto 1, 2, or 4 candidate directions (the part along them vs. the perpendicular remainder).</li><li><strong>Swap only one piece:</strong> copy the donor's coordinates along those directions into the base run, leaving the rest unchanged.</li></ol></div>
+    <div class="card sage"><h3>Pass / fail criteria</h3><ul><li><strong>Carries the effect:</strong> swapping only those directions produces at least <strong>90%</strong> of a full-layer swap's shift (hits <strong>94%</strong> here).</li><li><strong>Leaves the rest clean:</strong> swapping only the perpendicular remainder moves the answer under <strong>10%</strong> (<strong>3%</strong> here), proving the count isn't smeared elsewhere.</li><li><strong>Decline rule:</strong> if no set up to 4 directions beats random directions of the same size, stop and report no explanation.</li></ul></div>
   </div>
+  <div class="callout"><span class="pill plum">Running example</span>Copying only those 2 directions from <em>“a b b b”</em> (count 1) into <em>“a a b a”</em> (count 3) shifts the output from 3 to 1; copying every other coordinate leaves the output at 3.</div>
 </section>
 
 <!-- BIG NUMBERS (stats) and BARS AGAINST A TARGET (meters). A meter's --v is the value and --t the target line,

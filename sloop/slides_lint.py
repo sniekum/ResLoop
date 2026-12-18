@@ -3,11 +3,12 @@
 `lint_deck()` measures each slide against the deck's rules:
 - Failures (blocking in the pipeline after Phase 3 tuning): structure (cover first, `data-section` everywhere,
   divider at category changes on multi-section decks, unique titles & `data-slide-id` matching `storyline.json`),
-  hard word cap (>125), dense numbers (>4) in Main Story and Technical Explanations, internal IDs, undefined
-  acronyms/hyphenated compounds in Main Story and Technical Explanations, and concept teaching order.
-- Warnings (advisory): word count outside 50–105, >4 numbers in Progress/Upcoming/Appendix, >2 claim links,
-  undefined terms outside the first two sections, untraced numbers, unqualified proposed/contested headlines,
-  filler/AI-tell phrases, and wording-only churn (>1/3 of changed slides).
+  section-aware hard word cap (>215 normally, >270 in Technical Explanations / Appendix), raw stat dumps (>10 numbers)
+  in Main Story and Technical Explanations, internal IDs, undefined acronyms/hyphenated compounds in Main Story and
+  Technical Explanations, and concept teaching order.
+- Warnings (advisory): sparse or wordy slides (outside 65–165 normally, 90–220 in Technical Explanations), >6 numbers,
+  >2 claim links, undefined terms outside the first two sections, untraced numbers, unqualified proposed/contested
+  headlines, filler/AI-tell phrases, and wording-only churn (>1/3 of changed slides).
 
 Thresholds, allowed terms/acronyms, and filler phrases can be edited in `rules/slides-lint.md`.
 `deck_text()` is the deck as plain text, slide by slide, for the cold reader and accuracy reviewer."""
@@ -22,12 +23,13 @@ from pathlib import Path
 from .prompts import rules_dir
 from .util import heading_body, read_text
 
-WORDS_LOW, WORDS_HIGH, WORDS_CAP = 50, 105, 125   # rules/reporter.md: 50 to 105 words per content slide, cap ~125
-NUMBERS_MAX = 4                                    # rules/reporter.md: only the 2 to 4 decisive numbers
-CLAIM_LINKS_MAX = 2                                # rules/reporter.md: at most 1–2 claim links per slide
+WORDS_LOW, WORDS_HIGH, WORDS_CAP = 65, 165, 215               # Main/Progress/Upcoming content slides
+METHOD_WORDS_LOW, METHOD_WORDS_HIGH, METHOD_WORDS_CAP = 90, 220, 270   # Technical Explanations (richer structured detail)
+NUMBERS_MAX, NUMBERS_FAIL_MAX = 6, 10                         # warn above 6; block raw stat dumps (>10) in main/method
+CLAIM_LINKS_MAX = 2                                           # rules/reporter.md: at most 1–2 claim links per slide
 EM_DASHES_MAX = 3
-DIVIDER_MIN_SLIDES = 8                             # small starter decks (<8 slides) warn rather than fail on dividers
-MAX_WARNINGS = 25                                  # kept per version in versions.jsonl
+DIVIDER_MIN_SLIDES = 8                                        # small starter decks (<8 slides) warn rather than fail on dividers
+MAX_WARNINGS = 25                                             # kept per version in versions.jsonl
 
 SECTION_RE = re.compile(r"<section\b([^>]*)>(.*?)</section\s*>", re.S | re.I)
 _ATTR_RE = r"""\b{}\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"""
@@ -137,7 +139,8 @@ def load_lint_rules() -> dict:
     """Load editable thresholds, allowed terms/acronyms, and filler phrases from `rules/slides-lint.md`."""
     cfg_d = {
         "words_low": WORDS_LOW, "words_high": WORDS_HIGH, "words_cap": WORDS_CAP,
-        "numbers_max": NUMBERS_MAX, "claim_links_max": CLAIM_LINKS_MAX,
+        "method_words_low": METHOD_WORDS_LOW, "method_words_high": METHOD_WORDS_HIGH, "method_words_cap": METHOD_WORDS_CAP,
+        "numbers_max": NUMBERS_MAX, "numbers_fail_max": NUMBERS_FAIL_MAX, "claim_links_max": CLAIM_LINKS_MAX,
         "em_dashes_max": EM_DASHES_MAX, "divider_min_slides": DIVIDER_MIN_SLIDES,
         "acronyms": set(_DEFAULT_ACRONYMS),
         "hyphens": set(_DEFAULT_HYPHENS),
@@ -576,7 +579,9 @@ def lint_deck(
 
     rules = load_lint_rules()
     w_low, w_high, w_cap = rules["words_low"], rules["words_high"], rules["words_cap"]
-    n_max, c_max, div_min = rules["numbers_max"], rules["claim_links_max"], rules["divider_min_slides"]
+    mw_low, mw_high, mw_cap = rules["method_words_low"], rules["method_words_high"], rules["method_words_cap"]
+    n_max, n_fail_max = rules["numbers_max"], rules["numbers_fail_max"]
+    c_max, div_min = rules["claim_links_max"], rules["divider_min_slides"]
 
     slides = parse_slides(deck_html)
     items, stats = [], []
@@ -619,19 +624,35 @@ def lint_deck(
         text = _visible(s)
         words, nums = count_words(" ".join([text, *s["steps"]])), find_numbers(text)
         ids = find_ids(" ".join([text, *s["steps"], *s["labels"]]))
-        stats.append({"words": words, "numbers": len(nums), "kind": s["kind"]})
+        if key == "method":
+            s_low, s_high, s_cap = mw_low, mw_high, mw_cap
+        elif key == "appendix":
+            s_low, s_high, s_cap = w_low, mw_high, mw_cap
+        else:
+            s_low, s_high, s_cap = w_low, w_high, w_cap
+        stats.append({
+            "words": words, "numbers": len(nums), "kind": s["kind"],
+            "over_cap": bool(s["kind"] == "content" and words > s_cap),
+        })
         if s["kind"] == "content":
             drawn = bool(s["labels"] or s["images"])
-            if words > w_cap:
-                add(s, "words", f"{words} words, over the {w_cap}-word cap: split it into two slides.", "fail")
-            elif words > w_high:
-                add(s, "words", f"{words} words (aim for {w_low}–{w_high}).", "warn")
-            elif words < w_low and not drawn:
-                add(s, "words", f"Only {words} words and no drawing or figure (aim for {w_low}–{w_high}).", "warn")
-            if len(nums) > n_max:
-                num_lvl = "fail" if key in ("main", "method") else "warn"
-                add(s, "numbers", f"{len(nums)} numbers (keep the 2–4 decisive ones, each with its baseline): "
-                    f"{_ex(nums, 5)}.", num_lvl)
+            if words > s_cap:
+                add(s, "words", f"{words} words, over the {s_cap}-word cap: split it into two slides.", "fail")
+            elif words > s_high:
+                add(s, "words", f"{words} words (aim for {s_low}–{s_high}).", "warn")
+            elif words < s_low and not drawn:
+                if key == "method":
+                    add(s, "words", f"Only {words} words on a Technical Explanations slide (aim for {s_low}–{s_high} "
+                        "so definitions, mechanism, and pass/fail checks are clear).", "warn")
+                else:
+                    add(s, "words", f"Only {words} words and no drawing or figure (aim for {s_low}–{s_high}; "
+                        "flesh out key definitions or why it matters).", "warn")
+            if len(nums) > n_fail_max and key in ("main", "method"):
+                add(s, "numbers", f"{len(nums)} numbers (stat dump; keep the decisive ones with baselines): "
+                    f"{_ex(nums, 5)}.", "fail")
+            elif len(nums) > n_max:
+                add(s, "numbers", f"{len(nums)} numbers (aim for ≤{n_max} decisive ones, each with its baseline): "
+                    f"{_ex(nums, 5)}.", "warn")
         if s["claim_links"] > c_max:
             add(s, "claims", f"{s['claim_links']} claim links (at most {c_max}; the Explorer holds the rest).", "warn")
         if ids:
@@ -672,7 +693,7 @@ def lint_deck(
         "slides": len(slides), "content": len(content),
         "failures": len(failures),
         "over_numbers": per["numbers"], "words": per["words"],
-        "over_cap": sum(1 for x in content if x["words"] > w_cap),
+        "over_cap": sum(1 for x in content if x.get("over_cap")),
         "ids": per["ids"], "claims": per["claims"],
         "terms": per["terms"], "teaching": len([w for w in items if w["check"] == "teaching"]),
         "untraced": per["untraced"], "firmness": per["firmness"], "filler": per["filler"],
@@ -711,7 +732,7 @@ def lint_summary(lint: dict) -> str:
     add(c.get("ids"), "slide with internal names", "slides with internal names")
     add(c.get("terms"), "slide with undefined terms", "slides with undefined terms")
     add(c.get("over_numbers"), f"slide with more than {NUMBERS_MAX} numbers", f"slides with more than {NUMBERS_MAX} numbers")
-    add(c.get("over_cap"), f"slide over {WORDS_CAP} words", f"slides over {WORDS_CAP} words")
+    add(c.get("over_cap"), "slide over the word cap", "slides over the word cap")
     add(c.get("firmness"), "slide overstating a proposed/contested claim", "slides overstating proposed/contested claims")
     add(c.get("untraced"), "slide with untraced numbers", "slides with untraced numbers")
     add(c.get("claims"), "slide with too many claim links", "slides with too many claim links")

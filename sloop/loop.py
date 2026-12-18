@@ -120,6 +120,7 @@ class Loop(CardsMixin):
         self.blocked: set = set()           # agents waiting on an approval in their terminal
         self.deck_wake, self.deck_busy = threading.Event(), False
         self.deck_stage, self.deck_reviewer = "", ""
+        self.deck_progress: dict = {}
         self.parked: dict = {}
         self.threads: dict = {}
         self.pool = cf.ThreadPoolExecutor(max_workers=16)
@@ -1674,6 +1675,7 @@ class Loop(CardsMixin):
                 self.deck_busy = True
                 self.deck_stage = "writing"
                 self.deck_reviewer = ""
+                self.deck_progress = {}
                 self.save()
             try:
                 self.update_slides(reqs)
@@ -1685,6 +1687,7 @@ class Loop(CardsMixin):
                     self.deck_busy = False
                     self.deck_stage = ""
                     self.deck_reviewer = ""
+                    self.deck_progress = {}
                     self.save()
 
     def deck_changes(self, since: float) -> str:
@@ -1797,11 +1800,13 @@ class Loop(CardsMixin):
                     self.save()
         reviewer, _, _ = slides_reviewer_model(a.kind)
 
-        def on_stage(stage_name: str, rev_name: str, rnd: int) -> None:
+        def on_stage(stage_name: str, rev_name: str, rnd: int, info: dict = None) -> None:
             with self.lock:
                 self.deck_stage = stage_name
                 if rev_name:
                     self.deck_reviewer = rev_name
+                if isinstance(info, dict):
+                    self.deck_progress = dict(info)
                 self.save()
 
         def story_step(ctx: dict) -> None:
@@ -3210,9 +3215,12 @@ class Loop(CardsMixin):
             s["queued"] = [{"agent": self.agents[aid].label, "n": i + 1, "text": t}
                            for aid, ts in self.st["tells"].items() if aid in self.agents for i, t in enumerate(ts)]
             s["blocked"] = sorted(self.blocked)
-            s["slides"] = {"busy": self.deck_busy, "stage": self.deck_stage, "reviewer": self.deck_reviewer,
-                           "queued": len(self.st.get("deck_requests", [])),
-                           "requests": [r["request"] for r in self.st.get("deck_requests", []) if r.get("request")]}
+            s["slides"] = {
+                "busy": self.deck_busy, "stage": self.deck_stage, "reviewer": self.deck_reviewer,
+                "queued": len(self.st.get("deck_requests", [])),
+                "requests": [r["request"] for r in self.st.get("deck_requests", []) if r.get("request")],
+                **({k: self.deck_progress[k] for k in ("pct", "started_at", "round", "two_stage", "has_reviewer", "cold_on", "steps", "step_idx", "step_total") if k in self.deck_progress} if self.deck_busy and self.deck_progress else {}),
+            }
         return s
 
     def request_context(self, q: dict) -> dict:

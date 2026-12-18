@@ -128,15 +128,28 @@ function plainBar() {
   const P = XP.plain;
   if (!P || SNAP) return "";
   if (P.busy) {
-    const stLbl = P.busy.stage === "fixing_lint" ? "checking plain language"
-      : P.busy.stage === "cold_reading" ? "cold-reading"
-      : P.busy.stage === "reviewing" ? "reviewing"
-      : P.busy.stage === "rewriting" ? "revising"
-      : P.busy.stage === "writing" ? "writing" : "";
+    const stLbl = P.busy.stage === "fixing_lint" ? "Checking plain language"
+      : P.busy.stage === "cold_reading" ? "Cold-reading"
+      : P.busy.stage === "reviewing" ? "Reviewing"
+      : P.busy.stage === "rewriting" ? "Revising"
+      : P.busy.stage === "writing" ? "Writing" : "";
     const who = P.busy.scope ? `Rewriting ${P.busy.scope}` : "Rewriting summaries";
-    const par = (P.busy.active_chunks || 0) > 1 ? ` · ${P.busy.active_chunks} chunks in parallel` : "";
-    const prog = P.busy.total ? ` (${P.busy.done} of ${P.busy.total}${par}${stLbl ? ", " + stLbl : ""})` : "";
-    return `<div class="plbar plbar-busy"><span class="dot working"></span><span>${esc(who)}${esc(prog)}…</span><button type="button" class="quiet" data-plain="stop">Stop</button></div>`;
+    const countTxt = P.busy.total ? `${P.busy.done} of ${P.busy.total} summaries` : "";
+    const par = (P.busy.active_chunks || 0) > 1 ? `${P.busy.active_chunks} chunks in parallel` : "";
+    const activeModel = (P.busy.stage === "cold_reading" || P.busy.stage === "reviewing") && P.busy.reviewer ? P.busy.reviewer : P.busy.model;
+    const detail = [stLbl, par, activeModel].filter(Boolean).join(" · ");
+    const pct = P.busy.pct != null
+      ? P.busy.pct
+      : (P.busy.total ? Math.max(3, Math.min(99, Math.round((P.busy.done / P.busy.total) * 100))) : 5);
+    return `<div class="plbar plbar-busy">
+      <div class="prog-head">
+        <span class="dot working"></span>
+        <span class="prog-head-title">${esc(who)}</span>
+        ${countTxt ? `<span class="prog-head-count">${esc(countTxt)}</span>` : ""}
+        <button type="button" class="quiet" data-plain="stop">Stop</button>
+      </div>
+      ${progressBarHtml({pct, ariaLabel: "Milestones plain-language progress", detail, startedAt: P.busy.started_at || P.busy.t || 0})}
+    </div>`;
   }
   const hasAny = !!Object.keys(P.items || {}).length;
   const status = !hasAny ? `<span class="plbar-note">Not written yet</span>` : "";
@@ -553,4 +566,4 @@ document.addEventListener("click", async (e) => {
     loadExplorer(true);
   }
 });
-setInterval(() => { if (VIEW === "explorer" && !window.SSE_OK) loadExplorer(); }, 4000);
+setInterval(() => { if (VIEW === "explorer" && (!window.SSE_OK || (XP && XP.plain && XP.plain.busy))) loadExplorer(); }, 3000);

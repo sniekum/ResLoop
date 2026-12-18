@@ -629,11 +629,35 @@ ul.now{list-style:none;margin:4px 0 0;padding:0}ul.now li{padding:4px 0}
 .pl-doubt-row{margin-top:4px}
 .pl-doubt{font-size:12px;color:var(--wait);text-decoration:underline dotted;cursor:help}
 .plbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px;color:var(--soft);padding:7px 11px;margin:0 0 14px;border:1px solid var(--rule);border-radius:8px;background:var(--sheet)}
-.plbar.plbar-busy{border-style:dashed}
+.plbar.plbar-busy{border-style:dashed;color:var(--ink)}
 .plbar-note{font-size:12.5px;color:var(--soft)}
 .plbar-acts{margin-left:auto;display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
 .plbar-acts button{font-size:12.5px;padding:3px 10px}
 .plbar-err{flex:1 0 100%;font-size:12.5px;color:var(--bad)}
+.prog-head{display:flex;align-items:center;gap:8px;flex:1 0 100%;min-width:0}
+.prog-head-title{font-weight:600;color:var(--ink)}
+.prog-head-count{color:var(--soft);font-variant-numeric:tabular-nums}
+.prog-head button{margin-left:auto;font-size:12.5px;padding:3px 10px}
+.prog-wrap{flex:1 0 100%;display:flex;flex-direction:column;gap:5px;min-width:0}
+.prog-track{position:relative;height:6px;width:100%;border-radius:999px;overflow:hidden;
+ background:color-mix(in srgb,var(--rule) 55%,var(--paper))}
+.prog-fill{position:relative;height:100%;border-radius:999px;background:var(--work);min-width:4px;
+ transition:width .45s ease;overflow:hidden}
+.prog-fill::after{content:"";position:absolute;inset:0;
+ background:linear-gradient(90deg,transparent 0%,rgba(255,255,255,.32) 50%,transparent 100%);
+ transform:translateX(-100%);animation:prog-sheen 2.1s ease-in-out infinite}
+@keyframes prog-sheen{0%{transform:translateX(-100%)}100%{transform:translateX(140%)}}
+@media (prefers-reduced-motion:reduce){.prog-fill{transition:none}.prog-fill::after{animation:none;display:none}}
+.prog-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--soft)}
+.prog-detail{min-width:0}
+.prog-steps{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.prog-step{color:var(--soft);white-space:nowrap}
+.prog-step.done{color:var(--good)}
+.prog-step.active{color:var(--ink);font-weight:600}
+.prog-sep{opacity:.45}
+.prog-meta{display:inline-flex;align-items:center;gap:8px;margin-left:auto;font-variant-numeric:tabular-nums;white-space:nowrap}
+.prog-pct{font-weight:600;color:var(--ink)}
+.prog-el:empty{display:none}
 .flash{animation:flashbg 1.4s ease-out}
 @keyframes flashbg{0%{background:color-mix(in srgb,var(--hl) 45%,transparent)}100%{background:transparent}}
 

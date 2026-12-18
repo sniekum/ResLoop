@@ -244,24 +244,11 @@ function renderSlides() {
 
   const saStage = SL.busy && SL.busy.stage;
   const loopStage = live && live.stage;
-  const status = saBusy
-    ? (saStage === "storyline" ? `Planning the story${SL.busy.model ? " with " + SL.busy.model : ""}…`
-      : saStage === "critiquing" ? `Critiquing the storyline${SL.busy.reviewer ? " with " + SL.busy.reviewer : ""}…`
-      : saStage === "fixing_lint" ? `Fixing automatic slide checks${SL.busy.model ? " with " + SL.busy.model : ""}…`
-      : saStage === "cold_reading" ? `Cold-reading the slides${SL.busy.reviewer ? " with " + SL.busy.reviewer : ""}…`
-      : saStage === "reviewing" ? `Reviewing the slides${SL.busy.reviewer ? " with " + SL.busy.reviewer : ""}…`
-      : saStage === "revising" ? `Revising the slides${SL.busy.model ? " with " + SL.busy.model : ""}…`
-      : `Regenerating the slides${SL.busy.model ? " with " + SL.busy.model : ""}…`)
-    : loopBusy
-      ? (loopStage === "storyline" ? "Planning the slides story…"
-        : loopStage === "critiquing" ? `Critiquing the storyline${live.reviewer ? " with " + live.reviewer : ""}…`
-        : loopStage === "fixing_lint" ? "Fixing automatic slide checks…"
-        : loopStage === "cold_reading" ? `Cold-reading the slides${live.reviewer ? " with " + live.reviewer : ""}…`
-        : loopStage === "reviewing" ? `Reviewing the slides${live.reviewer ? " with " + live.reviewer : ""}…`
-        : loopStage === "revising" ? "Revising the slides from reviewer feedback…"
-        : "The reporter is updating the slides…")
-    : loopQueued ? "An update is waiting to start."
-    : cur ? `Version ${cur.v}, ${slWhen(cur.t)}${cur.reasons && cur.reasons.length ? ", after " + cur.reasons.join(", ") : ""}` : "";
+  const busyObj = saBusy ? SL.busy : (loopBusy ? live : (loopQueued ? {stage: "queued", pct: 5} : null));
+  const stageFallbackPct = {queued: 5, storyline: 12, critiquing: 28, writing: 46, fixing_lint: 58, cold_reading: 68, reviewing: 82, revising: 88};
+  const status = cur
+    ? `Version ${cur.v}, ${slWhen(cur.t)}${cur.reasons && cur.reasons.length ? ", after " + cur.reasons.join(", ") : ""}${anyBusy ? " · updating…" : ""}`
+    : anyBusy ? (loopQueued && !saBusy && !loopBusy ? "Update queued…" : "Generating slides…") : "";
   const curRev = cur && cur.review;
   const revFlagTip = curRev && curRev.pass === false
     ? [curRev.summary, ...(curRev.issues || []).map(x => `${x.slide}: ${x.problem}`)].filter(Boolean).join(" · ")
@@ -286,30 +273,41 @@ function renderSlides() {
   const revSel = typeof modelSelectHtml === "function"
     ? `<label class="msel-lbl"><span>Reviewer</span>${modelSelectHtml("SLIDES_REVIEW_MODEL", SL.review_configured, {ariaLabel: "Overview Slides reviewer model", autoLabel: "Auto (other provider)"})}</label>`
     : "";
+  const saRnd = (SL.busy && SL.busy.round) || 0;
+  const loopRnd = (live && live.round) || 0;
+  const rndTag = (r, st) => (r >= 2 && (st === "cold_reading" || st === "reviewing")) ? ` · pass ${r}` : (r >= 2 && st === "revising") ? ` ${r}` : "";
   const saStageTxt = !saBusy ? ""
     : saStage === "storyline" ? `Planning story${SL.busy.model ? ` (${esc(SL.busy.model)})` : ""}…`
     : saStage === "critiquing" ? `Critiquing storyline${SL.busy.reviewer ? ` (${esc(SL.busy.reviewer)})` : ""}…`
-    : saStage === "fixing_lint" ? `Fixing checks${SL.busy.model ? ` (${esc(SL.busy.model)})` : ""}…`
-    : saStage === "cold_reading" ? `Cold-reading${SL.busy.reviewer ? ` (${esc(SL.busy.reviewer)})` : ""}…`
-    : saStage === "reviewing" ? `Reviewing${SL.busy.reviewer ? ` (${esc(SL.busy.reviewer)})` : ""}…`
-    : saStage === "revising" ? `Revising${SL.busy.model ? ` (${esc(SL.busy.model)})` : ""}…`
-    : `Regenerating${SL.busy.model ? ` (${esc(SL.busy.model)})` : ""}…`;
+    : saStage === "fixing_lint" ? `Fixing automatic checks${SL.busy.model ? ` (${esc(SL.busy.model)})` : ""}…`
+    : saStage === "cold_reading" ? `Cold-reading${rndTag(saRnd, saStage)}${SL.busy.reviewer ? ` (${esc(SL.busy.reviewer)})` : ""}…`
+    : saStage === "reviewing" ? `Reviewing${rndTag(saRnd, saStage)}${SL.busy.reviewer ? ` (${esc(SL.busy.reviewer)})` : ""}…`
+    : saStage === "revising" ? `Revising${rndTag(saRnd, saStage)}${SL.busy.model ? ` (${esc(SL.busy.model)})` : ""}…`
+    : `Writing slides${SL.busy.model ? ` (${esc(SL.busy.model)})` : ""}…`;
   const loopStageTxt = !(loopBusy || loopQueued) ? ""
     : loopStage === "storyline" ? "Planning story…"
     : loopStage === "critiquing" ? `Critiquing storyline${live.reviewer ? ` (${esc(live.reviewer)})` : ""}…`
-    : loopStage === "fixing_lint" ? "Fixing checks…"
-    : loopStage === "cold_reading" ? `Cold-reading${live.reviewer ? ` (${esc(live.reviewer)})` : ""}…`
-    : loopStage === "reviewing" ? `Reviewing slides${live.reviewer ? ` (${esc(live.reviewer)})` : ""}…`
-    : loopStage === "revising" ? "Revising slides…"
-    : loopBusy ? "Updating slides…" : "Update queued…";
+    : loopStage === "fixing_lint" ? "Fixing automatic checks…"
+    : loopStage === "cold_reading" ? `Cold-reading${rndTag(loopRnd, loopStage)}${live.reviewer ? ` (${esc(live.reviewer)})` : ""}…`
+    : loopStage === "reviewing" ? `Reviewing slides${rndTag(loopRnd, loopStage)}${live.reviewer ? ` (${esc(live.reviewer)})` : ""}…`
+    : loopStage === "revising" ? `Revising slides${rndTag(loopRnd, loopStage)}…`
+    : loopBusy ? "Writing slides…" : "Update queued…";
   const genActs = saBusy
     ? `<span class="dot working"></span><span class="hint">${saStageTxt}</span><button type="button" class="quiet" data-slstop>Stop</button>`
     : (loopBusy || loopQueued)
       ? `<span class="dot working"></span><span class="hint">${loopStageTxt}</span>`
       : `<button type="button" data-slregen>${n ? "Regenerate" : "Generate slides"}</button><button type="button" data-slask>Ask for a change…</button>`;
+  const slProg = anyBusy && busyObj ? progressBarHtml({
+    pct: busyObj.pct != null ? busyObj.pct : (stageFallbackPct[busyObj.stage] || 15),
+    ariaLabel: "Overview Slides generation progress",
+    steps: Array.isArray(busyObj.steps) && busyObj.steps.length ? busyObj.steps : null,
+    detail: busyObj.stage === "queued" ? "Waiting for the reporter to start" : "",
+    startedAt: busyObj.started_at || 0,
+  }) : "";
   const genBar = SNAP ? "" : `<div class="slgen${anyBusy ? " slgen-busy" : ""}">
       ${writerSel}${revSel}
       <span class="slgen-acts">${genActs}</span>
+      ${slProg}
       ${SL.last_error && !anyBusy ? `<div class="plbar-err">${esc(SL.last_error)}</div>` : ""}
     </div>`;
   if (!n) {

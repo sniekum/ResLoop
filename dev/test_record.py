@@ -1119,9 +1119,9 @@ def unit(code: Path) -> None:
         REC.record_view = old_rec
 
     deck = ('<section class="slide cover" data-section="main"><div class="band"><h1>The question</h1></div></section>\n'
-            '<section class="slide" data-section="method"><h2>Step one</h2><p>Team t1 found 1, 2, 3, 4 and 97% in run_v2.py '
+            '<section class="slide" data-section="method"><h2>Step one</h2><p>Team t1 found 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 and 97% in run_v2.py '
             '<a href="#claim-a">a</a> <a href="#claim-b">b</a> <a href="#claim-c">c</a></p></section>\n'
-            + "".join(f'<section class="slide" data-section="method"><h2>Filler {i}</h2><p>{"word " * 80}</p>'
+            + "".join(f'<section class="slide" data-section="method"><h2>Filler {i}</h2><p>{"word " * 110}</p>'
                       f'<svg viewBox="0 0 9 9"><text>label {i} 0.5 1.5 2.5 3.5 4.5</text></svg></section>\n' for i in range(130))
             + '<section class="slide" data-section="upcoming"><h2>The very last slide</h2>'
               '<div class="steps"><span class="now">1. Find</span><span>2. Fit</span><span>3. Test</span></div>'
@@ -1135,7 +1135,7 @@ def unit(code: Path) -> None:
           f"drawing labels and a steps strip don't count as data ({sorted(kinds)})")
     small = SLL.compact_lint(lint)
     check(small["total"] == lint["total"] and len(small["warnings"]) <= SLL.MAX_WARNINGS
-          and "internal names" in small["summary"] and "more than 4 numbers" in small["summary"]
+          and "internal names" in small["summary"] and "more than 6 numbers" in small["summary"]
           and SLL.lint_summary(SLL.lint_deck(deck.split("\n")[0])) == "",
           f"a version keeps the checks' counts, a summary line and the first warnings ({small['summary']})")
     text = SLL.deck_text(deck)
@@ -1662,8 +1662,35 @@ def unit(code: Path) -> None:
                     # Phase 3: full slides lint (terms, untraced numbers, status firmness, filler, rules file)
                     # + pre-review lint fix turn + cold-read probe gating
                     lrules = H.load_lint_rules()
-                    check(lrules["words_cap"] == 125 and "mlp" in lrules["acronyms"] and "here's the thing" in lrules["filler"],
-                          f"load_lint_rules reads thresholds, allowed terms, and filler phrases from rules/slides-lint.md")
+                    check(lrules["words_cap"] == 215 and lrules["method_words_cap"] == 270
+                          and lrules["numbers_max"] == 6 and lrules["numbers_fail_max"] == 10
+                          and "mlp" in lrules["acronyms"] and "here's the thing" in lrules["filler"],
+                          f"load_lint_rules reads section-aware thresholds, allowed terms, and filler phrases from rules/slides-lint.md ({lrules})")
+                    # Section-aware budgets: Technical Explanations allow rich detail (~100–220w, up to 270w cap) and <=6 numbers cleanly
+                    d_sec = (
+                        '<section class="slide cover" data-section="main" data-slide-id="cover"><h1>Question</h1></section>\n'
+                        '<section class="slide" data-section="main" data-slide-id="m-rich"><h2>Main rich</h2><p>' + ('detail ' * 175) + '</p></section>\n'
+                        '<section class="slide" data-section="main" data-slide-id="m-cap"><h2>Main too long</h2><p>' + ('detail ' * 225) + '</p></section>\n'
+                        '<section class="slide divider teal" data-section="method" data-slide-id="d-m"><h1>Method</h1></section>\n'
+                        '<section class="slide" data-section="method" data-slide-id="t-ok"><h2>Method rich ok</h2><p>' + ('detail ' * 180) + ' Bars: 1, 2, 4, 8, 85%, 20%.</p></section>\n'
+                        '<section class="slide" data-section="method" data-slide-id="t-thin"><h2>Method too thin</h2><p>' + ('detail ' * 70) + '</p></section>\n'
+                        '<section class="slide" data-section="method" data-slide-id="t-warn-num"><h2>Method 8 nums</h2><p>' + ('detail ' * 120) + ' Values: 1, 2, 3, 4, 5, 6, 7, 8.</p></section>\n'
+                        '<section class="slide" data-section="method" data-slide-id="t-dump"><h2>Method stat dump</h2><p>' + ('detail ' * 120) + ' Values: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11.</p></section>\n'
+                        '<section class="slide" data-section="method" data-slide-id="t-warn-w"><h2>Method 230 words</h2><p>' + ('detail ' * 230) + '</p></section>\n'
+                        '<section class="slide" data-section="method" data-slide-id="t-cap"><h2>Method over cap</h2><p>' + ('detail ' * 275) + '</p></section>\n'
+                    )
+                    l_sec = H.lint_deck(d_sec)
+                    by_slide_w = {(w["slide"], w["check"], w["level"]) for w in l_sec["warnings"]}
+                    check(("Main rich", "words", "warn") in by_slide_w
+                          and ("Main too long", "words", "fail") in by_slide_w
+                          and not any(w["slide"] == "Method rich ok" for w in l_sec["warnings"])
+                          and ("Method too thin", "words", "warn") in by_slide_w
+                          and ("Method 8 nums", "numbers", "warn") in by_slide_w
+                          and ("Method stat dump", "numbers", "fail") in by_slide_w
+                          and ("Method 230 words", "words", "warn") in by_slide_w
+                          and ("Method over cap", "words", "fail") in by_slide_w
+                          and l_sec["counts"]["over_cap"] == 2,
+                          f"section-aware slide lint gives Technical Explanations room for detailed mechanisms while blocking walls/stat dumps ({sorted(by_slide_w)})")
                     (st_repo / "research" / "claims.jsonl").write_text(
                         json.dumps({"id": "c-good", "milestone": "M1", "statement": "X reaches 90% on 50k held-out pairs.", "status": "supported",
                                     "evidence": [{"source": "exp-1", "shows": "0.90 accuracy across 50k pairs"}], "history": []}) + "\n"
@@ -1769,6 +1796,29 @@ def unit(code: Path) -> None:
                           and not H.slides_job_file(st_repo).exists()
                           and not (st_repo / H.LOOP / "slides" / "draft.html").exists(),
                           f"resuming slides skips completed story/critic/html/lint_fix stages and finishes cleanly ({p3_seq}, {r_slres})")
+
+                    # Progress helpers: monotonic percentage & step markers for Milestones plain text and Overview Slides
+                    pp_w = H.plain_progress_pct(0, 24, [(8, "writing", 0), (8, "writing", 0), (8, "writing", 0)])
+                    pp_c = H.plain_progress_pct(0, 24, [(8, "cold_reading", 0), (8, "cold_reading", 0), (8, "writing", 0)], prev_pct=pp_w)
+                    pp_r = H.plain_progress_pct(8, 24, [(8, "reviewing", 0), (8, "rewriting", 1)], prev_pct=pp_c)
+                    pp_done = H.plain_progress_pct(24, 24, [], prev_pct=pp_r)
+                    check(3 <= pp_w < pp_c < pp_r <= 99 and pp_done == 100
+                          and H.plain_progress_pct(0, 24, [(8, "writing", 0)], prev_pct=50) == 50,
+                          f"plain_progress_pct advances smoothly across in-flight chunk stages and stays monotonic ({pp_w}, {pp_c}, {pp_r}, {pp_done})")
+                    sp_seq = []
+                    prev_p = 0
+                    for st_n, r_n in [("storyline", 0), ("critiquing", 0), ("writing", 0), ("fixing_lint", 0),
+                                      ("cold_reading", 1), ("reviewing", 1), ("revising", 1), ("cold_reading", 2), ("reviewing", 2)]:
+                        sp = H.slides_progress(st_n, two_stage=True, has_reviewer=True, cold_on=True, rnd=r_n, prev_pct=prev_p)
+                        sp_seq.append(sp)
+                        prev_p = sp["pct"]
+                    pcts = [x["pct"] for x in sp_seq]
+                    w_steps = {x["key"]: x["state"] for x in sp_seq[2]["steps"]}
+                    check(all(pcts[i] < pcts[i + 1] for i in range(len(pcts) - 1)) and pcts[-1] <= 98
+                          and w_steps == {"storyline": "done", "critiquing": "done", "writing": "active", "cold_reading": "pending", "reviewing": "pending"}
+                          and any(x["key"] == "fixing_lint" and x["state"] == "active" for x in sp_seq[3]["steps"])
+                          and any(x["key"] == "revising" and x["state"] == "active" for x in sp_seq[6]["steps"]),
+                          f"slides_progress advances monotonically through stages and revision rounds with accurate step states ({pcts}, {w_steps})")
 
                     # Phase 4: story_template, newcomer export (Start here, used-only Terms, optional Check yourself off by default),
                     # and human-edited story.md driving the next storyline pass without being overwritten

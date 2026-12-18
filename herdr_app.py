@@ -1602,12 +1602,14 @@ def plain_post(repo: Path, body: dict) -> dict:
     # Write initial busy marker synchronously so immediate Explorer refresh shows progress + Stop with zero race
     init_done = len(job.get("done_keys") or []) if is_resume else 0
     init_total = int(job.get("total") or len(job.get("pending_keys") or [])) if is_resume else 0
+    init_started = float(job.get("started_at") or time.time()) if is_resume else time.time()
+    init_pct = H.plain_progress_pct(init_done, init_total, [], has_reviewer=bool(reviewer))
     try:
         H.Paths(repo).root.mkdir(parents=True, exist_ok=True)
         H.save_json(H.plain_busy_file(repo), {
-            "pid": os.getpid(), "t": time.time(), "model": writer["name"],
+            "pid": os.getpid(), "t": time.time(), "started_at": init_started, "model": writer["name"],
             "reviewer": (reviewer or {}).get("name", ""), "trigger": op, "scope": milestone,
-            "done": init_done, "total": init_total, "stage": "writing",
+            "done": init_done, "total": init_total, "stage": "writing", "pct": init_pct,
             "active_chunks": 0, "chunks_done": 0, "chunks_total": 0,
         })
     except OSError:
@@ -1699,18 +1701,33 @@ def slides_post(repo: Path, body: dict) -> dict:
     rev_chosen, _, _ = H.slides_reviewer_model(chosen["kind"])
     rebuild = bool(job.get("rebuild", True)) if is_resume else (op == "regenerate")
     trigger = "regenerate" if rebuild else "change"
-    init_stage = "reviewing" if (is_resume and job.get("stage_done") in ("lint_done", "revise_done")) else "writing"
+    story_on = bool(getattr(H, "SLIDES_STORY", True))
+    cold_on = bool(getattr(H, "SLIDES_COLD_READ", True))
+    two_stage = bool(job.get("two_stage")) if (is_resume and "two_stage" in job) else bool(story_on and rebuild)
+    if is_resume and job.get("stage_done") in ("lint_done", "revise_done"):
+        init_stage = "cold_reading" if (cold_on and rev_chosen) else "reviewing"
+    elif is_resume and job.get("stage_done") == "story_done":
+        init_stage = "writing"
+    else:
+        init_stage = "storyline" if two_stage else "writing"
+    init_started = float(job.get("started_at") or time.time()) if is_resume else time.time()
+    init_rnd = int(job.get("next_review_round") or 0) + 1 if (is_resume and job.get("stage_done") in ("lint_done", "revise_done")) else 0
+    init_prog = H.slides_progress(
+        init_stage, two_stage=two_stage, has_reviewer=bool(rev_chosen), cold_on=cold_on,
+        rnd=init_rnd, prev_pct=int(job.get("pct") or 0) if is_resume else 0,
+    )
+    init_prog["started_at"] = init_started
     with SLIDES_LOCK:
         if key in SLIDES_RUNS or H.is_slides_busy(repo):
             return {"ok": True, "busy": True, "model": eff_name, "via": "standalone"}
         SLIDES_RUNS[key] = {"proc": None, "stopped": False, "model": chosen["name"],
                             "reviewer": (rev_chosen or {}).get("name", ""), "trigger": trigger,
-                            "stage": init_stage, "thread": None}
+                            "stage": init_stage, "progress": init_prog, "thread": None}
     try:
         H.Paths(repo).slides.mkdir(parents=True, exist_ok=True)
         H.save_json(H.slides_busy_file(repo), {
             "pid": os.getpid(), "t": time.time(), "model": chosen["name"],
-            "reviewer": (rev_chosen or {}).get("name", ""), "trigger": trigger, "stage": init_stage,
+            "reviewer": (rev_chosen or {}).get("name", ""), "trigger": trigger, **init_prog,
         })
     except OSError:
         pass
@@ -2021,7 +2038,8 @@ def make_handler(conf: dict):
                         run = SLIDES_RUNS.get(H.loop_key(repo))
                     if run and not res.get("busy"):
                         res["busy"] = {"model": run.get("model") or "", "reviewer": run.get("reviewer") or "",
-                                       "trigger": run.get("trigger") or "regenerate", "stage": run.get("stage") or "writing"}
+                                       "trigger": run.get("trigger") or "regenerate", "stage": run.get("stage") or "writing",
+                                       **(run.get("progress") or {})}
                     return self._json(res)
                 if u.path == "/api/slides/export":  # standalone single-file HTML slide deck download
                     try:

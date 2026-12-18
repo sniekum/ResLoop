@@ -1444,6 +1444,33 @@ def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
           and bool(srevs) and srevs[-1]["kind"] == "claude" and srevs[-1]["pass"] is True
           and pg.locator("#slides [data-slregen]").inner_text() == "Regenerate",
           f"Overview Slides regenerates standalone resuming story_step session and auto-reviews with another provider ({scalls}, {srevs[-1:]})")
+    # Verify Overview Slides progress bar renders cleanly while busy and hides when finished
+    sl_busy_f = Path(fresh) / ".herdr-loop" / "slides" / "busy.json"
+    sl_busy_f.write_text(json.dumps({
+        "pid": os.getpid(), "t": time.time(), "started_at": time.time() - 95,
+        "model": "Claude Opus", "reviewer": "Codex", "trigger": "regenerate",
+        "stage": "writing", "round": 0, "pct": 46, "two_stage": True, "has_reviewer": True, "cold_on": True,
+        "steps": [
+            {"key": "storyline", "label": "Plan", "state": "done"},
+            {"key": "critiquing", "label": "Critique", "state": "done"},
+            {"key": "writing", "label": "Write", "state": "active"},
+            {"key": "cold_reading", "label": "Cold read", "state": "pending"},
+            {"key": "reviewing", "label": "Review", "state": "pending"},
+        ],
+    }))
+    try:
+        pg.wait_for_selector('#slides .slgen.slgen-busy .prog-track[role="progressbar"]', timeout=10000)
+        sl_bar = pg.locator('#slides .slgen.slgen-busy .prog-track')
+        check(sl_bar.get_attribute("aria-valuenow") == "46"
+              and pg.locator("#slides .slgen.slgen-busy .prog-pct").inner_text().strip() == "46%"
+              and pg.locator("#slides .slgen.slgen-busy .prog-step.done").count() == 2
+              and pg.locator("#slides .slgen.slgen-busy .prog-step.active").inner_text().strip().endswith("Write"),
+              f"Overview Slides shows an accurate stage progress bar while generating ({pg.locator('#slides .slgen.slgen-busy').inner_text()!r})")
+        pg.screenshot(path=str(out / "slides-progress.png"))
+    finally:
+        if sl_busy_f.exists():
+            sl_busy_f.unlink()
+    pg.wait_for_selector("#slides .slgen:not(.slgen-busy) [data-slregen]", timeout=10000)
     app.post("/api/config", {"values": {"REPORTER_MODEL": ""}})
     # a running loop: the edit waits for the next checkpoint
     pg.click(f'button.proj[data-proj="{toy}"]')
@@ -1987,6 +2014,26 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     check(len(after_calls) > prev_calls and "ms:M1" in new_write_keys and "ms:M2" not in new_write_keys,
           f"'Rewrite M1' scopes regeneration strictly to M1 without touching M2 ({new_write_keys})")
     pg.screenshot(path=str(out / "explorer-plain.png"))
+    # Verify Milestones plain-language progress bar renders cleanly while busy and hides when finished
+    pl_busy_f = Path(toy) / ".herdr-loop" / "plain.busy"
+    pl_busy_f.write_text(json.dumps({
+        "pid": os.getpid(), "t": time.time(), "started_at": time.time() - 75,
+        "model": "Claude Opus", "reviewer": "Codex", "trigger": "rewrite", "scope": "M1",
+        "done": 8, "total": 24, "stage": "reviewing", "pct": 54,
+        "active_chunks": 3, "chunks_done": 1, "chunks_total": 3,
+    }))
+    try:
+        pg.wait_for_selector('.plbar.plbar-busy .prog-track[role="progressbar"]', timeout=10000)
+        pl_txt = pg.locator(".plbar.plbar-busy").inner_text()
+        check(pg.locator('.plbar.plbar-busy .prog-track').get_attribute("aria-valuenow") == "54"
+              and pg.locator(".plbar.plbar-busy .prog-pct").inner_text().strip() == "54%"
+              and "8 of 24 summaries" in pl_txt and "Reviewing" in pl_txt and "3 chunks in parallel" in pl_txt,
+              f"Milestones shows a smooth progress bar with counts, stage, and parallelism while rewriting ({pl_txt!r})")
+        pg.screenshot(path=str(out / "explorer-progress.png"))
+    finally:
+        if pl_busy_f.exists():
+            pl_busy_f.unlink()
+    pg.wait_for_selector('.plbar:not(.plbar-busy) [data-plain="refresh"]', timeout=10000)
     pg.click(f'button.proj[data-proj="{fresh}"]')
     check(pg.locator("#tab-overview").get_attribute("aria-selected") == "true",
           "switching from Milestones on one project keeps the other project on its own active tab")
