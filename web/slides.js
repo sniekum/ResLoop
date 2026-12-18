@@ -142,6 +142,15 @@ function renderStorylineHtml(slides) {
   const secMeta = (raw) => {
     const k = String(raw || "").split(":")[0].trim().toLowerCase();
     const map = {
+      system: {key: "system", label: "Conceptual System", color: "teal"},
+      architecture: {key: "system", label: "Conceptual System", color: "teal"},
+      conceptual: {key: "system", label: "Conceptual System", color: "teal"},
+      implementation: {key: "implementation", label: "Implementation & Milestones", color: "sage"},
+      milestones: {key: "implementation", label: "Implementation & Milestones", color: "sage"},
+      chronological: {key: "implementation", label: "Implementation & Milestones", color: "sage"},
+      status: {key: "status", label: "System Status", color: "amber"},
+      "status-board": {key: "status", label: "System Status", color: "amber"},
+      board: {key: "status", label: "System Status", color: "amber"},
       main: {key: "main", label: "Main Story", color: "navy"},
       story: {key: "main", label: "Main Story", color: "navy"},
       method: {key: "method", label: "Technical Explanations", color: "teal"},

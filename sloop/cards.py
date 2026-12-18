@@ -597,9 +597,9 @@ class CardsMixin:
              + (f" ({story_reason})." if story_reason else ".")
              if story_needed else
              f"1. Keep `{R(sf)}` unchanged ({story_reason or 'story inputs unchanged'})."),
-            f"2. Write the complete headlines-only outline to `{R(slf)}` as valid JSON (`main_point`, `concepts`, `slides`), "
-            "checking that concept prerequisites have no cycles, every used concept is taught earlier or marked `assumed`, "
-            "every `evidence`/`src` names a live finding, claim or result, and every key finding has its own slide.",
+            f"2. Write the complete headlines-only outline to `{R(slf)}` as valid JSON (`main_point`, `pieces`, `concepts`, `slides`) "
+            "following the 3-act flow (`system`, `implementation`, `status`, optional `appendix`) with pithy 3–9 word conceptual titles "
+            "(detailed takeaways in `sub`), acyclic taught-before-used concepts, live finding/claim/result evidence, and every key finding covered.",
             "3. Change nothing else yet (don't write `deck.html`, don't touch the record or code, and don't commit).",
             "",
         ]
@@ -684,24 +684,24 @@ class CardsMixin:
               f"- One HTML file: `{R(self.p.deck)}`. Write it in place. It holds only `<section class=\"slide\" "
               "data-section=\"...\" data-slide-id=\"...\">` elements, one per slide, not a whole page: no `<html>`, `<head>` or `<style>`.",
               *story_fmt,
-              "- **Required slide categories (`data-section`):** put `data-section=\"main\"` (Main Story), "
-              "`data-section=\"method\"` (Technical Explanations), `data-section=\"progress\"` (Progress & Experiments), "
-              "`data-section=\"upcoming\"` (Upcoming Work), or `data-section=\"appendix\"` (optional Appendix) on EVERY "
-              "`<section class=\"slide\">` (or `data-section=\"slug:Label\"` for a specialized category). Start each new "
-              "category with a section divider slide (`<section class=\"slide divider teal|sage|amber|slate\" "
-              "data-section=\"...\">`) so transitions between narrative overview, technical explanations, experiments, "
-              "and upcoming work are unmistakable. If the existing deck lacks `data-section` categories or dividers, "
-              "upgrade it into this structure now.",
+              "- **Required 3-act slide categories (`data-section`):** put `data-section=\"system\"` (Act 1: Conceptual System — "
+              "motivation, full system overview, and medium-depth technical pieces), `data-section=\"implementation\"` (Act 2: "
+              "Implementation & Milestones — milestones M1..Mn in chronological order, clearly differentiating completed results "
+              "and interpretations from planned experiments not yet run), `data-section=\"status\"` (Act 3: System Status — "
+              "returning directly to Act 1's technical pieces with completion status, linked milestones, and what remains), or "
+              "`data-section=\"appendix\"` (optional Appendix) on EVERY `<section class=\"slide\">`. Start each new act with a "
+              "section divider slide (`<section class=\"slide divider sage|amber|slate\" data-section=\"...\">`) so transitions "
+              "are unmistakable. If the existing deck uses an older structure, upgrade it cleanly on full regeneration.",
               f"- `{R(kit)}` shows every building block, with examples: section dividers (`.divider`), cards, boxes, "
               "flows of steps, callouts, takeaway notes, big numbers, bars against a target, tables, claim status chips, "
               "Predict->Observe->Explain (`.poe`, `.surprise`), research trajectory timelines (`.traj`), and drawings. "
               "Read it before you write, and use its classes only: the app drops any other class, every `style` except "
               "the kit's `--v` and `--t` values, every `data-*` attribute except `data-section` and `data-slide-id`, "
               "and anything active (scripts, event handlers, forms, frames).",
-              "- Each content slide has an `<h2>` title, unique in the deck, and "
-              "usually a `<p class=\"sub\">` subtitle under it. The first slide is the cover, `<section "
-              "class=\"slide cover\" data-section=\"main\">`, titled by its `<h1>`. Section dividers use `<section "
-              "class=\"slide divider ...\">` with a `<div class=\"band\">` and `<h1>`. The app adds the category badge, "
+              "- Each content slide has a pithy, intuitive, conceptual `<h2>` title (3–9 words, unique in the deck, no semicolons "
+              "or 'Continued') and a `<p class=\"sub\">` subtitle carrying the concrete takeaway or verdict. The first slide is "
+              "the cover, `<section class=\"slide cover\" data-section=\"system\">`, titled by its `<h1>`. Section dividers use "
+              "`<section class=\"slide divider ...\">` with a `<div class=\"band\">` and `<h1>`. The app adds the category badge, "
               "footer, and slide numbers.",
               "- A slide is a fixed 1280×720 page and nothing scrolls. If a slide is too full, the app shrinks its "
               "text, and past a point it shows a warning: split it into two clean slides rather than cram it.",

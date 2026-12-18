@@ -5,62 +5,60 @@
      arjunprabhulal/agent-skills plain-language (MIT), and shreyashankar/plain-writing-skill (MIT). See rules/THIRD_PARTY.md. -->
 
 ### 1. Mission & Story Standard
-- **Tell one clear story in plain words — never a lab log.** Write for two readers: the operator checking in between other work, and a smart newcomer from an adjacent field reading the deck with no presenter. Write slide wording from `slides/inputs.md` (the checked plain-language packet) and `slides/story.md` (the story contract). Use `CLAIMS.md`, `results.jsonl`, and `changes.md` only to verify exact numbers or details.
-- **Follow the story contract and storyline.** Every slide must serve a spine beat or a key finding in `story.md` and match its entry (including `data-slide-id`) in `storyline.json`. A slide serving neither is a tangent — cut it or move engineering minutiae to the Appendix.
-- **Teach before you report — and make every slide self-contained.** Introduce the problem, acceptance bar, concrete running examples, and key concepts *before* using them in results. Follow the `Terms` decisions in `story.md` (*teach* once on first use, *replace* with a plain phrase, or *cut*). Never coin hyphenated shorthand or internal phrases. **Clarity and real understanding always beat bare minimalism:** never strip out a needed definition, cause-and-effect link, or operational intuition just to keep a slide short. A reader with no presenter should understand *what* each key idea means, *how* it works, and *why* it matters from the slide itself.
-- **Keep the deck breathable.** Aim for **12–18 crisp slides** early on and **20–32 slides** in a mature project. Give each mechanism step, key finding, or failure diagnosis its own uncrowded slide; the Milestones tab and Research Feed hold the full ledger.
+- **Tell one smooth, connected story in plain words — never a pile of unconnected slides or a lab log.** Write for two readers: the operator checking in between other work, and a smart newcomer from an adjacent field reading with no presenter. Write slide wording from `slides/inputs.md` (the checked plain-language packet) and `slides/story.md` (the story contract). Use `CLAIMS.md`, `results.jsonl`, and `changes.md` only to verify exact numbers or details.
+- **Follow the 3-act structure and storyline.** Every slide must serve a clear beat in the 3-act flow (Act 1 Conceptual System → Act 2 Chronological Implementation → Act 3 System Status Board) and match its entry (including `data-slide-id`) in `storyline.json`. Cut engineering plumbing (restart fixes, folder tooling, internal process chores) and duplicate slides — or move reference tables to the Appendix.
+- **Teach before you report — and make every slide self-contained.** Introduce the problem, system architecture, concrete running examples, and key concepts *before* reporting milestone results. Follow the `Terms` decisions in `story.md` (*teach* once on first use, *replace* with a plain phrase, or *cut*). Never coin hyphenated shorthand. **Clarity and genuine understanding beat bare minimalism:** never strip out a needed definition, cause-and-effect link, or operational intuition just to keep a slide short.
+- **Keep the deck tight and breathable.** Aim for **10–16 crisp slides** early on and **14–24 slides** in a mature project (plus Appendix only if genuinely useful). Every slide must earn its place and flow smoothly from the slide before it.
 
-### 2. Required Slide Categories & Section Transitions
-Every `<section class="slide">` MUST carry `data-section` and `data-slide-id`. Use these core categories in narrative order (open each new category after Main Story with a section divider `<section class="slide divider teal|sage|amber|slate" data-section="..." data-slide-id="...">`):
+### 2. Required 3-Act Structure & Section Transitions
+Every `<section class="slide">` MUST carry `data-section` and `data-slide-id`. Organize the deck into these three core acts in exact order (opening Act 2, Act 3, and optional Appendix with a section divider `<section class="slide divider sage|amber|slate" data-section="..." data-slide-id="...">`):
 
-1. **`data-section="main"` — Main Story** *(navy accent; changes rarely, written for the newcomer)*
-   - **Cover** (`class="slide cover"`): kicker `"Research briefing · <date>"`, plain question/title, one-line subtitle, and a 4-box roadmap matching the deck's categories.
-   - **Problem & Why Obvious Approaches Fail:** concrete example showing why shortcuts mislead.
-   - **Acceptance Standard & Safeguards:** what counts as proof, the concrete pass bar, and structural checks against self-deception.
-   - **Concrete Running Examples:** the 1–2 vivid examples from `OBJECTIVE.md` used throughout the deck.
-   - **Executive Snapshot** *(optional for larger decks)*: calm one-slide summary of the main point and where the project stands today.
+1. **`data-section="system"` — Act 1: Conceptual System View** *(teal/navy accent; teaches the full idea & system before any results)*
+   - **Cover** (`class="slide cover" data-section="system"`): kicker `"Research briefing · <date>"`, pithy conceptual `<h1>` (3–9 words), one-line `<p class="sub">`, and a **3-box roadmap** matching the 3 acts (*1. Conceptual System · 2. Implementation & Milestones · 3. System Status*).
+   - **High-Level Story, Motivation & Proof Bar (1–2 slides):** Why this problem matters, why obvious approaches fall short, what counts as proof, and the 1–2 concrete running examples from `OBJECTIVE.md` used throughout the deck.
+   - **Full System Overview (1 slide):** The whole system on one page — a clean architecture/flow diagram (`.flow` or inline SVG) naming the **3–5 main technical pieces** with crisp conceptual names, showing what goes in, how each piece connects to the next, and what comes out. Reuse these **exact piece names** across Acts 2 and 3!
+   - **Main Technical Pieces (1 slide per piece, in pipeline order, medium technical level):** Walk through each named piece of the system in sequence so an adjacent-field reader genuinely grasps how the pieces work and connect. On each piece slide, include a `.steps` progress strip showing where this piece sits in the system, and cover:
+     1. **Definitions on the slide:** define every central concept or operational term used in this piece.
+     2. **Inputs, mechanism, and hand-off:** what comes in from the previous piece, what operation this piece performs and *why*, and what it hands off to the next piece.
+     3. **Measured vs. fitted vs. predicted** *(where relevant)*: clearly separate what is read from the model, fitted on training/dev data, and predicted on unseen tests.
+     4. **Pass/fail bar and running example:** state what makes the piece pass vs. fail or decline, and trace the concrete running example through this piece in a plum `.callout`.
 
-2. **`data-section="method"` — Technical Explanations** *(teal accent; changes rarely, teaching order verified, detailed enough to truly understand the approach)*
-   - **Section Divider** announcing what this section teaches in 3–4 short signposts.
-   - **Anatomy & Key Vocabulary Diagram:** one inline SVG naming parts, signals, and pathways, paired with plain definitions before they appear elsewhere.
-   - **Whole-Pipeline Overview:** one `.flow` diagram showing what goes in, each processing stage, what comes out, and when the method declines or stops.
-   - **Detailed Step-by-Step Walkthrough (one slide per major step; split a complex step across two slides if needed):** Give an adjacent-field reader a genuine high-level grasp of how the approach works — never reduce a step to three vague bullets. On each step slide, include a `.steps` progress strip and clearly cover:
-     1. **Definitions on the slide:** define every central concept, operational term, or symbol used in that step (e.g., what a "direction", "share carried", "steady swap", or "scale" actually means in concrete terms).
-     2. **Inputs, mechanism, and intuition:** what goes into the step, the concrete operation it performs, and *why* that operation works (or what pitfall it guards against).
-     3. **Measured vs. fitted vs. predicted (especially on formula or rule slides):** clearly distinguish what is read off the model, what parameters are fitted on training data, what is independently predicted on unseen tests, and what each term represents.
-     4. **Pass/fail bar and running example:** state what makes the step pass vs. fail or decline, and include a plum `.callout` (`Running example`) tracing the concrete running example through this exact step.
-   - **Comparison Table** *(when needed)*: compact side-by-side "At a Glance" slide when two stages, rules, or metrics could be confused.
+2. **`data-section="implementation"` — Act 2: Chronological Implementation View** *(sage accent; milestones in order, clearly separating Completed vs. Planned)*
+   - **Section Divider** (`class="slide divider sage"`) transitioning smoothly from the Conceptual System to how it is being built and tested milestone by milestone.
+   - **Milestone Map (1 slide):** All milestones (`M1, M2, …, Mn`) **in chronological order**, explicitly showing for each milestone: (a) what it builds or tests, (b) **which Act 1 technical piece(s)** it connects to, and (c) its current status chip (`done`, `active`, `planned`, `blocked`).
+   - **Chronological Milestone Walkthrough (`M1` → `M2` → … → `Mn`, in order):** Revisit the milestones in chronological order (typically 1 slide per milestone; group two small adjacent completed milestones like `M1–M2` when crisp, or split a major milestone into two consecutive slides only if one covers a major result and the next diagnoses a critical failure/surprise via `.poe`):
+     - **Connect back to the system:** state which Act 1 technical piece(s) this milestone validates or stresses.
+     - **Completed experiments:** present concrete results (decisive numbers with target bars/baselines, `.stats`, `.meter`, or figure) AND the **interpretation** (what it proved, what failed or surprised us, and what changed in our understanding).
+     - **Planned / Not-Yet-Run experiments:** **clearly differentiate them visually and explicitly from completed results!** Use `.chip.planned` (`planned`) / `"Planned · Not yet run"` pills and `slate` or `amber` boxes (never `sage` result meters!) to show what experiment is planned, what hypothesis/system piece it will test, and what counts as pass vs. fail. For an active milestone with both finished and upcoming runs, split the slide into side-by-side **Completed so far** (`sage`) and **Planned next** (`slate`/`amber`) cards!
+     - **No clutter or redundancy:** never repeat the same milestone across 3 overlapping slides, and keep pure engineering plumbing out of the main flow.
 
-3. **`data-section="progress"` — Progress & Experiments** *(sage accent; organized by findings, not chronologically)*
-   - **Section Divider** introducing the empirical findings.
-   - **Testbeds & Evaluation Setup:** what models/tasks are tested and why each tests something different.
-   - **One Slide per Key Finding (not experiment-by-experiment):** state the finding's takeaway as the headline, and use the experiments as its evidence (`.stats`, `.meter`, chart/figure, plus honest caveats). When a new experiment updates an existing finding, update that finding's slide rather than adding "Second run…" or "Third pool…".
-   - **What Failed & Why:** dedicate a slide to any failure or surprise that changed what the project believes, using `.poe` (Predict → Observe with `.surprise` → Explain) and an inline SVG drawing the mechanism.
-   - **Belief Trajectory (`.traj`):** how the project's beliefs evolved across key pivots.
-   - **Honest Scorecard:** side-by-side **Works** (sage) / **Uncertain** (amber) / **Failed** (crimson) cards reflecting exact claim statuses.
+3. **`data-section="status"` — Act 3: Final System Status Board** *(amber accent; bookends directly back to Act 1's System View)*
+   - **Section Divider** (`class="slide divider amber"`) zooming back out from the milestone timeline to the full system view.
+   - **Final System Status Board (1 flagship slide):** Return directly to **Act 1's exact named technical pieces** (same names, same order, clean table or architecture cards!) showing for every piece:
+     - **System piece** (matching Act 1)
+     - **Connected milestone(s)** (clickable `<a href="#M1">M1</a>` links)
+     - **Completion status** (`.chip.done` / `.chip.active` / `.chip.blocked` / `.chip.planned` — e.g. `Validated`, `Partial`, `Blocked`, `Planned`)
+     - **What works today & what remains** (concise, honest plain summary reflecting exact claim statuses).
+   - **Decisions & Next Steps (optional 2nd slide in Act 3):** Include ONLY when concrete researcher decisions/forks are pending or a clear next milestone phase needs a concise callout.
 
-4. **`data-section="upcoming"` — Upcoming Work** *(amber accent; written in outcome terms)*
-   - **Section Divider** signaling open work and decisions ahead.
-   - **Active Work & Immediate Bottlenecks:** describe active workstreams in plain outcome terms from each workstream's `### In plain words` (e.g., *"freeze the test set so nothing can change before the pilot"*, not internal engineering jargon). Surface any unresolved reviewer disagreements or overruled concerns candidly.
-   - **Open Decisions / Forks:** upcoming researcher calls and what each option changes.
-   - **Phased Roadmap:** milestones (`M1..Mn`) as a `.flow` with status chips and the immediate next step.
+4. **`data-section="appendix"` — Appendix** *(slate accent, optional)*
+   - Open with a slate divider only when secondary scorecards, detailed equations, or diagnostic deep-dives genuinely add reference value without cluttering Acts 1–3.
 
-5. **`data-section="appendix"` — Appendix** *(slate accent, optional)*
-   - Open with a slate divider only when secondary ablations, engineering specs, or reference tables genuinely add value.
-
-### 3. Headlines, Prose, Numbers & Visuals
-- **Assertion headlines, parallel grammar, title-only test:** Every content headline states a claim the reader can agree or disagree with (never a topic label like *"Rank Results"*). Use specific nouns, active verbs, and consistent grammar across peer slides in a section. Add a one-line `<p class="sub">` answering "so what?".
-- **Match claim status firmness:** State `supported` claims directly; qualify `proposed` claims as early/unchecked; frame `contested` claims as open questions stating what would settle them; mention `refuted`/`retracted` claims only under what didn't work and why.
-- **One idea per slide, shown visually:** Prefer a diagram, `.flow`, `.poe`, `.traj`, `.meter`, `.stats`, or 2–3 contrasting `.card`s over bare bullets. Never exceed three columns or write a slide of bare bullets.
-- **Substantive, self-contained prose:** Flesh out each slide's main point enough that a reader truly understands *what* happened and *why* it matters — don't leave a slide as two bare stat boxes or cryptic half-sentences with undefined terms. Define non-obvious ideas where they first appear, and keep visual structure (cards, flows, callouts, diagrams) doing the organizing so richer explanations stay easy to scan.
+### 3. Pithy Conceptual Titles, Subtitles, Prose, Numbers & Visuals
+- **Intuitive, pithy, conceptual titles (3–9 words; never > 15 words):**
+  - Every `<h1>` / `<h2>` title must be short, intuitive, scannable, and conceptual — e.g., *"Why Importance Scores Aren't Enough"*, *"The Four-Piece Discovery System"*, *"Piece 2: Isolating Causal Directions"*, *"M1–M2: Synthetic Circuits vs. Trained Networks"*, *"M5: Verb Agreement Passes, Greater-Than Declines"*, *"M6 (Planned): Locked Six-Task Pilot"*, *"System Status: What Works and What Remains"*.
+  - **Put the detailed claim, verdict, caveat, or bridge in `<p class="sub">`** directly below the title! Never stuff multi-clause verdicts, caveats, or semicolons (`;`) into `<h2>`. Never write `"Step 4, Continued"` or `"Part 2"`.
+- **Smooth flow across titles + subtitles:** Reading each slide's `Title — Subtitle` from Slide 1 to the end must feel like a single logical thread: Motivation → System Overview → Pieces 1..K → Milestone Map → Milestones M1..Mn (Completed vs. Planned) → System Status Board.
+- **Match claim status firmness:** State `supported` claims directly; qualify `proposed` claims as early/unchecked in `<p class="sub">` and body; frame `contested` claims as open problems stating what would settle them; mention `refuted`/`retracted` claims only under what didn't work and why.
+- **One clear focus per slide, shown visually:** Prefer a diagram, `.flow`, `.poe`, `.traj`, `.meter`, `.stats`, clean table, or 2–3 contrasting `.card`s over bare bullets. Never exceed three columns or write a wall of bare bullets.
+- **Substantive, self-contained prose:** Flesh out each slide's concept, mechanism, or interpretation enough that a reader truly understands *what* happens and *why* it matters — never leave a slide as cryptic fragments or undefined terms.
 - **Zero internal loop jargon:** Never write team codes, directive/plan/checkpoint/question/proposal IDs (`t1`, `D003`, `c35`, `q13`, `mp3`), raw file paths, commit hashes, or `snake_case` identifiers.
-- **Decisive numbers with context (no stat dumps):** Keep only the numbers that earn their place — typically **2–6 decisive numbers** per slide, each paired with its baseline, target bar, or plain meaning (`97% vs. 80% bar`). Ban parenthetical stat dumps, and never awkwardly spell numbers out as words just to dodge a counter.
-- **Selective claim links:** Link at most **1–2 decisive claims per slide** (`<a href="#claim-...">`). No inline chip/badge spam.
-- **Semantic colors:** `navy` (Main Story / structure), `teal` (Technical Explanations / method), `sage` (Progress / supported), `amber` (Upcoming / caution / open), `crimson` (failure / contested / surprise), `plum` (running examples), `slate` (baselines / Appendix).
+- **Decisive numbers with context (no stat dumps):** Keep **2–6 decisive numbers** per slide, each paired with its baseline, target bar, or plain meaning (`97% vs. 80% bar`).
+- **Selective claim links:** Link at most **1–2 decisive claims per slide** (`<a href="#claim-...">`). Link milestones cleanly (`<a href="#M1">M1</a>`).
+- **Semantic colors:** `navy` (headings / structure), `teal` (Conceptual System / technical pieces), `sage` (completed / works / supported), `amber` (active / caution / open / System Status), `crimson` (failure / contested / surprise), `plum` (running examples), `slate` (planned / not yet run / baselines / Appendix).
 - **Drawings & figures:** label elements directly, mark targets with labeled dashed lines, keep labels ≥ 13px and non-overlapping, and start illustrative captions with `"Schematic of…"`. Reuse strong repo figures when available.
-- **Density & fit:** Aim for **~80–160 words** on Main Story / Progress / Upcoming content slides (hard cap 215) and **~100–210 words** on Technical Explanations (`method`) slides (hard cap 270) — structured in cards, flows, diagrams, and callouts so everything breathes cleanly on a 1280×720 page without shrinking text. Split into two slides rather than crowding one page, and never starve a slide down to a sparse skeleton that hides the idea.
+- **Density & fit:** Aim for **~65–220 words** on Conceptual System (`system`) slides (hard cap 270 — giving medium-depth technical pieces room to explain clearly) and **~65–165 words** on Implementation (`implementation`) and Status (`status`) slides (hard cap 215), structured cleanly so everything fits on 1280×720 without shrinking text.
 
 ### 4. Stability, Updates & Requests
-- **Keep slide ids stable and leave unchanged slides untouched.** Only edit slides whose storyline entry, findings, or evidence actually changed. Avoid cosmetic rewording across untouched slides.
-- **Upgrade legacy decks automatically** when they lack `data-section` categories, dividers, or `data-slide-id` attributes.
+- **Keep slide ids stable and leave unchanged slides untouched** on routine updates (rebuilding cleanly into the 3-act structure on full regeneration or when upgrading an older deck).
 - **A request from the human comes first.** Fulfill it unless it would make the deck inaccurate or misleading; if so, explain why in `## For the human`.

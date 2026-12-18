@@ -1846,6 +1846,45 @@ def unit(code: Path) -> None:
                           and ("Method over cap", "words", "fail") in by_slide_w
                           and l_sec["counts"]["over_cap"] == 2,
                           f"section-aware slide lint gives Technical Explanations room for detailed mechanisms while blocking walls/stat dumps ({sorted(by_slide_w)})")
+                    # 3-act sections (system / implementation / status) + pithy conceptual headline lint
+                    d_3act = (
+                        '<section class="slide cover" data-section="system" data-slide-id="cover"><h1>Automating Mechanistic Explanations</h1></section>\n'
+                        '<section class="slide" data-section="system" data-slide-id="sys-piece"><h2>Piece 1: Isolating Causal Directions</h2>'
+                        '<p class="sub">Finds the fewest linear patterns that transfer the effect.</p><p>' + ('detail ' * 120) + '</p></section>\n'
+                        '<section class="slide divider sage" data-section="implementation" data-slide-id="div-impl"><h1>Implementation</h1></section>\n'
+                        '<section class="slide" data-section="implementation" data-slide-id="m1-long">'
+                        '<h2>An Automated Procedure Explained How Selected GPT-2 Parts Drive Verb Agreement and Now Awaits a One-Shot Test</h2>'
+                        '<p>' + ('detail ' * 95) + '</p></section>\n'
+                        '<section class="slide" data-section="implementation" data-slide-id="m2-semi">'
+                        '<h2>Step 2, Continued: Agreement Passed; Greater-Than Declined</h2>'
+                        '<p>' + ('detail ' * 95) + '</p></section>\n'
+                        '<section class="slide divider amber" data-section="status" data-slide-id="div-st"><h1>System Status</h1></section>\n'
+                        '<section class="slide" data-section="status" data-slide-id="status-board"><h2>System Status Board</h2>'
+                        '<p class="sub">Maps each system piece back to milestones and what remains.</p><p>' + ('detail ' * 95) + '</p></section>\n'
+                    )
+                    l_3act = H.lint_deck(d_3act)
+                    h_warns = [(w["slide"], w["level"], w["detail"]) for w in l_3act["warnings"] if w["check"] == "headline"]
+                    sl_3act = {
+                        "main_point": "Two pieces are validated and one awaits M2.",
+                        "pieces": [{"id": "dir", "name": "Direction Finder", "milestones": ["M1", "M2"], "status": "partial"}],
+                        "concepts": [],
+                        "slides": [
+                            {"id": "cover", "section": "system", "kind": "cover", "headline": "Automating Mechanistic Explanations", "sub": "Overview."},
+                            {"id": "too-long", "section": "implementation", "kind": "content",
+                             "headline": "One Two Three Four Five Six Seven Eight Nine Ten Eleven Twelve Thirteen Fourteen Fifteen Sixteen",
+                             "sub": "Too verbose."},
+                            {"id": "status-board", "section": "status", "kind": "content", "headline": "System Status Board", "sub": "Where each piece stands."},
+                        ],
+                    }
+                    chk_3act = H.check_storyline(sl_3act)
+                    summ_3act = H.storyline_summary_text(sl_3act)
+                    check(any(w[1] == "fail" and "17 words" in w[2] for w in h_warns)
+                          and any(w[1] == "warn" and "semicolons" in w[2] for w in h_warns)
+                          and any(w[1] == "warn" and "Continued" in w[2] for w in h_warns)
+                          and not any(w["slide"] in ("Piece 1: Isolating Causal Directions", "System Status Board") for w in l_3act["warnings"])
+                          and "System pieces: Direction Finder" in summ_3act
+                          and any("16 words" in e for e in chk_3act["errors"]),
+                          f"3-act slide sections and pithy headline lint pass crisp conceptual titles and flag/block verbose or clunky ones ({h_warns}, {chk_3act})")
                     (st_repo / "research" / "claims.jsonl").write_text(
                         json.dumps({"id": "c-good", "milestone": "M1", "statement": "X reaches 90% on 50k held-out pairs.", "status": "supported",
                                     "evidence": [{"source": "exp-1", "shows": "0.90 accuracy across 50k pairs"}], "history": []}) + "\n"

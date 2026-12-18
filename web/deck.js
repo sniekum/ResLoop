@@ -19,13 +19,19 @@ const DECK_PURIFY = {
   ALLOW_DATA_ATTR: false, SANITIZE_NAMED_PROPS: true, RETURN_DOM_FRAGMENT: true,
 };
 const SLIDE_SECTIONS = {
-  main:     {key: "main",     label: "Main Story",             color: "navy"},
-  method:   {key: "method",   label: "Technical Explanations", color: "teal"},
-  progress: {key: "progress", label: "Progress & Experiments", color: "sage"},
-  upcoming: {key: "upcoming", label: "Upcoming Work",          color: "amber"},
-  appendix: {key: "appendix", label: "Appendix",               color: "slate"},
+  system:         {key: "system",         label: "Conceptual System",          color: "teal"},
+  implementation: {key: "implementation", label: "Implementation & Milestones", color: "sage"},
+  status:         {key: "status",         label: "System Status",              color: "amber"},
+  main:           {key: "main",           label: "Main Story",                 color: "navy"},
+  method:         {key: "method",         label: "Technical Explanations",     color: "teal"},
+  progress:       {key: "progress",       label: "Progress & Experiments",     color: "sage"},
+  upcoming:       {key: "upcoming",       label: "Upcoming Work",              color: "amber"},
+  appendix:       {key: "appendix",       label: "Appendix",                   color: "slate"},
 };
 const SLIDE_SECTION_ALIAS = {
+  architecture: "system", concept: "system", conceptual: "system",
+  milestones: "implementation", chronological: "implementation", impl: "implementation",
+  "status-board": "status", board: "status", scorecard: "status",
   story: "main", overview: "main", intro: "main", summary: "main",
   technical: "method", tech: "method", approach: "method", background: "method",
   experiments: "progress", results: "progress", evidence: "progress", findings: "progress",

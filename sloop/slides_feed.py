@@ -323,18 +323,10 @@ HTML, so you see every slide but not the layout. Automatic checks (also from cod
 numbers, claim links and internal names, so don't recount; judge what the counts mean for a reader.
 
 Check the deck strictly against these four standards:
-1. **Narrative arc & pedagogy (teach before reporting):** Can a reader follow from Slide 1 to the end? Does the deck
-   explain why the problem matters, the acceptance bar, concrete running examples, and key terms/method *before*
-   presenting results?
-2. **Categories & transitions:** Does every slide have a category (Main Story, Technical Explanations, Progress &
-   Experiments, Upcoming Work, optional Appendix), with a divider slide where the category changes?
-3. **Accuracy & candor against the record:** Do headline numbers, baselines/targets, claim statuses, caveats, and
-   unresolved snags or overruled concerns match `research/` and `.herdr-loop/results.jsonl` faithfully?
-4. **Substance, plain language & 1280×720 fit:** No internal loop jargon (`t1`, `D003`, raw step/file IDs), no
-   parenthetical stat dumps, no inline claim-pill spam, takeaway titles (not generic labels), and well-structured
-   slides that explain their ideas clearly without feeling sparse or overcrowded (~80–160 words for summary/result
-   slides, ~100–210 words for Technical Explanations so key definitions, inputs/outputs, and mechanisms are truly
-   intelligible; no bare bullet walls).
+1. **Pithy conceptual titles & smooth 3-act flow:** Are titles intuitive, pithy, and conceptual (3–9 words, zero semicolons, zero 15+ word mini-abstracts), with detailed takeaways in `<p class="sub">`? Does the deck flow smoothly through: (1) Conceptual System (`system`: motivation, full system overview, medium-depth technical pieces and how they connect), (2) Chronological Implementation (`implementation`: milestones `M1..Mn` in order clearly differentiating completed results & interpretations from planned / not-yet-run experiments), and (3) Final System Status Board (`status`: returning to Act 1's exact system pieces with completion status, linked milestones, and what remains)?
+2. **Categories & transitions:** Does every slide carry a clear `data-section` (`system`, `implementation`, `status`, optional `appendix`), with section divider slides between acts?
+3. **Accuracy & candor against the record:** Do headline numbers, baselines/targets, milestone statuses, claim statuses, completed-vs-planned boundaries, and caveats match `research/` and `.herdr-loop/results.jsonl` faithfully?
+4. **Substance, plain language & 1280×720 fit:** No internal loop jargon (`t1`, `D003`, raw step/file IDs), no engineering-plumbing slides, no parenthetical stat dumps, no bare bullet walls, and clear medium-depth explanations on system piece slides (~65–220 words on Conceptual System, ~65–165 on Implementation/Status).
 
 If the researcher requested a specific change, verify the deck actually fulfilled it.
 
@@ -1233,7 +1225,7 @@ def generate_slides(
         else:
             L.append("- Reuse the existing `story.md` unchanged (no ```story block needed).")
         L += [
-            "- A fenced ```storyline block containing valid JSON (`main_point`, `concepts`, `slides`) with stable slide ids, valid sections, acyclic taught-before-used concepts, and live finding/claim/result evidence.",
+            "- A fenced ```storyline block containing valid JSON (`main_point`, `pieces`, `concepts`, `slides`) structured in the 3-act flow (`system`, `implementation`, `status`, optional `appendix`) with pithy 3–9 word conceptual headlines, detailed takeaways in `sub`, stable slide ids, acyclic taught-before-used concepts, and live finding/claim/result evidence.",
             "- Do NOT output slide HTML yet.",
             "",
         ]
@@ -1286,8 +1278,8 @@ def generate_slides(
             L += [
                 "## Full regeneration requested",
                 "Build a fresh, cohesive slide deck from scratch from the current project record rather than patching old slides.",
-                "Organize every slide under `data-section` categories (`main`, `method`, `progress`, `upcoming`, optional `appendix`) "
-                "with `data-slide-id` matching `storyline.json` and section divider slides between categories.",
+                "Follow the 3-act structure (`system`, `implementation`, `status`, optional `appendix`) with pithy 3–9 word conceptual titles, "
+                "`data-slide-id` matching `storyline.json`, and section divider slides between acts.",
                 "",
             ]
         if req_clean:
@@ -1320,8 +1312,8 @@ def generate_slides(
         L += [
             "## Output format",
             "- Reply with a series of `<section class=\"slide\" data-section=\"...\" data-slide-id=\"...\">...</section>` elements (no `<html>`, `<head>`, `<body>`, or `<style>`).",
-            "- Put `data-section=\"main\"`, `\"method\"`, `\"progress\"`, `\"upcoming\"`, or `\"appendix\"` (or `\"slug:Label\"`) and `data-slide-id=\"...\"` on EVERY `<section>`.",
-            "- Use only classes from the slide kit below, unique `<h2>` titles on content slides, `<section class=\"slide cover\" data-section=\"main\">` first, "
+            "- Put `data-section=\"system\"`, `\"implementation\"`, `\"status\"`, or `\"appendix\"` (or `\"slug:Label\"`) and `data-slide-id=\"...\"` on EVERY `<section>`.",
+            "- Use only classes from the slide kit below, unique pithy 3–9 word conceptual `<h2>` titles on content slides (put the concrete takeaway in `<p class=\"sub\">`), `<section class=\"slide cover\" data-section=\"system\">` first, "
             "inline `<svg viewBox=\"...\">` for drawings, `<img src=\"/path/in/repo.png\">` for repo images, and `<a href=\"#M1\">M1</a>` / `<a href=\"#claim-id\">...</a>` links.",
             *(["- If you changed the outline, also include an updated fenced ```storyline JSON block."] if story_on else []),
             "- Optionally end with a brief `## Note` section: one short bullet per belief change or new slide, "
@@ -1383,8 +1375,8 @@ def generate_slides(
             R += [
                 "## Output format",
                 "- Reply with a series of `<section class=\"slide\" data-section=\"...\" data-slide-id=\"...\">...</section>` elements (no `<html>`, `<head>`, `<body>`, or `<style>`).",
-                "- Put `data-section=\"main\"`, `\"method\"`, `\"progress\"`, `\"upcoming\"`, or `\"appendix\"` (or `\"slug:Label\"`) and `data-slide-id=\"...\"` on EVERY `<section>`.",
-                "- Use only classes from the slide kit below, unique `<h2>` titles on content slides, `<section class=\"slide cover\" data-section=\"main\">` first, "
+                "- Put `data-section=\"system\"`, `\"implementation\"`, `\"status\"`, or `\"appendix\"` (or `\"slug:Label\"`) and `data-slide-id=\"...\"` on EVERY `<section>`.",
+                "- Use only classes from the slide kit below, unique pithy 3–9 word conceptual `<h2>` titles on content slides (put the concrete takeaway in `<p class=\"sub\">`), `<section class=\"slide cover\" data-section=\"system\">` first, "
                 "inline `<svg viewBox=\"...\">` for drawings, `<img src=\"/path/in/repo.png\">` for repo images, and `<a href=\"#M1\">M1</a>` / `<a href=\"#claim-id\">...</a>` links.",
                 *(["- If you changed the outline, also include an updated fenced ```storyline JSON block."] if story_on else []),
                 "- Optionally end with a brief `## Note` section: one short bullet per belief change or new slide, "

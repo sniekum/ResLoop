@@ -9,6 +9,8 @@
 - method_words_low: 90
 - method_words_high: 220
 - method_words_cap: 270
+- headline_words_warn: 11
+- headline_words_cap: 15
 - numbers_max: 6
 - numbers_fail_max: 10
 - claim_links_max: 2

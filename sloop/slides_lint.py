@@ -23,9 +23,10 @@ from pathlib import Path
 from .prompts import rules_dir
 from .util import heading_body, read_text
 
-WORDS_LOW, WORDS_HIGH, WORDS_CAP = 65, 165, 215               # Main/Progress/Upcoming content slides
-METHOD_WORDS_LOW, METHOD_WORDS_HIGH, METHOD_WORDS_CAP = 90, 220, 270   # Technical Explanations (richer structured detail)
-NUMBERS_MAX, NUMBERS_FAIL_MAX = 6, 10                         # warn above 6; block raw stat dumps (>10) in main/method
+WORDS_LOW, WORDS_HIGH, WORDS_CAP = 65, 165, 215               # Implementation/Status/Main/Progress/Upcoming content slides
+METHOD_WORDS_LOW, METHOD_WORDS_HIGH, METHOD_WORDS_CAP = 90, 220, 270   # Conceptual System & Technical Explanations (richer detail)
+HEADLINE_WORDS_WARN, HEADLINE_WORDS_CAP = 11, 15              # Keep titles pithy, intuitive, and conceptual (details go in <p class="sub">)
+NUMBERS_MAX, NUMBERS_FAIL_MAX = 6, 10                         # warn above 6; block raw stat dumps (>10) in system/main/method
 CLAIM_LINKS_MAX = 2                                           # rules/reporter.md: at most 1–2 claim links per slide
 EM_DASHES_MAX = 3
 DIVIDER_MIN_SLIDES = 8                                        # small starter decks (<8 slides) warn rather than fail on dividers
@@ -34,16 +35,28 @@ MAX_WARNINGS = 25                                             # kept per version
 SECTION_RE = re.compile(r"<section\b([^>]*)>(.*?)</section\s*>", re.S | re.I)
 _ATTR_RE = r"""\b{}\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"""
 # The same names web/deck.js accepts for data-section, so a slide's category is read the way the app reads it.
-SECTION_KEYS = {"main", "method", "progress", "upcoming", "appendix"}
+SECTION_KEYS = {"system", "implementation", "status", "main", "method", "progress", "upcoming", "appendix"}
 SECTION_ALIAS = {
+    "architecture": "system", "concept": "system", "conceptual": "system",
+    "milestones": "implementation", "chronological": "implementation", "impl": "implementation",
+    "status-board": "status", "board": "status", "scorecard": "status",
     "story": "main", "overview": "main", "intro": "main", "summary": "main",
     "technical": "method", "tech": "method", "approach": "method", "background": "method",
     "experiments": "progress", "results": "progress", "evidence": "progress", "findings": "progress",
     "future": "upcoming", "roadmap": "upcoming", "next": "upcoming", "plan": "upcoming",
     "extra": "appendix", "backup": "appendix",
 }
-SECTION_LABELS = {"main": "Main Story", "method": "Technical Explanations", "progress": "Progress & Experiments",
-                  "upcoming": "Upcoming Work", "appendix": "Appendix"}
+SECTION_LABELS = {
+    "system": "Conceptual System",
+    "implementation": "Implementation & Milestones",
+    "status": "System Status",
+    "main": "Main Story",
+    "method": "Technical Explanations",
+    "progress": "Progress & Experiments",
+    "upcoming": "Upcoming Work",
+    "appendix": "Appendix",
+}
+_CONTINUED_RE = re.compile(r"(?:,\s*continued\b|\(\s*cont(?:inued|\.)?\s*\)|\bpart\s+[2-9]\b)", re.I)
 
 _MATH_RE = re.compile(r"\$\$.*?\$\$|\$[^$\n]+\$|\\\(.*?\\\)|\\\[.*?\\\]", re.S)
 _DATE_RE = re.compile(
@@ -140,6 +153,7 @@ def load_lint_rules() -> dict:
     cfg_d = {
         "words_low": WORDS_LOW, "words_high": WORDS_HIGH, "words_cap": WORDS_CAP,
         "method_words_low": METHOD_WORDS_LOW, "method_words_high": METHOD_WORDS_HIGH, "method_words_cap": METHOD_WORDS_CAP,
+        "headline_words_warn": HEADLINE_WORDS_WARN, "headline_words_cap": HEADLINE_WORDS_CAP,
         "numbers_max": NUMBERS_MAX, "numbers_fail_max": NUMBERS_FAIL_MAX, "claim_links_max": CLAIM_LINKS_MAX,
         "em_dashes_max": EM_DASHES_MAX, "divider_min_slides": DIVIDER_MIN_SLIDES,
         "acronyms": set(_DEFAULT_ACRONYMS),
@@ -478,7 +492,7 @@ def _find_undefined_terms(slides: list, rules: dict, glossary=None, storyline: d
             if h not in bad:
                 bad.append(h)
         if bad:
-            lvl = "fail" if sec in ("main", "method") else "warn"
+            lvl = "fail" if sec in ("system", "main", "method") else "warn"
             out.append({
                 "n": s["n"], "slide": s["title"], "check": "terms", "level": lvl,
                 "detail": f"Undefined acronym or coined compound (define, replace with plain words, or add to glossary): {_ex(bad, 4)}.",
@@ -580,6 +594,7 @@ def lint_deck(
     rules = load_lint_rules()
     w_low, w_high, w_cap = rules["words_low"], rules["words_high"], rules["words_cap"]
     mw_low, mw_high, mw_cap = rules["method_words_low"], rules["method_words_high"], rules["method_words_cap"]
+    hw_warn, hw_cap = rules["headline_words_warn"], rules["headline_words_cap"]
     n_max, n_fail_max = rules["numbers_max"], rules["numbers_fail_max"]
     c_max, div_min = rules["claim_links_max"], rules["divider_min_slides"]
 
@@ -621,12 +636,22 @@ def lint_deck(
             elif s["title"] in titles:
                 add(s, "structure", f"Same title as slide {titles[s['title']]}: each slide needs a distinct title.", "fail")
             titles.setdefault(s["title"], s["n"])
+        if s["has_title"] and s["kind"] in ("cover", "content"):
+            tw = count_words(s["title"])
+            if tw > hw_cap:
+                add(s, "headline", f"Title has {tw} words (over {hw_cap}-word cap): tighten to a pithy conceptual title (3–9 words) and move the detailed claim into <p class=\"sub\">.", "fail")
+            elif tw > hw_warn:
+                add(s, "headline", f"Title has {tw} words (aim for 3–9 crisp conceptual words; put nuance or caveats in <p class=\"sub\">).", "warn")
+            if ";" in s["title"]:
+                add(s, "headline", "Avoid semicolons in slide titles; use one pithy conceptual title and put secondary clauses in <p class=\"sub\">.", "warn")
+            if _CONTINUED_RE.search(s["title"]):
+                add(s, "headline", "Give this slide its own conceptual title instead of 'Continued' / 'Part N'.", "warn")
         text = _visible(s)
         words, nums = count_words(" ".join([text, *s["steps"]])), find_numbers(text)
         ids = find_ids(" ".join([text, *s["steps"], *s["labels"]]))
         if key == "method":
             s_low, s_high, s_cap = mw_low, mw_high, mw_cap
-        elif key == "appendix":
+        elif key in ("system", "appendix"):
             s_low, s_high, s_cap = w_low, mw_high, mw_cap
         else:
             s_low, s_high, s_cap = w_low, w_high, w_cap
@@ -647,7 +672,7 @@ def lint_deck(
                 else:
                     add(s, "words", f"Only {words} words and no drawing or figure (aim for {s_low}–{s_high}; "
                         "flesh out key definitions or why it matters).", "warn")
-            if len(nums) > n_fail_max and key in ("main", "method"):
+            if len(nums) > n_fail_max and key in ("system", "main", "method"):
                 add(s, "numbers", f"{len(nums)} numbers (stat dump; keep the decisive ones with baselines): "
                     f"{_ex(nums, 5)}.", "fail")
             elif len(nums) > n_max:
@@ -686,13 +711,14 @@ def lint_deck(
             add(None, "churn", f"{len(wording)} of {len(edited)} changed slides were wording-only edits; leave unchanged slides untouched.", "warn")
 
     content = [x for x in stats if x["kind"] == "content"]
-    checks_all = ("structure", "ids", "teaching", "terms", "numbers", "words", "claims", "untraced", "firmness", "filler", "churn")
+    checks_all = ("structure", "ids", "teaching", "terms", "headline", "numbers", "words", "claims", "untraced", "firmness", "filler", "churn")
     per = {c: len({w["n"] for w in items if w["check"] == c}) for c in checks_all}
     failures = [w for w in items if w.get("level") == "fail"]
     counts = {
         "slides": len(slides), "content": len(content),
         "failures": len(failures),
         "over_numbers": per["numbers"], "words": per["words"],
+        "headline": per["headline"],
         "over_cap": sum(1 for x in content if x.get("over_cap")),
         "ids": per["ids"], "claims": per["claims"],
         "terms": per["terms"], "teaching": len([w for w in items if w["check"] == "teaching"]),
@@ -703,8 +729,8 @@ def lint_deck(
         "median_numbers": round(statistics.median([x["numbers"] for x in content])) if content else 0,
         "max_numbers": max([x["numbers"] for x in content] or [0]),
     }
-    order = {"structure": 0, "ids": 1, "teaching": 2, "terms": 3, "numbers": 4, "words": 5, "firmness": 6,
-             "untraced": 7, "claims": 8, "filler": 9, "churn": 10}
+    order = {"structure": 0, "ids": 1, "teaching": 2, "terms": 3, "headline": 4, "numbers": 5, "words": 6, "firmness": 7,
+             "untraced": 8, "claims": 9, "filler": 10, "churn": 11}
     items.sort(key=lambda w: (0 if w.get("level") == "fail" else 1, order.get(w["check"], 99), w["n"]))
     failures = [w for w in items if w.get("level") == "fail"]
     return {"v": 2, "counts": counts, "failures": failures, "warnings": items, "total": len(items)}
@@ -731,6 +757,7 @@ def lint_summary(lint: dict) -> str:
     add(c.get("teaching"), "teaching-order issue", "teaching-order issues")
     add(c.get("ids"), "slide with internal names", "slides with internal names")
     add(c.get("terms"), "slide with undefined terms", "slides with undefined terms")
+    add(c.get("headline"), "slide with verbose or clunky title", "slides with verbose or clunky titles")
     add(c.get("over_numbers"), f"slide with more than {NUMBERS_MAX} numbers", f"slides with more than {NUMBERS_MAX} numbers")
     add(c.get("over_cap"), "slide over the word cap", "slides over the word cap")
     add(c.get("firmness"), "slide overstating a proposed/contested claim", "slides overstating proposed/contested claims")

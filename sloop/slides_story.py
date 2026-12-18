@@ -47,11 +47,14 @@ You are critiquing the headlines-only storyline for an Overview Slides research 
 **Do NOT create, modify, or delete any file.** Read only the story contract and storyline provided below.
 
 Evaluate the storyline strictly against the story contract and these five standards:
-1. **Main point & key findings:** Does the storyline clearly deliver the contract's main point and cover every key finding without overlap?
-2. **Section balance & scope:** Is emphasis proportional to the slide budget, does Technical Explanations give enough dedicated slides for each core mechanism step and key concept to be explained concretely before results use them, and are out-of-scope / engineering-plumbing items kept out of the main story?
-3. **Narrative flow & transitions:** Does the storyline follow the spine and does each slide motivate the next without abrupt jumps?
-4. **No redundancy or chronological clutter:** Are Progress slides organized by findings (not experiment-by-experiment in time order), with no repeated slides?
-5. **Title-only test:** Read ONLY the slide headlines from Slide 1 to the end (ignoring slide bodies). Does the sequence of headlines tell one clear, persuasive research story?
+1. **Pithy, intuitive, conceptual titles:** Are titles short (3–9 words, zero semicolons, zero 15+ word mini-abstracts, zero "Continued" / "Part 2" labels, zero engineering plumbing) with the detailed verdict or bridge placed cleanly in `sub`?
+2. **Smooth 3-act structure & logical flow (never a pile of unconnected slides):**
+   - **Act 1 (`system` — Conceptual System):** Motivation & running examples → Full System Overview naming 3–5 core technical pieces → 1 slide per piece in pipeline order at medium technical depth showing how each piece connects to the next.
+   - **Act 2 (`implementation` — Implementation & Milestones):** Milestone Map (`M1..Mn` in chronological order linked to the Act 1 pieces) → chronological milestone-by-milestone walkthrough (`M1 → Mn`) showing completed experiment results & interpretations AND clearly differentiating planned / not-yet-run experiments.
+   - **Act 3 (`status` — System Status):** Final System Status Board returning directly to Act 1's exact named technical pieces, showing completion status, connected milestones, and what remains.
+3. **No redundancy, no plumbing, no jumps:** Every slide must motivate the next smoothly. Flag duplicate slides on the same milestone, abrupt topic jumps, or engineering-plumbing slides (restart fixes, folder tooling).
+4. **Main point & key findings:** Does the storyline clearly deliver the contract's main point and cover every key finding without overlap?
+5. **Title + subtitle flow test:** Reading `headline — sub` from Slide 1 to the end, does it read like one coherent, well-paced story?
 
 Reply with ONLY one fenced ```json block:
 ```json
@@ -59,19 +62,19 @@ Reply with ONLY one fenced ```json block:
   "decision": "pass",
   "score": 4.5,
   "summary": "One concise sentence on whether the storyline is ready.",
-  "title_only_story": "In 2–3 plain sentences, summarize the argument you infer from the headlines alone.",
+  "title_only_story": "In 2–3 plain sentences, summarize the story inferred from the titles and subtitles alone.",
   "fixes": [
     {
       "priority": 1,
       "severity": "high",
       "slide": "slide-id-or-section",
-      "issue": "What breaks the story or violates the contract",
-      "fix": "Concrete edit (reorder, merge, split, cut, or rewrite headline)"
+      "issue": "What breaks flow, bloats a title, blurs completed vs. planned, or violates the 3-act structure",
+      "fix": "Concrete edit (reorder, merge, split, cut, or shorten title to 3–9 conceptual words)"
     }
   ]
 }
 ```
-Set `"decision": "revise"` if there is any high-severity problem (missing key finding, out-of-scope foregrounding, weak/topic-label headlines, broken flow, or score below 4.0); otherwise `"pass"` (`fixes` may be `[]`)."""
+Set `"decision": "revise"` if there is any high-severity problem (clunky/verbose 12+ word titles, missing 3-act flow or System Status Board, completed vs. planned blurred, missing key finding, out-of-scope plumbing, broken transitions, or score below 4.0); otherwise `"pass"` (`fixes` may be `[]`)."""
 
 
 def inputs_file(repo: Path) -> Path:
@@ -282,11 +285,12 @@ def story_template(repo: Path) -> str:
         *(fds or ["- Summarize the 2–4 key findings that back the main point."]),
         "",
         "## The spine",
-        "- Once upon a time: what standard approaches assumed.",
-        "- Every day: why that fell short.",
-        "- One day: what this project tried instead.",
-        "- Because of that: what worked and what broke.",
-        "- Until finally: where things stand and what comes next.",
+        "- Motivation: what standard approaches assumed and why they fall short.",
+        "- System idea: the full system and its 3–5 connected technical pieces.",
+        "- Early validation: what early milestones established or exposed.",
+        "- Crucial test / twist: what real-world completed runs showed and how we interpret them.",
+        "- Planned next: what unrun experiments come next and what they will test.",
+        "- System status: which pieces are validated today and what remains.",
         "",
         "## Running examples",
         "- Name 1–2 concrete running examples used across the deck.",
@@ -295,10 +299,10 @@ def story_template(repo: Path) -> str:
         *(term_lines or ["- **Example term** (teach): plain-language meaning."]),
         "",
         "## Keep out of the main story",
-        "- Internal run IDs, file paths, and engineering-only plumbing.",
+        "- Internal run IDs, file paths, and engineering-only plumbing (restart fixes, folder tooling).",
         "",
         "## Slide budget",
-        "- Main Story: 3–4 · Technical Explanations: 3–4 · Progress & Experiments: 1 per key finding · Upcoming: 2.",
+        "- Act 1 Conceptual System: 5–7 · Act 2 Implementation & Milestones: 1 map + milestones M1..Mn in order · Act 3 System Status: 1–2.",
         "",
     ])
 
@@ -536,6 +540,12 @@ def check_storyline(storyline: dict, rv: dict = None, results: list = None, stor
         headline = str(s.get("headline") or "").strip()
         if not headline:
             errors.append(f'Slide {idx} ("{sid or idx}") is missing a "headline".')
+        else:
+            hw = len([w for w in headline.split() if re.search(r"\w", w)])
+            if hw > 15:
+                errors.append(f'Slide {idx} ("{sid or idx}") headline has {hw} words (>15): shorten to a pithy conceptual title (3–9 words) and put details in "sub".')
+            elif hw > 11 or ";" in headline or re.search(r"(?:,\s*continued\b|\(\s*cont(?:inued|\.)?\s*\))", headline, re.I):
+                warnings.append(f'Slide {idx} ("{sid or idx}") headline is verbose or multi-clause ("{headline[:60]}"); keep titles pithy (3–9 conceptual words) and move nuance into "sub".')
 
         # Track finding coverage from id, beat, and evidence
         for tok in (sid, str(s.get("beat") or "")):
@@ -609,6 +619,19 @@ def storyline_summary_text(storyline: dict) -> str:
     mp = str(storyline.get("main_point") or "").strip()
     if mp:
         L += [f"Main point: {mp}", ""]
+    pieces = storyline.get("pieces") or []
+    if pieces:
+        pparts = []
+        for pc in pieces:
+            if not isinstance(pc, dict) or not (pc.get("name") or pc.get("id")):
+                continue
+            nm = str(pc.get("name") or pc.get("id")).strip()
+            ms = ",".join(str(x) for x in (pc.get("milestones") or []) if x)
+            st = str(pc.get("status") or "").strip()
+            extra = "; ".join(x for x in (f"milestones={ms}" if ms else "", f"status={st}" if st else "") if x)
+            pparts.append(f"{nm}" + (f" ({extra})" if extra else ""))
+        if pparts:
+            L += ["System pieces: " + " → ".join(pparts), ""]
     concepts = storyline.get("concepts") or []
     if concepts:
         cparts = []

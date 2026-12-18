@@ -2,22 +2,22 @@
   The building blocks of a Sloop slide deck. The reporter reads this file before writing the deck; each slide below
   shows some of the blocks, with notes on when to use them. Copy the markup; use no class that isn't here.
 
-  The deck file holds only <section class="slide" data-section="..."> elements. Each is a fixed 1280×720 page:
-  a title bar (the <h2>, its category tag from data-section, and its <p class="sub">), the body, and a footer the app
-  adds. The body's blocks stack cleanly from the top below the title bar.
+  The deck file holds only <section class="slide" data-section="..." data-slide-id="..."> elements. Each is a fixed
+  1280×720 page: a title bar (the pithy <h2>, its category tag from data-section, and its <p class="sub"> takeaway),
+  the body, and a footer the app adds. The body's blocks stack cleanly from the top below the title bar.
 
-  Slide categories (REQUIRED data-section attribute on every <section class="slide">):
-    data-section="main"      Main Story (navy)             data-section="method"    Technical Explanations (teal)
-    data-section="progress"  Progress & Experiments (sage) data-section="upcoming"  Upcoming Work (amber)
-    data-section="appendix"  Appendix (slate, optional)
-    (Optional custom category: data-section="slug:Display Label", styled in plum.)
-  Use <section class="slide divider teal|sage|amber|navy|slate" data-section="..."> between categories to announce
-  section transitions cleanly.
+  Required 3-Act Slide Categories (data-section attribute on EVERY <section class="slide">):
+    data-section="system"          Act 1 · Conceptual System (teal)          — story/motivation, full system, technical pieces
+    data-section="implementation"  Act 2 · Implementation & Milestones (sage) — milestones in chronological order (completed vs. planned)
+    data-section="status"          Act 3 · System Status (amber)             — returns to Act 1 system pieces & completion status
+    data-section="appendix"        Appendix (slate, optional)                — secondary scorecards, equations, deep dives
+    (Legacy keys main, method, progress, upcoming remain supported for older decks.)
+  Use <section class="slide divider sage|amber|slate" data-section="..."> between acts to announce transitions cleanly.
 
   Colors (for classes and for drawings):
-    navy #16324F (structure, headings)   teal #087F8C (the method, emphasis)   sage #2A7B5B (works, supported)
-    amber #C27312 (caution, open, proposed)   crimson #B33A3A (failure, contested)   plum #6B4C8A (examples)
-    slate #4A5C6E (secondary text)   ink #1C2833 (text)   rule #D2DCE5 (lines)   light panel #F4F7FA
+    navy #16324F (structure, headings)   teal #087F8C (Conceptual System, technical pieces)   sage #2A7B5B (completed, works, supported)
+    amber #C27312 (active, caution, open, System Status)   crimson #B33A3A (failure, contested, surprise)   plum #6B4C8A (examples)
+    slate #4A5C6E (planned / not yet run, baselines, Appendix)   ink #1C2833 (text)   rule #D2DCE5 (lines)   light panel #F4F7FA
   A color class (navy, teal, sage, amber, crimson, plum, slate) goes on a card, box, pill, callout, note, stat, meter
   or flow. Text colors on any element: c-navy, c-teal, c-sage, c-amber, c-crimson, c-plum, c-slate.
 
@@ -29,218 +29,216 @@
   Text helpers: small, muted, lead (a little larger), center, mono. Lists are <ul> and <ol>.
 -->
 
-<!-- THE COVER: the deck's first slide. The kicker is a short line above the title; then a roadmap of the briefing. -->
-<section class="slide cover" data-section="main">
+<!-- ACT 1 · COVER: pithy conceptual title (3–9 words), crisp subtitle, and a 3-act roadmap. -->
+<section class="slide cover" data-section="system" data-slide-id="cover">
   <div class="band">
-    <p class="kicker">Research briefing · December 14, 2026</p>
+    <p class="kicker">Research briefing · December 18, 2026</p>
     <h1>Do Small Language Models Learn to Count?</h1>
-    <p class="sub">Finding the counting mechanism inside a 2-layer transformer, and testing it</p>
+    <p class="sub">An automated discovery system for finding and stress-testing internal counting circuits</p>
   </div>
   <h3>Roadmap of this briefing</h3>
   <div class="cols">
-    <div class="box navy fill"><h3>1. Main Story</h3><p class="small">The question, why accuracy misleads, and our running example.</p></div>
-    <div class="box teal fill"><h3>2. Technical Explanations</h3><p class="small">Model anatomy and each stage of the method, step by step.</p></div>
-    <div class="box sage fill"><h3>3. Progress &amp; Experiments</h3><p class="small">What held up, what surprised us, and why long strings broke.</p></div>
-    <div class="box amber fill"><h3>4. Upcoming Work</h3><p class="small">Open questions, active runs, and the phased roadmap.</p></div>
+    <div class="box teal fill"><h3>1. Conceptual System</h3><p class="small">Motivation, the full 4-piece system architecture, and how each piece works and connects.</p></div>
+    <div class="box sage fill"><h3>2. Implementation &amp; Milestones</h3><p class="small">Milestones M1–M3 in chronological order: completed results, interpretations, and planned tests.</p></div>
+    <div class="box amber fill"><h3>3. System Status Board</h3><p class="small">Returning to the 4 system pieces to see what is validated today and what remains.</p></div>
   </div>
 </section>
 
-<!-- CARDS: a colored header bar over a light panel; the workhorse for two or three side-by-side ideas.
-     A NOTE: a full-width takeaway at the bottom, starting with a bold lead. -->
-<section class="slide" data-section="main">
+<!-- ACT 1 · MOTIVATION & PROOF BAR: short conceptual title; concrete takeaway in <p class="sub">. -->
+<section class="slide" data-section="system" data-slide-id="motivation">
   <h2>Why Accuracy Alone Is Not Enough</h2>
-  <p class="sub">A model can get the answer right for the wrong reason</p>
+  <p class="sub">A model can count right on 98% of strings without storing a real, manipulable counting variable</p>
   <div class="cols">
     <div class="card navy">
       <h3>What accuracy tells us</h3>
       <ul>
-        <li><strong>The behavior exists:</strong> the model counts correctly on 98% of test strings.</li>
-        <li><strong>Not how:</strong> a lookup of common lengths would score almost as well.</li>
+        <li><strong>The behavior exists:</strong> the model outputs the right count on 98% of test strings.</li>
+        <li><strong>Not the mechanism:</strong> memorizing common lengths or surface cues scores nearly as well.</li>
       </ul>
     </div>
     <div class="card teal">
-      <h3>What an explanation must add</h3>
+      <h3>What our proof bar demands</h3>
       <ul>
-        <li><strong>A variable:</strong> a running count, stored somewhere we can name.</li>
-        <li><strong>A test:</strong> changing that stored count changes the answer as predicted.</li>
+        <li><strong>A named variable:</strong> a running count stored in specific directions we can isolate.</li>
+        <li><strong>Causal prediction:</strong> swapping that variable across prompts shifts unseen outputs as predicted.</li>
       </ul>
     </div>
   </div>
-  <p class="note"><b>The standard:</b> an explanation counts only if it predicts what happens when we intervene inside the model, on cases it wasn't built from.</p>
+  <div class="callout"><span class="pill plum">Running example</span>On <em>“a a b a → 3”</em> vs. <em>“a b b b → 1”</em>, swapping only the stored count directions from the second string into the first must turn the model's answer from 3 into 1.</div>
 </section>
 
-<!-- BOXES IN A FLOW: a sequence of stages or levels joined by arrows. A box is an outlined panel: an optional pill
-     label, an <h3> in its color, then a line or two. "fill" gives it a light background. A flow of 3 to 5 boxes
-     reads best; add "down" for a vertical flow. A CALLOUT: a worked or running example, set apart (plum by default). -->
-<section class="slide" data-section="main">
-  <h2>Four Levels of Understanding</h2>
-  <p class="sub">Each level asks more of an explanation than the one before</p>
+<!-- ACT 1 · FULL SYSTEM OVERVIEW: name the 3–5 main technical pieces cleanly; reuse these exact names in Acts 2 and 3. -->
+<section class="slide" data-section="system" data-slide-id="system-overview">
+  <h2>The Four-Piece Discovery System</h2>
+  <p class="sub">Four connected pieces turn a target behavior into a verified causal explanation — or decline cleanly</p>
   <div class="flow">
-    <div class="box slate"><span class="pill slate">Level 1</span><h3>Importance</h3><p class="small">Removing a part changes the answer.</p></div>
-    <div class="box amber"><span class="pill amber">Level 2</span><h3>Prediction</h3><p class="small">A curve predicts how outputs move under edits.</p></div>
-    <div class="box sage fill"><span class="pill solid sage">Level 3 · our bar</span><h3>Mechanism</h3><p class="small">Named variables, where they live, how they combine.</p></div>
-    <div class="box teal"><span class="pill teal">Level 4 · goal</span><h3>Reusable module</h3><p class="small">The mechanism transfers to new tasks.</p></div>
+    <div class="box teal fill"><span class="pill teal">Piece 1</span><h3>Site Screening</h3><p class="small">Finds which layers and heads move the answer.</p></div>
+    <div class="box teal fill"><span class="pill teal">Piece 2</span><h3>Direction Finder</h3><p class="small">Isolates the fewest linear directions carrying the count.</p></div>
+    <div class="box teal fill"><span class="pill teal">Piece 3</span><h3>Rule Fitter</h3><p class="small">Fits how downstream layers map the count to logits.</p></div>
+    <div class="box teal fill"><span class="pill teal">Piece 4</span><h3>Held-Out Verifier</h3><p class="small">Stress-tests predictions on unseen strings and lengths.</p></div>
   </div>
-  <div class="callout"><span class="pill plum">Running example</span><b>Level 1</b> says layer 2 matters for "a a b a → 3". <b>Level 3</b> says layer 2 stores a count of a's in two directions, and swapping them in from "a b b b" turns the answer into 1.</div>
+  <p class="note"><b>How the pieces connect:</b> each piece narrows the search for the next and can halt early if the data fails its bar, preventing post-hoc stories.</p>
 </section>
 
-<!-- SECTION DIVIDER: marks the transition into a new category (teal for method, sage for progress, amber for upcoming,
-     slate for appendix). Include a short kicker, the section heading, a framing subtitle, and 3-4 preview items. -->
-<section class="slide divider teal" data-section="method">
+<!-- ACT 1 · TECHNICAL PIECE WALKTHROUGH: medium technical depth with .steps strip, definitions, mechanism, pass/fail, and running example. -->
+<section class="slide" data-section="system" data-slide-id="piece-directions">
+  <h2>Piece 2: Isolating Causal Directions</h2>
+  <p class="sub">Finds the smallest set of linear patterns inside the screened layer that transfers the full count effect</p>
+  <div class="steps"><span class="done">1. Site Screening</span><span class="now">2. Direction Finder</span><span>3. Rule Fitter</span><span>4. Held-Out Verifier</span></div>
+  <div class="cols">
+    <div class="card teal">
+      <h3>How it works (from Piece 1 → Piece 3)</h3>
+      <ol>
+        <li><strong>Input from Piece 1:</strong> activations from the screened layer on prompt pairs that differ only in their count of <em>a</em>'s.</li>
+        <li><strong>Direction definition:</strong> a fixed weighted pattern across the layer's neurons; projecting splits each activation into the part <em>along</em> the direction vs. the perpendicular remainder.</li>
+        <li><strong>Selective swap &amp; hand-off:</strong> copies only the coordinates along 1, 2, or 4 candidate directions into the base run, then passes the winning subspace to <strong>Piece 3 (Rule Fitter)</strong>.</li>
+      </ol>
+    </div>
+    <div class="card sage">
+      <h3>Pass / decline bar</h3>
+      <ul>
+        <li><strong>Carries the effect:</strong> swapping only those directions achieves at least <strong>90%</strong> of a full-layer swap's shift.</li>
+        <li><strong>Leaves remainder quiet:</strong> swapping only the perpendicular remainder moves outputs under <strong>10%</strong>.</li>
+        <li><strong>Decline rule:</strong> if no candidate set beats random directions of the same rank, stop and report no explanation.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="callout"><span class="pill plum">Running example</span>Copying just 2 directions from <em>“a b b b”</em> (count 1) into <em>“a a b a”</em> (count 3) flips the output from 3 to 1; copying every other coordinate leaves the output at 3.</div>
+</section>
+
+<!-- ACT 2 · SECTION DIVIDER: signals transition from Conceptual System to Chronological Implementation. -->
+<section class="slide divider sage" data-section="implementation" data-slide-id="div-implementation">
   <div class="band">
-    <p class="kicker">Section 2 · Technical Explanations</p>
-    <h1>How the Discovery Method Works</h1>
-    <p class="sub">From raw layer activations to a verified, causal counting variable — traced step by step</p>
+    <p class="kicker">Part 2 · Implementation &amp; Milestones</p>
+    <h1>Building and Testing the System in Order</h1>
+    <p class="sub">Milestones M1–M3 connect directly to our 4 system pieces — separating completed results from planned runs</p>
   </div>
   <div class="cols">
-    <div class="box teal fill"><h3>Model anatomy</h3><p class="small">Where attention heads and feed-forward layers write into the stream.</p></div>
-    <div class="box teal fill"><h3>Step-by-step pipeline</h3><p class="small">Each stage explained on one slide with our running example.</p></div>
-    <div class="box teal fill"><h3>Verification checks</h3><p class="small">How we prove a direction carries the effect instead of correlating.</p></div>
+    <div class="box sage fill"><h3>Milestone map</h3><p class="small">How M1, M2, and M3 map onto Pieces 1–4 in chronological order.</p></div>
+    <div class="box sage fill"><h3>Completed results</h3><p class="small">What held up, what surprised us, and how we interpreted it.</p></div>
+    <div class="box slate fill"><h3>Planned experiments</h3><p class="small">Unrun tests clearly marked with what they will prove or falsify.</p></div>
   </div>
 </section>
 
-<!-- PREDICT -> OBSERVE -> EXPLAIN (POE): highlights pre-registered expectations vs. actual reality.
-     Add class="surprise" on the Observed box when reality contradicted the prediction! -->
-<section class="slide" data-section="progress">
-  <h2>A Surprise on Longer Strings Changed Our Hypothesis</h2>
-  <p class="sub">Adding more directions did not rescue unseen lengths — fitting range was the bottleneck</p>
-  <div class="poe">
-    <div class="box navy">
-      <span class="pill navy">1. Predicted</span>
-      <h3>Rank bottleneck</h3>
-      <p class="small">Expanding from 2 to 8 directions would lift length-16 transfer above the <strong>90%</strong> bar.</p>
-    </div>
-    <div class="box crimson fill surprise">
-      <span class="pill solid crimson">2. Observed · Surprise</span>
-      <h3>Flat at 38%</h3>
-      <p class="small">Even 8 directions stayed at <strong>38%</strong> on length 16 (0 of 4 seeds passed), while seen lengths held at <strong>96%</strong>.</p>
-    </div>
-    <div class="box teal fill">
-      <span class="pill teal">3. Explained</span>
-      <h3>Range overfitting</h3>
-      <p class="small">The probe fitted only short strings (3–8); it learned position shortcuts rather than a length-invariant counter.</p>
-    </div>
+<!-- ACT 2 · CHRONOLOGICAL MILESTONE MAP: connects M1..Mn in order back to Act 1's technical pieces. -->
+<section class="slide" data-section="implementation" data-slide-id="impl-roadmap">
+  <h2>Implementation Roadmap: Milestones M1–M3</h2>
+  <p class="sub">Each milestone builds and validates specific pieces of the 4-piece system in chronological order</p>
+  <div class="flow tight">
+    <div class="box sage fill"><a href="#M1"><b>M1</b></a> <span class="chip done">done</span><h3>Single-Model Discovery</h3><p class="small">Validates <strong>Pieces 1–3</strong> on a 2-layer transformer (lengths 3–8).</p></div>
+    <div class="box amber fill"><a href="#M2"><b>M2</b></a> <span class="chip active">active</span><h3>Length Generalization</h3><p class="small">Stress-tests <strong>Pieces 2 &amp; 4</strong> on unseen long strings (lengths 9–16).</p></div>
+    <div class="box slate"><a href="#M3"><b>M3</b></a> <span class="chip planned">planned</span><h3>Cross-Model Transfer</h3><p class="small"><em>Not yet run:</em> tests all <strong>4 pieces</strong> unchanged on 3 larger models.</p></div>
   </div>
-  <p class="note amber"><b>Pivot:</b> refit the two directions on mixed lengths (3–16) instead of searching for higher-rank subspaces.</p>
+  <p class="note"><b>Reading order ahead:</b> the next slides walk through M1 → M2 → M3 in order, clearly distinguishing completed measurements from planned runs.</p>
 </section>
 
-<!-- RESEARCH TRAJECTORY (traj): traces how the project's beliefs evolved across pivots and milestones. -->
-<section class="slide" data-section="progress">
-  <h2>How Our Understanding Evolved</h2>
-  <p class="sub">Three pivots from naive accuracy to a verified causal counter</p>
-  <div class="traj">
-    <div class="box slate"><span class="pill slate">Start</span><h3>Attention-only guess</h3><p class="small">Assumed head 1.2 counted tokens directly.</p></div>
-    <div class="box crimson"><span class="pill crimson">Refuted</span><h3>Head swap failed</h3><p class="small">Swapping head 1.2 moved answers only 12%.</p></div>
-    <div class="box sage fill"><span class="pill sage">Established</span><h3>2D layer-2 subspace</h3><p class="small">Swaps moved 94% on trained lengths (<a href="#claim-count-directions">claim</a>).</p></div>
-    <div class="box amber fill"><span class="pill amber">Now</span><h3>Mixed-length fit</h3><p class="small">Testing generalization to length 16 (<a href="#M2">M2</a>).</p></div>
-  </div>
-</section>
-
-<!-- STEPS STRIP: where a slide sits in a multi-step method ("done" for earlier steps, "now" for this one).
-     Technical Explanation slides should be concrete and self-contained: define key concepts, explain inputs/how/why,
-     state the pass/fail bar, and trace the running example in a plum callout. -->
-<section class="slide" data-section="method">
-  <h2>Step 2: Find the Few Directions in Layer 2 That Carry the Count</h2>
-  <p class="sub">A direction is a fixed weighted pattern across the layer's neurons; we keep the smallest set that transfers the count</p>
-  <div class="steps"><span class="done">1. Find the layer</span><span class="now">2. Find the directions</span><span>3. Fit the rule</span><span>4. Test on new cases</span></div>
-  <div class="cols">
-    <div class="card teal"><h3>How it works</h3><ol><li><strong>Input:</strong> layer-2 activations from pairs of strings that differ only in how many <em>a</em>'s appear.</li><li><strong>Split the vector:</strong> project each layer-2 output onto 1, 2, or 4 candidate directions (the part along them vs. the perpendicular remainder).</li><li><strong>Swap only one piece:</strong> copy the donor's coordinates along those directions into the base run, leaving the rest unchanged.</li></ol></div>
-    <div class="card sage"><h3>Pass / fail criteria</h3><ul><li><strong>Carries the effect:</strong> swapping only those directions produces at least <strong>90%</strong> of a full-layer swap's shift (hits <strong>94%</strong> here).</li><li><strong>Leaves the rest clean:</strong> swapping only the perpendicular remainder moves the answer under <strong>10%</strong> (<strong>3%</strong> here), proving the count isn't smeared elsewhere.</li><li><strong>Decline rule:</strong> if no set up to 4 directions beats random directions of the same size, stop and report no explanation.</li></ul></div>
-  </div>
-  <div class="callout"><span class="pill plum">Running example</span>Copying only those 2 directions from <em>“a b b b”</em> (count 1) into <em>“a a b a”</em> (count 3) shifts the output from 3 to 1; copying every other coordinate leaves the output at 3.</div>
-</section>
-
-<!-- BIG NUMBERS (stats) and BARS AGAINST A TARGET (meters). A meter's --v is the value and --t the target line,
-     both as a percentage of the bar; leave --t out for no target. Use them for the few numbers that matter most. -->
-<section class="slide" data-section="progress">
-  <h2>The Count Survives on New Lengths, but Not on Long Ones</h2>
-  <p class="sub">Share of the effect carried by the two directions, by string length</p>
+<!-- ACT 2 · COMPLETED MILESTONE RESULT: stats + meters + clear interpretation + link to Act 1 pieces. -->
+<section class="slide" data-section="implementation" data-slide-id="impl-m1">
+  <h2>M1: Two Directions Recover the Count</h2>
+  <p class="sub">Completed — validates Pieces 1–3 on short strings (lengths 3–8), clearing the 90% bar across all 3 seeds</p>
   <div class="stats">
-    <div class="stat sage"><b>94%</b><span>of swaps move the answer as predicted (lengths 3–8)</span></div>
-    <div class="stat amber"><b>71%</b><span>on lengths 9–12, never seen in fitting</span></div>
-    <div class="stat crimson"><b>0 of 4</b><span>runs pass at length 16</span></div>
+    <div class="stat sage"><b>94%</b><span>effect carried by 2 directions (vs. 90% bar)</span></div>
+    <div class="stat sage"><b>3%</b><span>remainder drift (under 10% cap)</span></div>
+    <div class="stat sage"><b>3 of 3</b><span>random seeds pass blindly (<a href="#claim-count-directions">claim</a>)</span></div>
   </div>
-  <div class="stack">
-    <div class="meter sage" style="--v:94%; --t:90%"><span>Lengths 3–8</span><i></i><b>94%</b></div>
-    <div class="meter amber" style="--v:71%; --t:90%"><span>Lengths 9–12</span><i></i><b>71%</b></div>
-    <div class="meter crimson" style="--v:38%; --t:90%"><span>Length 16</span><i></i><b>38%</b></div>
+  <div class="cols">
+    <div class="card sage">
+      <h3><span class="pill solid sage">Completed</span> What held up</h3>
+      <p>Piece 1 narrowed the circuit to layer 2, Piece 2 isolated a 2D subspace, and Piece 3's linear rule predicted unseen swaps on lengths 3–8 with 94% transfer.</p>
+    </div>
+    <div class="card navy">
+      <h3>Interpretation</h3>
+      <p>The model genuinely encodes a compact count variable rather than relying on token-position lookup — giving us a clean baseline to stress-test on longer strings in <strong>M2</strong>.</p>
+    </div>
   </div>
-  <p class="small muted">Dashed line: the 90% bar, fixed before the runs.</p>
 </section>
 
-<!-- A COMPACT TABLE with claim STATUS CHIPS: highlight the few decisive claims (6–7 rows max) and link to Explorer.
-     chip supported | proposed | contested | refuted | retracted; milestone chip done | active | planned | blocked | dropped. -->
-<section class="slide" data-section="appendix">
-  <h2>Key Claims at a Glance</h2>
-  <p class="sub">The decisive claims behind our findings (open Explorer for the complete record)</p>
+<!-- ACT 2 · ACTIVE MILESTONE (COMPLETED SURPRISE VS. PLANNED NEXT): clearly separates measured vs. unrun! -->
+<section class="slide" data-section="implementation" data-slide-id="impl-m2">
+  <h2>M2: Short-Range Fits Break on Long Strings</h2>
+  <p class="sub">Active — completed tests exposed a fitting-range limit in Piece 2; a mixed-length refit is planned next</p>
+  <div class="cols top">
+    <div class="card sage">
+      <h3><span class="pill solid sage">Completed so far</span> What failed &amp; why</h3>
+      <div class="stack">
+        <div class="meter amber" style="--v:71%; --t:90%"><span>Lengths 9–12</span><i></i><b>71%</b></div>
+        <div class="meter crimson" style="--v:38%; --t:90%"><span>Length 16 (0 of 4 seeds)</span><i></i><b>38%</b></div>
+      </div>
+      <p class="small"><strong>Interpretation:</strong> adding up to 8 directions stayed flat at 38%. Fitting only on lengths 3–8 let Piece 2 pick up position shortcuts instead of a length-invariant counter.</p>
+    </div>
+    <div class="card slate">
+      <h3><span class="pill slate">Planned · Not yet run</span> Mixed-length refit</h3>
+      <ul>
+        <li><strong>Experiment:</strong> refit Piece 2 on balanced lengths 3–12, keeping lengths 13–16 strictly held out.</li>
+        <li><strong>Tests:</strong> whether Piece 2's direction finder generalizes once range bias is removed.</li>
+        <li><strong>Pass bar:</strong> ≥ 90% transfer on held-out length 16 across 3 seeds.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ACT 2 · PLANNED MILESTONE (NOT YET RUN): unmistakably marked Planned so it's never confused with measured data. -->
+<section class="slide" data-section="implementation" data-slide-id="impl-m3">
+  <h2>M3 (Planned): Cross-Model Stress Test</h2>
+  <p class="sub">Not yet run — will freeze all 4 pieces and test whether they work unchanged on three larger architectures</p>
+  <div class="cols">
+    <div class="card slate">
+      <h3><span class="pill slate">Planned · Not yet run</span> Experimental design</h3>
+      <ul>
+        <li><strong>Frozen system:</strong> lock Pieces 1–4 after M2 finishes; no per-model tuning allowed.</li>
+        <li><strong>Target suite:</strong> 3 larger transformers (6–12 layers) on counting and two transfer tasks.</li>
+      </ul>
+    </div>
+    <div class="card amber">
+      <h3>What would pass vs. falsify</h3>
+      <ul>
+        <li><strong>Pass:</strong> discovers a verified circuit on at least 2 of 3 models and declines cleanly on unsolvable controls.</li>
+        <li><strong>Falsify:</strong> if Piece 2 declines on all larger models, linear subspaces are too restrictive for deeper networks.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ACT 3 · SECTION DIVIDER: zooms back out to Act 1's full system view. -->
+<section class="slide divider amber" data-section="status" data-slide-id="div-status">
+  <div class="band">
+    <p class="kicker">Part 3 · System Status</p>
+    <h1>Returning to the Full System View</h1>
+    <p class="sub">Where each of our 4 technical pieces stands today, which milestones back it, and what remains</p>
+  </div>
+</section>
+
+<!-- ACT 3 · FINAL SYSTEM STATUS BOARD: maps Act 1's EXACT technical pieces back to Milestones & remaining work! -->
+<section class="slide" data-section="status" data-slide-id="status-board">
+  <h2>System Status: What Works and What Remains</h2>
+  <p class="sub">Pieces 1 and 3 are validated; Piece 2 needs mixed-length generalization in M2 before freezing for M3</p>
   <table>
-    <thead><tr><th>Claim</th><th>Status</th><th class="num">Evidence</th></tr></thead>
+    <thead><tr><th>System Piece (from Part 1)</th><th>Milestones</th><th>Status</th><th>What works &amp; what remains</th></tr></thead>
     <tbody>
-      <tr><td><a href="#claim-count-directions">The count lives in two directions of layer 2</a></td><td><span class="chip supported">supported</span></td><td class="num">3 runs</td></tr>
-      <tr class="hl"><td><a href="#claim-long-strings">The mechanism fails past length 12</a></td><td><span class="chip proposed">proposed</span></td><td class="num">1 run</td></tr>
-      <tr><td><a href="#claim-attention-only">Attention alone does the counting</a></td><td><span class="chip refuted">refuted</span></td><td class="num">2 runs</td></tr>
+      <tr><td><strong>1. Site Screening</strong></td><td><a href="#M1">M1</a></td><td><span class="chip done">validated</span></td><td>Isolates the active layer cleanly across all 3 seeds; ready for M3.</td></tr>
+      <tr class="hl"><td><strong>2. Direction Finder</strong></td><td><a href="#M1">M1</a>, <a href="#M2">M2</a></td><td><span class="chip active">partial</span></td><td>Passes short strings (94%), fails length 16 (38%); mixed-length refit planned in M2.</td></tr>
+      <tr><td><strong>3. Rule Fitter</strong></td><td><a href="#M1">M1</a></td><td><span class="chip done">validated</span></td><td>Linear count rule tracks swaps accurately once directions hold.</td></tr>
+      <tr><td><strong>4. Held-Out Verifier</strong></td><td><a href="#M2">M2</a>, <a href="#M3">M3</a></td><td><span class="chip planned">in progress</span></td><td>Caught the M2 length-16 failure; full cross-model stress test awaits M3.</td></tr>
     </tbody>
   </table>
+  <p class="note amber"><b>Immediate next step:</b> finish the mixed-length refit in <a href="#M2">M2</a>, then lock the system for the <a href="#M3">M3</a> cross-model test.</p>
 </section>
 
-<!-- A DRAWING: inline SVG for a schematic, a small chart or a diagram that boxes can't show. Give it a viewBox and
-     draw in the palette's colors; text inherits the deck's font. Marker ids must be unique to their slide. -->
-<section class="slide" data-section="progress">
-  <h2>Why More Directions Don't Close the Gap</h2>
-  <p class="sub">Seen lengths pass at any size; unseen lengths stay below the bar</p>
-  <div class="cols w3-2 middle">
-    <svg viewBox="0 0 560 300" role="img" aria-label="Effect carried against the number of directions">
-      <defs><marker id="arr-gap" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#4A5C6E"/></marker></defs>
-      <line x1="60" y1="260" x2="540" y2="260" stroke="#4A5C6E" stroke-width="2" marker-end="url(#arr-gap)"/>
-      <line x1="60" y1="260" x2="60" y2="20" stroke="#4A5C6E" stroke-width="2" marker-end="url(#arr-gap)"/>
-      <line x1="60" y1="90" x2="530" y2="90" stroke="#1C2833" stroke-width="1.5" stroke-dasharray="6 5"/>
-      <text x="470" y="82" font-size="15" fill="#4A5C6E">the bar</text>
-      <polyline points="110,70 250,55 390,50 510,48" fill="none" stroke="#087F8C" stroke-width="3"/>
-      <polyline points="110,190 250,160 390,140 510,132" fill="none" stroke="#B33A3A" stroke-width="3"/>
-      <g fill="#087F8C"><circle cx="110" cy="70" r="6"/><circle cx="250" cy="55" r="6"/><circle cx="390" cy="50" r="6"/><circle cx="510" cy="48" r="6"/></g>
-      <g fill="#B33A3A"><circle cx="110" cy="190" r="6"/><circle cx="250" cy="160" r="6"/><circle cx="390" cy="140" r="6"/><circle cx="510" cy="132" r="6"/></g>
-      <text x="120" y="45" font-size="16" font-weight="700" fill="#087F8C">seen lengths</text>
-      <text x="300" y="185" font-size="16" font-weight="700" fill="#B33A3A">unseen lengths</text>
-      <text x="300" y="290" font-size="15" fill="#4A5C6E" text-anchor="middle">number of directions</text>
-    </svg>
-    <div class="card navy"><h3>What this shows</h3><ul><li><strong>Not a size limit:</strong> adding directions barely helps unseen lengths.</li><li><strong>The likely cause:</strong> the directions were fitted on short strings only.</li></ul></div>
+<!-- OPTIONAL APPENDIX · POE / TRAJECTORY / EQUATION / DRAWING blocks remain available whenever needed in Acts 1–2 or Appendix. -->
+<section class="slide divider slate" data-section="appendix" data-slide-id="div-appendix">
+  <div class="band">
+    <p class="kicker">Appendix</p>
+    <h1>Backup Reference &amp; Diagnostics</h1>
+    <p class="sub">Full equations, diagnostic plots, and claim tables kept out of the main 3-act narrative</p>
   </div>
 </section>
 
-<!-- MATH: $...$ inline, $$...$$ for a displayed equation (LaTeX). Write &lt; &gt; &amp; for <, > and &. -->
-<section class="slide" data-section="method">
-  <h2>The Rule the Next Layer Applies</h2>
-  <p class="sub">A two-variable formula predicts the output from the stored count</p>
-  <p class="lead center">$$\hat{y} = \operatorname{round}\big(w \cdot c_{\text{a}} + b\big), \qquad c_{\text{a}} = \#\{i : x_i = \text{a}\}$$</p>
-  <div class="cols">
-    <div class="card teal"><h3>Fitted</h3><p>$w = 0.98 \pm 0.02$ and $b = 0.03$ on lengths $3 \le n \le 8$.</p></div>
-    <div class="card amber"><h3>Still open</h3><p>Whether the same $w$ holds for $n &gt; 12$.</p></div>
+<section class="slide" data-section="appendix" data-slide-id="app-poe-example">
+  <h2>Why Length 16 Broke Our Hypothesis</h2>
+  <p class="sub">Predict → Observe → Explain breakdown showing why higher rank failed to rescue long strings</p>
+  <div class="poe">
+    <div class="box navy"><span class="pill navy">1. Predicted</span><h3>Rank bottleneck</h3><p class="small">Expanding from 2 to 8 directions would lift length-16 transfer above <strong>90%</strong>.</p></div>
+    <div class="box crimson fill surprise"><span class="pill solid crimson">2. Observed · Surprise</span><h3>Flat at 38%</h3><p class="small">Even 8 directions stayed at <strong>38%</strong> on length 16 (0 of 4 seeds), while short strings held at <strong>96%</strong>.</p></div>
+    <div class="box teal fill"><span class="pill teal">3. Explained</span><h3>Range shortcut</h3><p class="small">Directions fitted only on lengths 3–8 learned position shortcuts rather than a true counter.</p></div>
   </div>
-</section>
-
-<!-- A FIGURE from the repository: <figure><img src="/results/figs/acc.png" alt="…"><figcaption>…</figcaption></figure>,
-     by the image's path from the repository root. Pair it with a card that says what to see in it. (Not shown here,
-     since this file has no repository.) -->
-
-<!-- THE SCORECARD: what works, what's uncertain, what failed, side by side. -->
-<section class="slide" data-section="progress">
-  <h2>Honest Scorecard</h2>
-  <p class="sub">What the evidence supports today, and what it doesn't</p>
-  <div class="cols top">
-    <div class="card sage"><h3>Works</h3><ul><li>The count is found blind, in 3 of 3 seeds.</li><li>Swaps move answers as predicted on seen lengths.</li></ul></div>
-    <div class="card amber"><h3>Uncertain</h3><ul><li>Lengths 9–12: close to the bar, one run.</li></ul></div>
-    <div class="card crimson"><h3>Failed</h3><ul><li>Length 16: 0 of 4 runs.</li><li>"Attention alone" is refuted.</li></ul></div>
-  </div>
-</section>
-
-<!-- THE ROADMAP: milestones as a flow of boxes with status chips, linked to the Explorer. -->
-<section class="slide" data-section="upcoming">
-  <h2>Roadmap: From One Model to Many</h2>
-  <p class="sub">Each milestone builds on the one before</p>
-  <div class="flow tight">
-    <div class="box sage"><a href="#M1"><b>M1</b></a> <span class="chip done">done</span><h3>Find the count</h3><p class="small">In one 2-layer model.</p></div>
-    <div class="box teal fill"><a href="#M2"><b>M2</b></a> <span class="chip active">active</span><h3>New lengths</h3><p class="small">Hold up on lengths never seen.</p></div>
-    <div class="box slate"><a href="#M3"><b>M3</b></a> <span class="chip planned">planned</span><h3>Other models</h3><p class="small">Same method, three model sizes.</p></div>
-  </div>
-  <p class="note amber"><b>Next:</b> refit the directions on mixed lengths, then rerun the length-16 test.</p>
 </section>
