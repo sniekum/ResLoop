@@ -62,6 +62,15 @@ CHECKPOINT_EVERY = 5     # steps per team between scheduled checkpoints
 # reviewer says OK — prevents one reviewer from spinning silently without hitting the dual-reviewer trigger).
 # TRIGGER_SINGLE_REVIEWER_CHANGES = 3
 
+# Context-lifecycle policy (also editable in Settings). Instead of wiping every agent at every checkpoint, Sloop
+# keeps coders warm across continuing directives, soft-compacts where the harness supports /compact (Claude Code,
+# Codex; Antigravity uses native auto-compaction), and hard-resets on workstream switches, thrashing, or turn caps.
+# PLANNER_RESET_EVERY = 8          # soft-compact planner every N checkpoints; hard-reset every 2*N (0 = off)
+# CODER_COMPACT_TURNS = 10         # soft-compact coder after N turns since last compact/reset (0 = off)
+# CODER_RESET_TURNS = 16           # hard-reset coder after N turns since last reset (0 = off)
+# REVIEWER_RESET_TURNS = 8         # hard-reset reviewers after N turns since last reset (0 = off)
+# RESET_AT_CHECKPOINT = False      # set True to restore legacy hard-clear of all team roles at every checkpoint
+
 # Parallel teams use git worktrees under .herdr-loop/teams/tN/ (falling back to clones). Top-level untracked folders
 # or globs listed here are symlinked into each team worktree instead of copied.
 SHARE_INTO_TEAMS = ["data", "datasets", ".venv*", "venv*", "models"]

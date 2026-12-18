@@ -53,10 +53,19 @@ FAST_CRASH_SEC = 15                # turn finishing faster than this without out
 HEADLESS_REVIEWERS = False         # run step/checkpoint reviews headless (codex exec / claude -p) instead of in panes
 ISOLATE_LEAD_TEAM = False          # run team t1 in its own git worktree instead of the main checkout
 TEAM_LOCAL_REPLAN = True           # replan a finished team locally when another team is mid-long-turn
-RESET_AT_CHECKPOINT = True         # coder and reviewers start each new directive with a fresh context
-PLANNER_RESET_EVERY = 3            # reset the planner's context every N checkpoints (0 = never)
+RESET_AT_CHECKPOINT = False        # legacy: force hard context clear on all team roles at every checkpoint
+PLANNER_RESET_EVERY = 8            # soft-compact planner every N checkpoints; hard-reset every 2*N (0 = off)
+CODER_COMPACT_TURNS = 10           # soft-compact coder after N turns since last compact/reset (0 = off)
+CODER_RESET_TURNS = 16             # hard-reset coder after N turns since last reset (0 = off)
+REVIEWER_RESET_TURNS = 8           # hard-reset reviewers after N turns since last reset (0 = off)
 CLEAR_COMMAND = {"agy": "/clear", "codex": "/clear", "claude": "/clear"}
 CLEAR_WAIT_SEC = 4
+COMPACT_COMMAND = {
+    "claude": "/compact Keep our active directive, key file paths, test commands, and dead ends already ruled out.",
+    "codex": "/compact",
+    "agy": "",
+}
+COMPACT_WAIT_SEC = 6
 GOAL_FILE_PREFIXES = ("README", "MILESTONE", "ROADMAP", "GOAL")
 SHARE_INTO_TEAMS = ["data", "datasets", ".venv*", "venv*", "models"]  # untracked folders/globs linked into parallel teams
 WAIT_POLL_SEC = 60
@@ -126,6 +135,10 @@ EDITABLE_KEYS = (
     "MAX_TEAMS",
     "CHECKPOINT_EVERY",
     "TRIGGER_SINGLE_REVIEWER_CHANGES",
+    "PLANNER_RESET_EVERY",
+    "CODER_COMPACT_TURNS",
+    "CODER_RESET_TURNS",
+    "REVIEWER_RESET_TURNS",
     "SLIDES_AFTER_CHECKPOINT",
     "BRIEFING_AFTER_CHECKPOINT",
     "BRIEFING_MODEL",
@@ -1063,6 +1076,10 @@ def _coerce_setting(key: str, val):
             "MAX_TEAMS": (1, 8),
             "CHECKPOINT_EVERY": (1, 50),
             "TRIGGER_SINGLE_REVIEWER_CHANGES": (1, 20),
+            "PLANNER_RESET_EVERY": (0, 100),
+            "CODER_COMPACT_TURNS": (0, 100),
+            "CODER_RESET_TURNS": (0, 100),
+            "REVIEWER_RESET_TURNS": (0, 100),
             "TYPING_HOLD_SEC": (5, 600),
             "TURN_NOTIFY_MIN": (5, 720),
             "DISK_WARN_FREE_GB": (0, 2000),

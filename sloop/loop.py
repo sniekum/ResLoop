@@ -260,7 +260,9 @@ class Loop(CardsMixin):
                 if aid not in self.st["agents"]:
                     spec = self.role_spec(role)
                     self.st["agents"][aid] = {"name": f"{self.st['prefix']}-{tid}-{role}", "kind": spec["kind"],
-                                              "role": role, "team": tid, "fresh": True, "turns": 0, "pane": None}
+                                              "role": role, "team": tid, "fresh": True, "compact": False,
+                                              "turns": 0, "turns_since_reset": 0, "turns_since_compact": 0,
+                                              "pane": None}
             self.save()
         self.rebuild_agents()
 
@@ -370,7 +372,8 @@ class Loop(CardsMixin):
             if not self.agent_alive(a):
                 raise
         with self.lock:
-            self.st["agents"][a.id].update(pane=pane, fresh=True, turns=0)
+            self.st["agents"][a.id].update(pane=pane, fresh=True, compact=False, turns=0,
+                                           turns_since_reset=0, turns_since_compact=0)
             self.save()
         self.ev(f"started {a.label} ({a.kind}) as '{a.name}'")
 
@@ -545,17 +548,37 @@ class Loop(CardsMixin):
                 break  # still working (timeout) or stalled: wait it out, then check the output
         self.settle(a)
 
-    def clear_context(self, a: Agent) -> None:
-        cmd = cfg.CLEAR_COMMAND.get(a.kind)
+    def clear_context(self, a: Agent) -> bool:
+        cmd = (cfg.CLEAR_COMMAND.get(a.kind) or "").strip()
         if not cmd:
-            return
+            return False
         self.wait_hold(a)
         try:
             herdr("agent", "prompt", a.name, cmd)
             time.sleep(cfg.CLEAR_WAIT_SEC)
             self.ev(f"reset {a.label}'s context")
+            return True
         except HerdrError as e:
             self.ev(f"couldn't reset {a.label}'s context ({e.code or e})")
+            return False
+
+    def compact_context(self, a: Agent) -> bool:
+        cmd = (cfg.COMPACT_COMMAND.get(a.kind) or "").strip()
+        if not cmd:
+            return False
+        self.wait_hold(a)
+        try:
+            resp = herdr("agent", "prompt", a.name, cmd, "--wait", "--timeout", str(cfg.CHUNK_MS))
+            st = agent_status(resp)
+            if st and st not in ("idle", "done"):
+                self.settle(a)
+            elif not st and cfg.COMPACT_WAIT_SEC > 0:
+                time.sleep(cfg.COMPACT_WAIT_SEC)
+            self.ev(f"compacted {a.label}'s context")
+            return True
+        except HerdrError as e:
+            self.ev(f"couldn't compact {a.label}'s context ({e.code or e})")
+            return False
 
     def turn(self, a: Agent, card: Path, make_card, check, fix_msg: str, label: str, default=None, keep=False,
              headless: bool = False):
@@ -572,15 +595,47 @@ class Loop(CardsMixin):
             r = check()
             if r is not None:  # it was still finishing this when we (re)started
                 return r, False
+            try:
+                cfg.reload_if_changed()
+            except Exception:
+                pass
             ast = self.st["agents"][a.id]
+            prev_turns = int(ast.get("turns", 0) or 0)
+            tsr = int(ast.get("turns_since_reset", prev_turns) or 0)
+            tsc = int(ast.get("turns_since_compact", tsr) or 0)
             fresh = (ast.get("fresh", True) and not keep) or headless
-            if not headless and fresh and ast.get("turns", 0) > 0:
-                self.clear_context(a)
+            do_compact = False
+            if not headless and not keep and prev_turns > 0:
+                if not fresh:
+                    if a.role == "coder" and cfg.CODER_RESET_TURNS and tsr >= cfg.CODER_RESET_TURNS:
+                        fresh = True
+                    elif a.role in cfg.REVIEW_ROLES and cfg.REVIEWER_RESET_TURNS and tsr >= cfg.REVIEWER_RESET_TURNS:
+                        fresh = True
+                if not fresh:
+                    if ast.get("compact") or (
+                        a.role == "coder" and cfg.CODER_COMPACT_TURNS and tsc >= cfg.CODER_COMPACT_TURNS
+                    ):
+                        do_compact = True
+            cleared = False
+            compacted = False
+            if not headless and prev_turns > 0:
+                if fresh:
+                    cleared = self.clear_context(a)
+                elif do_compact:
+                    self.compact_context(a)
+                    compacted = True
             self.refresh_rules()
             if a.team:
                 self.mirror_shared(a.team)
             card.parent.mkdir(parents=True, exist_ok=True)
             with self.lock:
+                if cleared or (fresh and prev_turns == 0):
+                    ast["turns_since_reset"] = 0
+                    ast["turns_since_compact"] = 0
+                    ast["compact"] = False
+                elif compacted:
+                    ast["turns_since_compact"] = 0
+                    ast["compact"] = False
                 card.write_text(make_card(fresh))
                 self.save()
             a.set(label + (" (headless)" if headless else ""))
@@ -588,10 +643,6 @@ class Loop(CardsMixin):
             prompt = f"New task: read `{self.R(a, card)}` and do exactly what it says."
             try:
                 if headless:
-                    try:
-                        cfg.reload_if_changed()
-                    except Exception:
-                        pass
                     hspec = self.role_spec(a.role)
                     hkind = hspec.get("kind") or a.kind
                     hargs = list(hspec.get("args") or [])
@@ -617,9 +668,14 @@ class Loop(CardsMixin):
                 a.set("idle")
             elapsed = time.time() - t0
             with self.lock:
+                p_turns = int(ast.get("turns", 0) or 0)
+                p_tsr = int(ast.get("turns_since_reset", p_turns) or 0)
+                p_tsc = int(ast.get("turns_since_compact", p_tsr) or 0)
                 if not keep:
                     ast["fresh"] = False
-                ast["turns"] = ast.get("turns", 0) + 1
+                ast["turns"] = p_turns + 1
+                ast["turns_since_reset"] = p_tsr + 1
+                ast["turns_since_compact"] = p_tsc + 1
                 self.save()
         if r is None:
             if not headless and not diag_tail:
@@ -1530,7 +1586,8 @@ class Loop(CardsMixin):
             if "reporter" not in self.st["agents"]:
                 name = f"{self.st['prefix']}-reporter" + (f"-{want_kind}" if old_kind_changed else "")
                 self.st["agents"]["reporter"] = {"name": name, "kind": want_kind, "args": want_args,
-                                                 "role": "reporter", "team": None, "fresh": True, "turns": 0,
+                                                 "role": "reporter", "team": None, "fresh": True, "compact": False,
+                                                 "turns": 0, "turns_since_reset": 0, "turns_since_compact": 0,
                                                  "pane": None}
                 self.save()
             self.rebuild_agents()
@@ -1845,12 +1902,32 @@ class Loop(CardsMixin):
         (self.loop_dir(tid) / "DIRECTIVE.md").write_text(text)
         (self.p.directives / f"{label}-{tid}.md").write_text(text)
         t = self.team(tid)
+        old_ws, old_ms = t.get("workstream"), t.get("milestone")
+        new_ms = plan_milestone(body) or old_ms
+        ws_changed = slug != old_ws or bool(old_ms and new_ms and new_ms != old_ms)
         with self.lock:
             t.update(workstream=slug, title=name, directive=label, new_directive=True, directive_held_back=False,
-                     milestone=plan_milestone(body) or t.get("milestone"),
+                     rot_flag=False, directive_completed=False, milestone=new_ms,
                      steps_since_cp=0, health=new_health(), error=None)
-            for role in cfg.TEAM_ROLES:
-                self.st["agents"][f"{tid}.{role}"]["fresh"] = True
+            if cfg.RESET_AT_CHECKPOINT or ws_changed:
+                for role in cfg.TEAM_ROLES:
+                    ast = self.st["agents"][f"{tid}.{role}"]
+                    ast["fresh"] = True
+                    ast["compact"] = False
+            else:
+                # Same workstream & milestone: give reviewers fresh eyes on the new directive, keep coder warm up to budget
+                for role in cfg.REVIEW_ROLES:
+                    rast = self.st["agents"][f"{tid}.{role}"]
+                    rast["fresh"] = True
+                    rast["compact"] = False
+                coder_ast = self.st["agents"][f"{tid}.coder"]
+                c_tsr = int(coder_ast.get("turns_since_reset", coder_ast.get("turns", 0)) or 0)
+                c_tsc = int(coder_ast.get("turns_since_compact", c_tsr) or 0)
+                if cfg.CODER_RESET_TURNS and c_tsr >= cfg.CODER_RESET_TURNS:
+                    coder_ast["fresh"] = True
+                    coder_ast["compact"] = False
+                elif cfg.CODER_COMPACT_TURNS and c_tsc >= cfg.CODER_COMPACT_TURNS:
+                    coder_ast["compact"] = True
             self.save()
         self.ev(f"team {tid}: local replan assigned {label} (`{slug}`) without stalling on busy peer teams")
         return True
@@ -1893,11 +1970,15 @@ class Loop(CardsMixin):
             reasons = []
             if directive_accepted:
                 reasons.append("the coder reports its directive is done")
+                t["directive_completed"] = True
             reasons += [f"the {r} reviewer flagged OFF_TRACK" for r, v in verdicts.items() if v == "OFF_TRACK"]
+            if any(v == "OFF_TRACK" for v in verdicts.values()):
+                t["rot_flag"] = True
             if h["no_commit_streak"] >= cfg.TRIGGER_NO_COMMIT_STEPS:
                 reasons.append(f"no new commits for {h['no_commit_streak']} steps")
             if h["both_changes_streak"] >= cfg.TRIGGER_BOTH_CHANGES_STEPS:
                 reasons.append(f"both reviewers asked for changes {h['both_changes_streak']} steps in a row")
+                t["rot_flag"] = True
             for role, cnt in cstreak.items():
                 if cnt >= cfg.TRIGGER_SINGLE_REVIEWER_CHANGES and h["both_changes_streak"] < cfg.TRIGGER_BOTH_CHANGES_STEPS:
                     reasons.append(f"the {role} reviewer asked for changes {cnt} steps in a row")
@@ -2123,13 +2204,22 @@ class Loop(CardsMixin):
                 v, det = self.resolve_human(a, d / f"review-{role}.task.md", d / f"review-{role}.md", "ASSESSMENT", v,
                                             det, "ON_TRACK")
                 self.scan_record(a, d / f"review-{role}.md", {"team": tid, "checkpoint": k})
+            if k > 0 and v == "OFF_TRACK":
+                with self.lock:
+                    self.team(tid)["rot_flag"] = True
             self.ev(f"c{k:02d}: {tid} {role} -> {v} {det}".rstrip())
 
     def cp_planner(self, k: int) -> str:
         a = self.agents["planner"]
         if k and cfg.PLANNER_RESET_EVERY and k % cfg.PLANNER_RESET_EVERY == 0 and not self.st["checkpoint"].get("planner_reset"):
+            hard = (k % (2 * cfg.PLANNER_RESET_EVERY) == 0)
             with self.lock:
-                self.st["agents"]["planner"]["fresh"] = True
+                past = self.st["agents"]["planner"]
+                if hard:
+                    past["fresh"] = True
+                    past["compact"] = False
+                else:
+                    past["compact"] = True
                 self.st["checkpoint"]["planner_reset"] = True
         self.write_status_md()
         started = self.st["checkpoint"].get("stage_started") or time.time()
@@ -2271,6 +2361,15 @@ class Loop(CardsMixin):
                 self.add_team(tid)
             t = self.team(tid)
             changed = t.get("workstream") != slug
+            old_ms = t.get("milestone")
+            new_ms = plan_milestone(body) if body is not None else old_ms
+            ms_changed = bool(old_ms and new_ms and new_ms != old_ms)
+            rot = bool(t.get("rot_flag"))
+            dir_completed = bool(t.get("directive_completed"))
+            prev_dir = read_text(self.loop_dir(tid) / "DIRECTIVE.md")
+            body_changed = body is not None and (
+                changed or ms_changed or dir_completed or not prev_dir.strip() or (body.strip() not in prev_dir)
+            )
             if self.is_isolated(tid) and not t.get("active") and (self.team_dir(tid) / ".git").exists():
                 note = self.sync_clone(tid)
                 if note:
@@ -2291,12 +2390,30 @@ class Loop(CardsMixin):
                 (self.p.directives / f"{label}-{tid}.md").write_text(text)
             with self.lock:
                 t.update(active=True, workstream=slug, title=name, steps_since_cp=0, cp_steps=[],
-                         directive_held_back=False, health=new_health(), error=None)
+                         directive_held_back=False, rot_flag=False, directive_completed=False,
+                         health=new_health(), error=None)
                 if body is not None:
-                    t.update(directive=label, new_directive=True, milestone=plan_milestone(body))
-                if changed or (cfg.RESET_AT_CHECKPOINT and k > 0):
+                    t.update(directive=label, new_directive=True, milestone=new_ms)
+                if changed or ms_changed or (cfg.RESET_AT_CHECKPOINT and k > 0):
                     for role in cfg.TEAM_ROLES:
-                        self.st["agents"][f"{tid}.{role}"]["fresh"] = True
+                        ast = self.st["agents"][f"{tid}.{role}"]
+                        ast["fresh"] = True
+                        ast["compact"] = False
+                elif k > 0:
+                    coder_ast = self.st["agents"][f"{tid}.coder"]
+                    c_tsr = int(coder_ast.get("turns_since_reset", coder_ast.get("turns", 0)) or 0)
+                    c_tsc = int(coder_ast.get("turns_since_compact", c_tsr) or 0)
+                    if rot or (cfg.CODER_RESET_TURNS and c_tsr >= cfg.CODER_RESET_TURNS):
+                        coder_ast["fresh"] = True
+                        coder_ast["compact"] = False
+                    elif cfg.CODER_COMPACT_TURNS and c_tsc >= cfg.CODER_COMPACT_TURNS:
+                        coder_ast["compact"] = True
+                    for role in cfg.REVIEW_ROLES:
+                        rast = self.st["agents"][f"{tid}.{role}"]
+                        r_tsr = int(rast.get("turns_since_reset", rast.get("turns", 0)) or 0)
+                        if rot or dir_completed or body_changed or (cfg.REVIEWER_RESET_TURNS and r_tsr >= cfg.REVIEWER_RESET_TURNS):
+                            rast["fresh"] = True
+                            rast["compact"] = False
         with self.lock:
             for tid, t in self.st["teams"].items():
                 if tid not in assigned and t.get("active"):
@@ -2365,6 +2482,7 @@ class Loop(CardsMixin):
         with self.lock:
             for a in self.st["agents"].values():
                 a["fresh"] = True
+                a["compact"] = False
             for t in self.st["teams"].values():
                 t.update(wait=None, integrate=[])
             save_json(self.p.pending, {"events": [c for c in self.pending_record() if c.get("by") == "human"]})
@@ -2975,6 +3093,13 @@ class Loop(CardsMixin):
             s["agents_info"] = [{"label": a.label, "name": a.name, "role": a.role, "team": a.team, "kind": a.kind,
                                  "model": cfg.agent_model_label(a.kind, a.role, args=self.role_args(a.role)),
                                  "activity": a.activity, "min": int((time.time() - a.since) / 60),
+                                 "turns": int(self.st["agents"].get(a.id, {}).get("turns", 0) or 0),
+                                 "turns_since_reset": int(
+                                     self.st["agents"].get(a.id, {}).get(
+                                         "turns_since_reset",
+                                         self.st["agents"].get(a.id, {}).get("turns", 0),
+                                     ) or 0
+                                 ),
                                  "held": self.hold_left(a),
                                  "headless": bool(cfg.HEADLESS_REVIEWERS and a.role in cfg.REVIEW_ROLES)} for a in live]
             s["pid"] = os.getpid()
@@ -3159,6 +3284,7 @@ class Loop(CardsMixin):
                 a = self.find_agent(args[0])
                 with self.lock:
                     self.st["agents"][a.id]["fresh"] = True
+                    self.st["agents"][a.id]["compact"] = False
                     self.save()
                 yield ok(f"{a.label}'s context resets before its next task.")
             elif cmd == "respawn":

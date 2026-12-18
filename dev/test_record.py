@@ -1252,6 +1252,377 @@ def unit(code: Path) -> None:
             cfg_mod._load_user_config()
             H.reload_config()
 
+    # Smart per-role context lifecycle, /compact vs /clear, turn-age tracking, and compact fresh-start handoffs
+    with tempfile.TemporaryDirectory() as td:
+        repo = Path(td)
+        gsh = lambda *a: subprocess.run(["git", *a], cwd=repo, capture_output=True, text=True, check=True)
+        gsh("init", "-q", "-b", "main")
+        gsh("config", "user.name", "test")
+        gsh("config", "user.email", "test@example.com")
+        (repo / "src").mkdir()
+        (repo / "src" / "model.py").write_text("x = 1\n")
+        (repo / "research").mkdir()
+        (repo / "research" / "OBJECTIVE.md").write_text("# Objective\nTest context lifecycle.\n")
+        (repo / "research" / "MILESTONES.md").write_text(MILESTONES)
+        gsh("add", "-A")
+        gsh("commit", "-q", "-m", "initial code")
+        (repo / "src" / "eval.py").write_text("y = 2\n")
+        gsh("add", "-A")
+        gsh("commit", "-q", "-m", "add eval script")
+
+        cfg_mod = H._config
+        check(cfg_mod.RESET_AT_CHECKPOINT is False and cfg_mod.PLANNER_RESET_EVERY == 8
+              and cfg_mod.CODER_COMPACT_TURNS == 10 and cfg_mod.CODER_RESET_TURNS == 16
+              and cfg_mod.REVIEWER_RESET_TURNS == 8
+              and cfg_mod.COMPACT_COMMAND["claude"].startswith("/compact")
+              and cfg_mod.COMPACT_COMMAND["codex"].startswith("/compact")
+              and cfg_mod.COMPACT_COMMAND["agy"] == "",
+              "default context-policy settings use smart per-role budgets and harness-appropriate /compact commands")
+        # Bounds validation in _coerce_setting
+        check(cfg_mod._coerce_setting("PLANNER_RESET_EVERY", "0") == 0
+              and cfg_mod._coerce_setting("CODER_COMPACT_TURNS", 12) == 12
+              and cfg_mod._coerce_setting("CODER_RESET_TURNS", 20) == 20
+              and cfg_mod._coerce_setting("REVIEWER_RESET_TURNS", 6) == 6,
+              "_coerce_setting accepts valid context-policy turn/checkpoint budgets")
+        bad_bound = False
+        try:
+            cfg_mod._coerce_setting("CODER_RESET_TURNS", -1)
+        except ValueError:
+            bad_bound = True
+        check(bad_bound, "_coerce_setting rejects negative context-policy values")
+
+        p = H.Paths(repo)
+        p.root.mkdir(parents=True, exist_ok=True)
+        p.cps.mkdir(parents=True, exist_ok=True)
+        p.directives.mkdir(parents=True, exist_ok=True)
+        p.protocol.write_text("# Protocol\n")
+        p.notebook.write_text("# Notebook\nProgress.\n")
+        p.notes.write_text("# Standing instructions\n- Always run pytest before committing.\n")
+        p.plan.write_text("# Plan P001\n## Workstream: baseline\n### Milestone\nM1\n### Objective\nBuild baseline.\n")
+        (p.root / "DIRECTIVE.md").write_text(
+            "# Directive D001 · workstream `baseline` (team t1)\n"
+            "_From the planner's plan P001 at checkpoint c00. The full plan is in `.herdr-loop/PLAN.md`._\n\n"
+            "### Milestone\nM1\n### Objective\nBuild baseline.\n"
+        )
+
+        class FakeCtxLoop:
+            def __init__(self):
+                self.p, self.repo = p, repo
+                self.lock = threading.RLock()
+                self.rules = H.load_rules()
+                self.rules_sig = (H.rules_signature(), True)
+                self.holds = {}
+                self.blocked = set()
+                self.events = []
+                self.cleared = []
+                self.compacted = []
+                self.cards_seen = []
+                self.st = {
+                    "run_id": "r-ctx", "plan_no": 1, "checkpoint_every": 5, "phase": "running",
+                    "branch": "main", "goal_files": [], "prior": [], "prefix": "ctx",
+                    "checkpoints": [], "checkpoint": None, "tells": {}, "notes_seen": {}, "protocol_seen": {},
+                    "orders": [], "pending": [], "proposals": [], "convo": [], "review_errors": [],
+                    "teams": {
+                        "t1": {
+                            "id": "t1", "active": True, "workstream": "baseline", "title": "baseline",
+                            "directive": "D001", "milestone": "M1", "workdir": ".", "branch": "main",
+                            "phase": "coder", "phase_started": time.time(), "phase_head": None,
+                            "step": None, "last_step": 1, "steps_since_cp": 2, "cp_steps": [1],
+                            "health": H.new_health(), "wait": None, "wait_result": None, "coder_status": None,
+                            "new_directive": False, "directive_held_back": False,
+                            "rot_flag": False, "directive_completed": False,
+                            "integrate": [], "results_offset": 0, "error": None,
+                        }
+                    },
+                    "agents": {
+                        "planner": {"name": "ctx-planner", "kind": "claude", "role": "planner", "team": None,
+                                    "fresh": False, "compact": False, "turns": 2, "turns_since_reset": 2,
+                                    "turns_since_compact": 2, "pane": None},
+                        "t1.coder": {"name": "ctx-t1-coder", "kind": "claude", "role": "coder", "team": "t1",
+                                     "fresh": False, "compact": False, "turns": 2, "turns_since_reset": 2,
+                                     "turns_since_compact": 2, "pane": None},
+                        "t1.bugs": {"name": "ctx-t1-bugs", "kind": "codex", "role": "bugs", "team": "t1",
+                                    "fresh": False, "compact": False, "turns": 2, "turns_since_reset": 2,
+                                    "turns_since_compact": 2, "pane": None},
+                        "t1.science": {"name": "ctx-t1-science", "kind": "claude", "role": "science", "team": "t1",
+                                       "fresh": False, "compact": False, "turns": 2, "turns_since_reset": 2,
+                                       "turns_since_compact": 2, "pane": None},
+                    },
+                }
+                self.agents = {}
+                H.Loop.rebuild_agents(self)
+
+            def save(self):
+                H.save_json(self.p.state, self.st)
+
+            def ev(self, msg):
+                self.events.append(msg)
+
+            def settle(self, a):
+                pass
+
+            def refresh_rules(self):
+                pass
+
+            def mirror_shared(self, tid):
+                pass
+
+            def clear_context(self, a):
+                self.cleared.append(a.id)
+                return True
+
+            def compact_context(self, a):
+                cmd = (cfg_mod.COMPACT_COMMAND.get(a.kind) or "").strip()
+                if not cmd:
+                    return False
+                self.compacted.append((a.id, cmd))
+                return True
+
+            def prompt_and_wait(self, a, prompt):
+                m = re.search(r"read `([^`]+)`", prompt)
+                if m:
+                    self.cards_seen.append((a.id, (a.cwd / m.group(1)).read_text()))
+
+            def apply_record(self, k):
+                return []
+
+            def feed_add(self, entry):
+                pass
+
+            def request_slides(self, *a, **kw):
+                pass
+
+            def request_briefing(self, *a, **kw):
+                pass
+
+            def ensure_team_agents(self, tid):
+                pass
+
+            def archive_old(self):
+                pass
+
+            def storage_hygiene(self, k):
+                pass
+
+            def fire_event(self, *a, **kw):
+                pass
+
+            def alert(self, *a, **kw):
+                pass
+
+            def max_teams(self):
+                return 2
+
+            def can_parallel(self):
+                return True
+
+            def write_status_md(self):
+                pass
+
+            def resolve_human(self, a, card, out, key, v, det, default):
+                return v, det
+
+            def scan_record(self, *a, **kw):
+                pass
+
+            def check_proposal(self, *a, **kw):
+                pass
+
+            def check_plan_milestones(self, *a, **kw):
+                pass
+
+            def marker_turn(self, a, card, make_card, out, key, default, label):
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_text("## For the human\nOK.\nPLAN: CONTINUE\n")
+                return "CONTINUE", "", False
+
+        for mname in (
+            "record_on", "milestones", "team", "team_dir", "is_isolated", "loop_dir", "step_dir", "cp_dir",
+            "agent_of", "active_teams", "R", "header", "directive_label", "record_lines", "record_part",
+            "rule_lines", "orders_block", "write_block", "coder_card", "turn", "cp_apply", "cp_planner",
+            "local_replan_team", "local_replan_card", "new_team_state", "add_team", "role_spec",
+            "reminder", "last_tag",
+        ):
+            setattr(FakeCtxLoop, mname, getattr(H.Loop, mname))
+
+        cl = FakeCtxLoop()
+        # 1) cp_apply on continuing workstream with unchanged directive keeps BOTH coder and reviewers warm
+        cl.st["checkpoint"] = {"id": 1, "reason": "scheduled", "plan_value": "CONTINUE"}
+        cl.cp_apply(1)
+        check(not cl.st["agents"]["t1.coder"]["fresh"] and not cl.st["agents"]["t1.coder"]["compact"]
+              and not cl.st["agents"]["t1.bugs"]["fresh"] and not cl.st["agents"]["t1.science"]["fresh"],
+              "cp_apply on unchanged continuing workstream keeps coder and reviewers warm")
+
+        # 2) cp_apply on same workstream with updated directive body resets reviewers for fresh eyes but keeps coder warm
+        p.plan.write_text("# Plan P003\n## Workstream: baseline\n### Milestone\nM1\n### Objective\nRun 3-seed validation.\n")
+        cl.st["checkpoint"] = {"id": 2, "reason": "scheduled", "plan_value": "CONTINUE"}
+        cl.cp_apply(2)
+        check(not cl.st["agents"]["t1.coder"]["fresh"] and not cl.st["agents"]["t1.coder"]["compact"]
+              and cl.st["agents"]["t1.bugs"]["fresh"] is True and cl.st["agents"]["t1.science"]["fresh"] is True,
+              "cp_apply with updated directive body on same workstream keeps coder warm while refreshing reviewers")
+
+        # 3) cp_apply when rot_flag is set hard-resets coder and reviewers and clears rot_flag
+        for r in ("coder", "bugs", "science"):
+            cl.st["agents"][f"t1.{r}"].update(fresh=False, compact=False)
+        cl.st["teams"]["t1"]["rot_flag"] = True
+        cl.st["checkpoint"] = {"id": 3, "reason": "OFF_TRACK", "plan_value": "CONTINUE"}
+        cl.cp_apply(3)
+        check(cl.st["agents"]["t1.coder"]["fresh"] is True and cl.st["agents"]["t1.bugs"]["fresh"] is True
+              and cl.st["agents"]["t1.science"]["fresh"] is True and not cl.st["teams"]["t1"].get("rot_flag"),
+              "cp_apply with rot_flag hard-resets coder and reviewers and clears rot_flag")
+
+        # 4) cp_apply on workstream switch hard-resets all team roles
+        for r in ("coder", "bugs", "science"):
+            cl.st["agents"][f"t1.{r}"].update(fresh=False, compact=False)
+        p.plan.write_text("# Plan P005\n## Workstream: ablation\n### Milestone\nM2\n### Objective\nRun ablation.\n")
+        cl.st["checkpoint"] = {"id": 4, "reason": "pivot", "plan_value": "CONTINUE"}
+        cl.cp_apply(4)
+        check(all(cl.st["agents"][f"t1.{r}"]["fresh"] is True for r in ("coder", "bugs", "science")),
+              "cp_apply on workstream/milestone switch hard-resets all team roles")
+
+        # 5) Legacy RESET_AT_CHECKPOINT = True forces hard reset on unchanged workstream
+        for r in ("coder", "bugs", "science"):
+            cl.st["agents"][f"t1.{r}"].update(fresh=False, compact=False)
+        orig_reset_cp = cfg_mod.RESET_AT_CHECKPOINT
+        try:
+            cfg_mod.RESET_AT_CHECKPOINT = True
+            cl.st["checkpoint"] = {"id": 5, "reason": "scheduled", "plan_value": "CONTINUE"}
+            cl.cp_apply(5)
+            check(all(cl.st["agents"][f"t1.{r}"]["fresh"] is True for r in ("coder", "bugs", "science")),
+                  "legacy RESET_AT_CHECKPOINT=True still hard-resets all team roles at checkpoints")
+        finally:
+            cfg_mod.RESET_AT_CHECKPOINT = orig_reset_cp
+
+        # 6) local_replan_team on same workstream keeps coder warm and refreshes reviewers
+        for r in ("coder", "bugs", "science"):
+            cl.st["agents"][f"t1.{r}"].update(fresh=False, compact=False, turns_since_reset=2, turns_since_compact=2)
+        def fake_lr_marker(a, card, make_card, out, key, default, label):
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text("## For the human\nNext directive.\nPLAN: CONTINUE\n")
+            dir_out = out.with_name(out.name.replace(".md", ".directive.md"))
+            dir_out.write_text("## Workstream: ablation\n### Milestone\nM2\n### Objective\nAblation part 2.\n")
+            return "CONTINUE", "", False
+        cl.marker_turn = fake_lr_marker
+        ok_lr = cl.local_replan_team("t1")
+        check(ok_lr and not cl.st["agents"]["t1.coder"]["fresh"] and not cl.st["agents"]["t1.coder"]["compact"]
+              and cl.st["agents"]["t1.bugs"]["fresh"] is True and cl.st["agents"]["t1.science"]["fresh"] is True,
+              "local_replan_team on same workstream keeps coder warm and gives reviewers fresh eyes")
+
+        # 7) cp_planner tiered refresh: soft-compact at PLANNER_RESET_EVERY, hard-reset at 2*PLANNER_RESET_EVERY
+        orig_pr = cfg_mod.PLANNER_RESET_EVERY
+        try:
+            cfg_mod.PLANNER_RESET_EVERY = 4
+            def fake_cp_marker(a, card, make_card, out, key, default, label):
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_text("## For the human\nOK.\nPLAN: CONTINUE\n")
+                return "CONTINUE", "", False
+            cl.marker_turn = fake_cp_marker
+            cl.st["agents"]["planner"].update(fresh=False, compact=False)
+            cl.st["checkpoint"] = {"id": 4, "reason": "c4", "stage": "planner", "stage_started": 0.0}
+            cl.cp_planner(4)
+            soft_ok = cl.st["agents"]["planner"]["compact"] is True and cl.st["agents"]["planner"]["fresh"] is False
+            cl.st["agents"]["planner"].update(fresh=False, compact=False)
+            cl.st["checkpoint"] = {"id": 8, "reason": "c8", "stage": "planner", "stage_started": 0.0}
+            cl.cp_planner(8)
+            hard_ok = cl.st["agents"]["planner"]["fresh"] is True and cl.st["agents"]["planner"]["compact"] is False
+            check(soft_ok and hard_ok,
+                  "cp_planner soft-compacts at PLANNER_RESET_EVERY and hard-resets at 2*PLANNER_RESET_EVERY")
+        finally:
+            cfg_mod.PLANNER_RESET_EVERY = orig_pr
+
+        # 8) turn() enforces CODER_COMPACT_TURNS, CODER_RESET_TURNS, REVIEWER_RESET_TURNS, keep=True, and agy native auto-compact
+        orig_cc, orig_cr, orig_rr = cfg_mod.CODER_COMPACT_TURNS, cfg_mod.CODER_RESET_TURNS, cfg_mod.REVIEWER_RESET_TURNS
+        try:
+            cfg_mod.CODER_COMPACT_TURNS = 2
+            cfg_mod.CODER_RESET_TURNS = 4
+            cfg_mod.REVIEWER_RESET_TURNS = 2
+            coder = cl.agents["t1.coder"]
+            cl.st["agents"]["t1.coder"].update(fresh=True, compact=False, turns=0, turns_since_reset=0, turns_since_compact=0)
+            cl.cleared.clear()
+            cl.compacted.clear()
+            fresh_flags = []
+            def run_coder_turn(idx, keep=False):
+                calls_cnt = [0]
+                def chk():
+                    calls_cnt[0] += 1
+                    return "ok" if calls_cnt[0] > 2 else None
+                def mk(f):
+                    fresh_flags.append(f)
+                    return f"# Card {idx}\n" + ("**Fresh context.**\n" if f else "")
+                cl.turn(coder, p.root / f"c{idx}.task.md", mk, chk, "", f"t{idx}", keep=keep)
+            run_coder_turn(1)  # turns 0->1, fresh=True (no clear since prev_turns==0)
+            run_coder_turn(2)  # turns 1->2, warm
+            run_coder_turn(3)  # tsr=2, tsc=2 -> /compact (still warm!)
+            run_coder_turn(4)  # tsr=3, tsc=1 -> warm
+            run_coder_turn(5)  # tsr=4 -> hard /clear (fresh=True), tsr->1, tsc->1
+            cast = cl.st["agents"]["t1.coder"]
+            check(fresh_flags == [True, False, False, False, True]
+                  and cl.cleared == ["t1.coder"] and len(cl.compacted) == 1 and cl.compacted[0][0] == "t1.coder"
+                  and cast["turns"] == 5 and cast["turns_since_reset"] == 1 and cast["turns_since_compact"] == 1,
+                  f"turn() runs /compact at CODER_COMPACT_TURNS and /clear at CODER_RESET_TURNS with accurate counters "
+                  f"(fresh={fresh_flags}, cleared={cl.cleared}, compacted={cl.compacted}, ast={cast})")
+            # keep=True follow-up must NOT clear or compact even when tsr >= CODER_RESET_TURNS
+            cast.update(turns_since_reset=10, turns_since_compact=10, fresh=True, compact=True)
+            cl.cleared.clear()
+            cl.compacted.clear()
+            run_coder_turn(6, keep=True)
+            check(not cl.cleared and not cl.compacted and cast["fresh"] is True,
+                  "keep=True follow-up never clears or compacts context even above turn limits")
+            # agy coder skips /compact command (native auto-compaction) and resets turns_since_compact cleanly
+            coder.kind = "agy"
+            cast.update(kind="agy", fresh=False, compact=False, turns=2, turns_since_reset=2, turns_since_compact=2)
+            cl.cleared.clear()
+            cl.compacted.clear()
+            run_coder_turn(7)
+            check(not cl.cleared and not cl.compacted and cast["turns_since_compact"] == 1 and cast["turns_since_reset"] == 3,
+                  "Antigravity coder skips /compact slash command while maintaining turn counters")
+            # Reviewer hard-resets at REVIEWER_RESET_TURNS
+            bugs = cl.agents["t1.bugs"]
+            cl.st["agents"]["t1.bugs"].update(fresh=False, compact=False, turns=2, turns_since_reset=2, turns_since_compact=2)
+            cl.cleared.clear()
+            rev_fresh = []
+            c_chk = [0]
+            cl.turn(bugs, p.root / "r1.task.md", lambda f: (rev_fresh.append(f) or "# Rev\n"),
+                    lambda: (c_chk.__setitem__(0, c_chk[0] + 1) or ("ok" if c_chk[0] > 2 else None)), "", "rev")
+            check(rev_fresh == [True] and cl.cleared == ["t1.bugs"] and cl.st["agents"]["t1.bugs"]["turns_since_reset"] == 1,
+                  "reviewer hard-resets automatically at REVIEWER_RESET_TURNS")
+        finally:
+            cfg_mod.CODER_COMPACT_TURNS, cfg_mod.CODER_RESET_TURNS, cfg_mod.REVIEWER_RESET_TURNS = orig_cc, orig_cr, orig_rr
+
+        # 9) Fresh card inlines short DIRECTIVE.md & NOTES.md and builds deterministic handoff snapshot
+        sd1 = p.root / "steps" / "0001"
+        sd1.mkdir(parents=True, exist_ok=True)
+        (sd1 / "review-bugs.md").write_text(
+            "## MUST FIX\n- Fix seed determinism in eval.py\n## SHOULD FIX\n- Minor formatting\nVERDICT: CHANGES\n"
+        )
+        p.feed.write_text(json.dumps({
+            "kind": "step", "team": "t1", "step": 1, "status": "STEP_DONE",
+            "verdicts": {"bugs": "CHANGES", "science": "OK"},
+            "summary": "Added evaluation harness and ran initial baseline check.",
+        }) + "\n")
+        cl.st["teams"]["t1"].update(last_step=1, new_directive=True)
+        fresh_card = cl.coder_card("t1", 2, fresh=True)
+        check("### Current directive" in fresh_card and "Ablation part 2." in fresh_card
+              and "### Standing instructions" in fresh_card and "Always run pytest" in fresh_card
+              and "### Handoff from recent steps" in fresh_card
+              and "Step 1 (STEP_DONE; bugs=CHANGES, science=OK)" in fresh_card
+              and "`src/eval.py`" in fresh_card
+              and "Open MUST FIX (step 1, bugs): Fix seed determinism in eval.py" in fresh_card
+              and "- `.herdr-loop/DIRECTIVE.md`: your team's directive" not in fresh_card
+              and "- `.herdr-loop/NOTES.md`: standing instructions" not in fresh_card
+              and "inlined above" in fresh_card,
+              "fresh coder_card inlines short DIRECTIVE.md & NOTES.md, omits redundant read items, and adds deterministic handoff")
+        # Oversized NOTES.md falls back to file-path read list instead of bloating card
+        p.notes.write_text("# Standing instructions\n" + ("- Rule line for testing length cap.\n" * 80))
+        big_card = cl.coder_card("t1", 3, fresh=True)
+        check("### Standing instructions" not in big_card and "NOTES.md`: standing instructions" in big_card,
+              "oversized NOTES.md falls back to the read list instead of bloating fresh task cards")
+        # Warm card with new_directive inlines short DIRECTIVE.md directly
+        cl.st["teams"]["t1"]["new_directive"] = True
+        warm_card = cl.coder_card("t1", 3, fresh=False)
+        check("Fresh context" not in warm_card and "**New directive" in warm_card and "> ### Objective" in warm_card,
+              "warm coder_card with new_directive inlines short DIRECTIVE.md directly")
+
 
 # ─────────────────────────────── runs with the stand-in herdr ───────────────────────────────
 class Run:

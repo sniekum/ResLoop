@@ -130,7 +130,8 @@ def base_state(run_id: str, repo: Path, prefix: str, branch, goals: list, prior:
         "goal_files": goals, "prior": prior, "checkpoint_every": every, "phase": "running",
         "next_step": 1, "plan_no": 0, "checkpoint": None, "checkpoints": [], "teams": {},
         "agents": {"planner": {"name": f"{prefix}-planner", "kind": cfg.resolve_role_spec("planner")["kind"],
-                               "role": "planner", "team": None, "fresh": True, "turns": 0, "pane": None}},
+                               "role": "planner", "team": None, "fresh": True, "compact": False,
+                               "turns": 0, "turns_since_reset": 0, "turns_since_compact": 0, "pane": None}},
         "planner_health": new_health(), "orders": [], "order_seq": 0, "pending": [], "q_seq": 0,
         "review_errors": [], "review_error_seq": 0,
         "msg_seq": 0, "convo": [], "tells": {}, "notes_seen": {}, "paused": False,
@@ -198,11 +199,12 @@ def migrate_v2(st: dict) -> dict:
     new = base_state(st["run_id"], Path(st["repo"]), prefix, st.get("branch"), st.get("goal_files", []),
                      st.get("prior", []), st.get("checkpoint_every") or cfg.CHECKPOINT_EVERY)
     new["agents"]["planner"].update({k: v for k, v in old.get("planner", {}).items() if k in ("name", "pane", "turns")})
-    new["agents"]["planner"]["fresh"] = True
+    new["agents"]["planner"].update(fresh=True, compact=False, turns_since_reset=0, turns_since_compact=0)
     for oldk, role, kind in (("coder", "coder", "agy"), ("codex", "bugs", "codex"), ("claude", "science", "claude")):
         o = old.get(oldk, {})
         new["agents"][f"t1.{role}"] = {"name": o.get("name", f"{prefix}-t1-{role}"), "kind": kind, "role": role,
-                                       "team": "t1", "fresh": True, "turns": o.get("turns", 0), "pane": o.get("pane")}
+                                       "team": "t1", "fresh": True, "compact": False, "turns": o.get("turns", 0),
+                                       "turns_since_reset": 0, "turns_since_compact": 0, "pane": o.get("pane")}
     step, last_cp = st.get("step", 1), st.get("last_cp_step", 0)
     phase = st.get("phase", "coder")
     t1 = {"id": "t1", "active": phase != "done", "workstream": "main", "title": "main",

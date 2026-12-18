@@ -254,7 +254,7 @@ HUMAN = ("## For the human\n### Context\n- We're on milestone 1 (a trustworthy b
          "is that a held-out set is data the model never sees while training.\n")
 
 if text.startswith("/"):
-    logcall({"event": "clear", "who": who}); out(agent())
+    logcall({"event": "compact" if text.startswith("/compact") else "clear", "who": who, "cmd": text}); out(agent())
 
 m = re.search(r"read `([^`]+\.task\.md)`", text)
 if m:

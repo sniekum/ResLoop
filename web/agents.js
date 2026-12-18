@@ -34,9 +34,13 @@ function renderAgents() {
   }).join("")).join("");
   const a = list.find(x => x.label === label);
   $("#tname").textContent = agentTitle(a);
+  const turnsAge = !a.headless && a.turns_since_reset > 0
+    ? `${a.turns_since_reset} turn${a.turns_since_reset === 1 ? "" : "s"}` : "";
   const headBits = [a.model || "", kindName[a.kind] || a.kind || "",
-    ST.running && a.activity ? `${a.activity}${a.activity !== "idle" ? ", " + a.min + " min" : ""}` : ""].filter(Boolean);
+    ST.running && a.activity ? `${a.activity}${a.activity !== "idle" ? ", " + a.min + " min" : ""}` : "",
+    turnsAge].filter(Boolean);
   $("#tact").textContent = headBits.join(" · ");
+  $("#tact").title = turnsAge ? `${headBits.join(" · ")} (turns since last context reset)` : headBits.join(" · ");
   $("#tag-acts").innerHTML = ST.running && !a.headless
     ? `<button class="quiet" data-restart="${esc(a.label)}">Reset context</button><button class="quiet" data-respawn="${esc(a.label)}">Restart process</button>` : "";
   renderHold(a);

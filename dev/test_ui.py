@@ -841,8 +841,10 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
           and not any("t1" in h.lower() for h in heads),
           f"the Agents tab hides the background reporter and shows Team 1 / Team 2 cleanly ({heads})")
     check("Gemini 4 Neon (XHigh)" in am_texts and "GPT-6.3-Astra (High)" in am_texts and "Claude Opus (High)" in am_texts
-          and "Gemini 4 Neon (XHigh)" in pg.locator("#tact").inner_text(),
-          f"the Agents tab lists the active model for every agent, not just the harness ({am_texts}, header={pg.locator('#tact').inner_text()!r})")
+          and "Gemini 4 Neon (XHigh)" in pg.locator("#tact").inner_text()
+          and "turn" in pg.locator("#tact").inner_text(),
+          f"the Agents tab lists the active model and quiet turn age for every agent ({am_texts}, header={pg.locator('#tact').inner_text()!r})")
+    pg.screenshot(path=str(out / "agents.png"))
     pg.click("#tab-slides")
     # the print view: every slide, diagrams drawn, then the print dialog
     pp = browser.new_page(viewport={"width": 1280, "height": 900})
@@ -902,6 +904,10 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
           and pg.locator("#settings-dlg select[data-model-key='SLIDES_REVIEW_MODEL']").count() == 0
           and pg.locator("#settings-dlg select[data-model-key='BRIEFING_MODEL']").count() == 0
           and pg.locator("#settings-dlg select[data-model-key='ADVISOR_MODEL']").count() == 0
+          and pg.locator("#settings-dlg [data-setk='PLANNER_RESET_EVERY']").count() == 1
+          and pg.locator("#settings-dlg [data-setk='CODER_COMPACT_TURNS']").count() == 1
+          and pg.locator("#settings-dlg [data-setk='CODER_RESET_TURNS']").count() == 1
+          and pg.locator("#settings-dlg [data-setk='REVIEWER_RESET_TURNS']").count() == 1
           and pg.locator("#settings-dlg [data-setk='DISK_WARN_FREE_GB']").count() == 1
           and pg.locator("#settings-dlg [data-setk='DISK_PAUSE_FREE_GB']").count() == 1
           and pg.locator("#settings-storage-btn").is_visible(),

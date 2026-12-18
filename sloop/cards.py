@@ -1,15 +1,110 @@
 """Task card builders for Loop (coder, reviewers, checkpoint, planner, local replan, reporter, messages)."""
 from __future__ import annotations
 
+import re
 import time
 from pathlib import Path
 
 from . import config as cfg
+from .gitops import git, git_head, is_git
 from .prompts import marker_lines, rules_dir
 from .record import placed_claims
 from .slides_feed import format_slides_review_feedback
 from .storage import disk_notice_for_agent, repo_prior_work
-from .util import Agent, clip_words, mtime, objective_file
+from .util import Agent, clip_words, jsonl_dicts, mtime, objective_file, read_marker, read_text
+
+
+_INLINE_NOTES_MAX = 1600
+_INLINE_DIRECTIVE_MAX = 2600
+
+
+def _quote_block(text: str) -> list:
+    """Quote inlined markdown so nested headings/bullets cannot collide with task-card structure."""
+    return ["> " + line if line else ">" for line in text.strip().splitlines()]
+
+
+def _extract_must_fix(review_md: str, limit: int = 2) -> list:
+    """Pull up to `limit` concise MUST FIX items from a review report."""
+    items, in_mf = [], False
+    for raw in review_md.splitlines():
+        s = raw.strip()
+        if not in_mf:
+            if re.match(r"^(?:#{1,4}\s*)?(?:\*\*)?MUST\s+FIX(?:\*\*)?\s*:?", s, re.I):
+                in_mf = True
+                tail = re.sub(r"^(?:#{1,4}\s*)?(?:\*\*)?MUST\s+FIX(?:\*\*)?\s*:?\s*", "", s, flags=re.I).strip()
+                if tail and tail.lower() not in ("none", "none.", "n/a", "-"):
+                    items.append(clip_words(tail, 140))
+            continue
+        if re.match(r"^(?:#{1,4}\s+|\*\*(?:SHOULD\s+FIX|NOTES?|SUGGESTED|FOR\s+THE\s+HUMAN)\*\*|VERDICT:)", s, re.I):
+            break
+        if re.match(r"^(?:SHOULD\s+FIX|NOTES?|SUGGESTED\s+NEXT)\s*:", s, re.I):
+            break
+        if not s:
+            continue
+        cleaned = re.sub(r"^(?:[-*+]|\d+[.)])\s+", "", s).strip()
+        if cleaned and cleaned.lower() not in ("none", "none.", "n/a", "-"):
+            items.append(clip_words(cleaned, 140))
+        if len(items) >= limit:
+            break
+    return items[:limit]
+
+
+def _team_handoff_lines(loop, a: Agent) -> list:
+    """Deterministic 5-8 line orientation snapshot for a fresh team agent with prior steps (zero LLM calls)."""
+    tid = a.team
+    if not tid or tid not in loop.st.get("teams", {}):
+        return []
+    t = loop.team(tid)
+    last_step = t.get("last_step")
+    if not last_step:
+        return []
+    bullets = []
+    steps = [e for e in jsonl_dicts(loop.p.feed, 120)
+             if e.get("kind") == "step" and e.get("team") == tid][-3:]
+    for e in steps:
+        st_n = e.get("step")
+        st_code = e.get("status") or ""
+        verds = ", ".join(f"{r}={v}" for r, v in sorted((e.get("verdicts") or {}).items()))
+        raw_sum = str(e.get("summary") or "").strip()
+        gist = ""
+        for ln in raw_sum.splitlines():
+            ln_s = re.sub(r"^[#>\-*\s]+", "", ln).strip()
+            if ln_s and ln_s.lower() not in ("context", "what happened", "summary"):
+                gist = clip_words(ln_s, 140)
+                break
+        meta = "; ".join(x for x in (st_code, verds) if x)
+        bullets.append(f"- Step {st_n}" + (f" ({meta})" if meta else "") + (f": {gist}" if gist else ""))
+    wd = loop.team_dir(tid)
+    if is_git(wd) and git_head(wd):
+        try:
+            raw_files = git(wd, "log", "--name-only", "--pretty=format:", "-n", "5").splitlines()
+            seen_f, recent_files = set(), []
+            for f in raw_files:
+                f = f.strip()
+                if not f or f.startswith(cfg.LOOP + "/") or f in seen_f:
+                    continue
+                seen_f.add(f)
+                recent_files.append(f)
+                if len(recent_files) >= 8:
+                    break
+            if recent_files:
+                bullets.append("- Recent files: " + ", ".join(f"`{f}`" for f in recent_files))
+        except RuntimeError:
+            pass
+    prev_dir = loop.step_dir(tid, last_step)
+    if prev_dir.exists():
+        for role in cfg.REVIEW_ROLES:
+            rf = prev_dir / f"review-{role}.md"
+            if not rf.exists():
+                continue
+            mk = read_marker(rf, "VERDICT")
+            if mk and mk[0] == "CHANGES":
+                mf = _extract_must_fix(read_text(rf), limit=2)
+                if mf:
+                    bullets.append(f"- Open MUST FIX (step {last_step}, {role}): " + "; ".join(mf))
+    if not bullets:
+        return []
+    return ["### Handoff from recent steps", *bullets, ""]
 
 
 class CardsMixin:
@@ -38,26 +133,47 @@ class CardsMixin:
                  f"_Task card from herdr_loop.py, {time.strftime('%Y-%m-%d %H:%M')}. You are the "
                  f"**{cfg.ROLE_TITLE[a.role]}**" + (f" of team {a.team}" if a.team else "") + " in an automated "
                  "research loop._", ""]
+        notes_path = ld / "NOTES.md"
         notes_m = mtime(self.p.notes)
+        notes_text = read_text(notes_path).strip() if notes_path.exists() else ""
+        inline_notes = bool(notes_text and len(notes_text) <= _INLINE_NOTES_MAX)
+        dir_path = ld / "DIRECTIVE.md"
+        dir_text = read_text(dir_path).strip() if (a.team and a.role != "planner" and dir_path.exists()) else ""
+        inline_dir = bool(dir_text and len(dir_text) <= _INLINE_DIRECTIVE_MAX)
         if fresh:
             lines += ["**Fresh context.** This is your first task in this loop, or your context was just reset. "
                       "Before anything else, read:",
                       f"- `{self.R(a, ld / 'PROTOCOL.md')}`: how the loop works and your role"]
             rd = a.cwd / cfg.RECORD_DIR
-            for path, what in ((objective_file(rd), "the project's scientific objective"),
-                               (rd / "MILESTONES.md", "the milestones and their status"),
-                               (rd / "CLAIMS.md", "the claims so far, with their evidence"),
-                               (ld / "NOTEBOOK.md", "the objective and progress so far" if not self.record_on() else
-                                "progress so far"),
-                               (ld / ("PLAN.md" if a.role == "planner" else "DIRECTIVE.md"),
-                                "the current plan" if a.role == "planner" else "your team's directive"),
-                               (ld / "NOTES.md", "standing instructions from the human (they override the protocol)")):
+            read_list = [
+                (objective_file(rd), "the project's scientific objective"),
+                (rd / "MILESTONES.md", "the milestones and their status"),
+                (rd / "CLAIMS.md", "the claims so far, with their evidence"),
+                (ld / "NOTEBOOK.md", "the objective and progress so far" if not self.record_on() else "progress so far"),
+            ]
+            if a.role == "planner":
+                read_list.append((ld / "PLAN.md", "the current plan"))
+            elif not inline_dir:
+                read_list.append((dir_path, "your team's directive"))
+            if notes_text and not inline_notes:
+                read_list.append((notes_path, "standing instructions from the human (they override the protocol)"))
+            for path, what in read_list:
                 if path.exists() and (self.record_on() or path.parent != rd):
                     lines.append(f"- `{self.R(a, path)}`: {what}")
             lines.append("")
+            if inline_dir:
+                lines += [f"### Current directive (`{self.R(a, dir_path)}`)", *_quote_block(dir_text), ""]
+            if inline_notes:
+                lines += [f"### Standing instructions (`{self.R(a, notes_path)}` — override the protocol)",
+                          *_quote_block(notes_text), ""]
+            lines += _team_handoff_lines(self, a)
         elif notes_m > self.st["notes_seen"].get(a.id, 0.0):
-            lines += [f"**The human updated `{self.R(a, ld / 'NOTES.md')}`.** Re-read it; it overrides the protocol "
-                      "where the two conflict.", ""]
+            if inline_notes:
+                lines += [f"**The human updated `{self.R(a, notes_path)}`** (overrides the protocol where the two conflict):",
+                          *_quote_block(notes_text), ""]
+            else:
+                lines += [f"**The human updated `{self.R(a, notes_path)}`.** Re-read it; it overrides the protocol "
+                          "where the two conflict.", ""]
         self.st["notes_seen"][a.id] = notes_m
         proto_m, seen = mtime(self.p.protocol), self.st.setdefault("protocol_seen", {})
         if not fresh and a.id in seen and proto_m > seen[a.id]:
@@ -111,8 +227,17 @@ class CardsMixin:
         ld = self.loop_dir(tid)
         L = self.header(a, f"Task card: CODER (team {tid}), step {n}", fresh)
         if t.get("new_directive"):
-            L += [f"**New directive {t['directive']}** for your team (workstream `{t['workstream']}`): read "
-                  f"`{self.R(a, ld / 'DIRECTIVE.md')}` before you start.", ""]
+            dir_path = ld / "DIRECTIVE.md"
+            dir_txt = read_text(dir_path).strip() if dir_path.exists() else ""
+            if fresh and dir_txt and len(dir_txt) <= _INLINE_DIRECTIVE_MAX:
+                L += [f"**New directive {t['directive']}** for your team (workstream `{t['workstream']}`): inlined above "
+                      f"(also at `{self.R(a, dir_path)}`).", ""]
+            elif not fresh and dir_txt and len(dir_txt) <= _INLINE_DIRECTIVE_MAX:
+                L += [f"**New directive {t['directive']}** for your team (workstream `{t['workstream']}`, "
+                      f"`{self.R(a, dir_path)}`):", *_quote_block(dir_txt), ""]
+            else:
+                L += [f"**New directive {t['directive']}** for your team (workstream `{t['workstream']}`): read "
+                      f"`{self.R(a, dir_path)}` before you start.", ""]
             t["new_directive"] = False
         for other in t.get("integrate") or []:
             other_branch = self.team(other).get("branch") if other in self.st["teams"] else None

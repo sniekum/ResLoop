@@ -390,7 +390,9 @@ def agents_from_state(st: dict) -> list:
         if team and not teams.get(team, {}).get("active"):
             continue
         out.append({"label": aid.replace(".", "-"), "name": a.get("name"), "role": a.get("role"), "team": team,
-                    "kind": a.get("kind"), "activity": "", "min": 0, "held": None})
+                    "kind": a.get("kind"), "activity": "", "min": 0, "held": None,
+                    "turns": int(a.get("turns", 0) or 0),
+                    "turns_since_reset": int(a.get("turns_since_reset", a.get("turns", 0)) or 0)})
     return enrich_agents_models(out)
 
 
