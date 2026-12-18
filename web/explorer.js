@@ -128,11 +128,15 @@ function plainBar() {
   const P = XP.plain;
   if (!P || SNAP) return "";
   if (P.busy) {
-    const stLbl = P.busy.stage === "fixing_lint" ? ", checking plain language"
-      : P.busy.stage === "cold_reading" ? ", cold-reading"
-      : P.busy.stage === "reviewing" ? ", reviewing"
-      : P.busy.stage === "rewriting" ? ", revising" : "";
-    return `<div class="plbar plbar-busy"><span class="dot working"></span><span>Rewriting summaries${P.busy.total ? ` (${P.busy.done} of ${P.busy.total}${stLbl})` : ""}…</span><button type="button" class="quiet" data-plain="stop">Stop</button></div>`;
+    const stLbl = P.busy.stage === "fixing_lint" ? "checking plain language"
+      : P.busy.stage === "cold_reading" ? "cold-reading"
+      : P.busy.stage === "reviewing" ? "reviewing"
+      : P.busy.stage === "rewriting" ? "revising"
+      : P.busy.stage === "writing" ? "writing" : "";
+    const who = P.busy.scope ? `Rewriting ${P.busy.scope}` : "Rewriting summaries";
+    const par = (P.busy.active_chunks || 0) > 1 ? ` · ${P.busy.active_chunks} chunks in parallel` : "";
+    const prog = P.busy.total ? ` (${P.busy.done} of ${P.busy.total}${par}${stLbl ? ", " + stLbl : ""})` : "";
+    return `<div class="plbar plbar-busy"><span class="dot working"></span><span>${esc(who)}${esc(prog)}…</span><button type="button" class="quiet" data-plain="stop">Stop</button></div>`;
   }
   const hasAny = !!Object.keys(P.items || {}).length;
   const status = !hasAny ? `<span class="plbar-note">Not written yet</span>`
@@ -140,11 +144,17 @@ function plainBar() {
     : "";
   const writerSel = `<label class="msel-lbl"><span>Writer</span>${modelSelectHtml("PLAIN_MODEL", P.model_configured, {ariaLabel: "Writer model"})}</label>`;
   const revSel = `<label class="msel-lbl"><span>Reviewer</span>${modelSelectHtml("PLAIN_REVIEW_MODEL", P.review_configured, {ariaLabel: "Reviewer model", autoLabel: "Auto (other provider)"})}</label>`;
+  const dis = P.model_ok ? "" : " disabled";
+  const curMs = (XP.milestones || []).some(m => m.id === xpSel) ? xpSel : "";
+  const multiMs = (XP.milestones || []).length > 1;
+  const rwBtns = curMs && multiMs
+    ? `<button type="button"${P.stale ? ' class="quiet"' : ""} data-plain="rewrite" data-plain-ms="${esc(curMs)}"${dis}>Rewrite ${esc(curMs)}</button><button type="button" class="quiet" data-plain="rewrite"${dis}>Rewrite all</button>`
+    : `<button type="button"${P.stale ? ' class="quiet"' : ""} data-plain="rewrite"${dis}>Rewrite</button>`;
   const btn = !hasAny
-    ? `<button type="button" data-plain="refresh"${P.model_ok ? "" : " disabled"}>Rewrite</button>`
+    ? `<button type="button" data-plain="refresh"${dis}>Rewrite</button>`
     : P.stale
-      ? `<button type="button" data-plain="refresh"${P.model_ok ? "" : " disabled"}>Update (${P.stale})</button><button type="button" class="quiet" data-plain="rewrite"${P.model_ok ? "" : " disabled"}>Rewrite</button>`
-      : `<button type="button" data-plain="rewrite"${P.model_ok ? "" : " disabled"}>Rewrite</button>`;
+      ? `<button type="button" data-plain="refresh"${dis}>Update (${P.stale})</button>${rwBtns}`
+      : rwBtns;
   const err = P.last_error && P.last_error !== "Stopped." ? `<div class="plbar-err">Last run issue: ${esc(clipText(P.last_error, 140))}</div>` : "";
   return `<div class="plbar">${writerSel}${revSel}<span class="plbar-acts">${status}${btn}</span>${err}</div>`;
 }
@@ -501,11 +511,13 @@ function unlinkedHtml() {
 // ── actions ──
 document.addEventListener("click", async (e) => {   // write/rewrite summaries now, or stop writing them
   const b = e.target.closest("[data-plain]"); if (!b || !SEL) return;
-  const op = b.dataset.plain;
+  const op = b.dataset.plain, milestone = b.dataset.plainMs || "";
   b.disabled = true;
-  const r = await post("/api/plain", {repo: SEL, op});
+  const payload = {repo: SEL, op};
+  if (milestone) payload.milestone = milestone;
+  const r = await post("/api/plain", payload);
   if (!r.ok) { b.disabled = false; tell("Couldn't rewrite summaries", `<p>${esc(r.msg || "Something went wrong.")}</p>`); }
-  else if (op === "rewrite") toast("Rewriting milestone summaries from scratch…");
+  else if (op === "rewrite") toast(milestone ? `Rewriting ${milestone} summaries…` : "Rewriting all milestone summaries from scratch…");
   loadExplorer(true);
 });
 document.addEventListener("click", async (e) => {

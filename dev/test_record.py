@@ -884,15 +884,22 @@ def unit(code: Path) -> None:
             st = json.loads((repo / H.LOOP / "plain.json").read_text())
             c1 = st["items"]["cl:c1"]
             check(res["ok"] and res["written"] == 4 and res["sent_back"] == 1
-                  and [c[1] for c in calls] == ["write", "cold_read", "review", "write", "cold_read", "review"]
+                  and [c[1] for c in calls] == ["write", "cold_read", "review", "write", "review"]
                   and calls[0][0] == "W" and calls[1][0] == "R" and calls[2][0] == "R"
                   and calls[3][2] == ["cl:c1"] and c1["plain"]["gist"].startswith("Clearer") and c1["review"]["pass"]
                   and c1["review"]["rounds"] == 2 and c1["plain"]["evidence"] == {"0": "The first run reached 90%."}
                   and st["items"]["ms:M1"]["plain"]["checks"] == [{"what": "Repeat it three times", "how": "Done."}, {"what": "", "how": ""}]
                   and not (repo / H.LOOP / "plain.busy").exists(),
-                  f"a writer writes them, a second model cold-reads and reviews them, and what it sends back is rewritten ({res}, {calls})")
+                  f"a writer writes them, a second model cold-reads on round 0 and reviews them, and revision skips redundant cold read ({res}, {calls})")
             check(cold_cwds and all(Path(cwd) != repo and entries == [] and not saw_rec for cwd, entries, saw_rec in cold_cwds),
                   f"Milestones cold read runs in an empty scratch folder with zero record text ({cold_cwds})")
+            check(PL._plain_cli_command("claude", [], "hi", repo)[-2:] == ["--tools", ""],
+                  "plain-language Claude CLI invocations disable built-in file tools for fast single-turn completions")
+            # 5 numbers in a field is an advisory warning (not a hard block), while 8+ numbers is a blocking dump
+            f5, w5 = PL.lint_plain_text("Across 20 pairs, 12 stayed, 8 flipped, 0.29 margin, 3 seeds.", set(), set(), {}, numbers_max=4)
+            f8, _ = PL.lint_plain_text("Scores: 1, 2, 3, 4, 5, 6, 7, 8.", set(), set(), {}, numbers_max=4)
+            check(not f5 and w5 and f8,
+                  f"5 numbers in one field is a soft warning while 8+ numbers blocks as a dump ({f5}, {w5}, {f8})")
             check(any(g.get("term") == "seed" for g in sys.modules["sloop.glossary"].load_project_glossary(repo)),
                   "terms the writer needed go into the hover glossary")
             v = PL.plain_view(repo, rv)
@@ -914,22 +921,54 @@ def unit(code: Path) -> None:
                   and [c[1] for c in calls] == ["write", "review", "write", "review"],
                   f"PLAIN_COLD_READ=False skips the blind cold read cleanly ({calls})")
             H._config.PLAIN_COLD_READ = True
-            # Active-milestone-first priority + shared story.md context
+            # Active-milestone-first priority + scoped single-milestone rewrite + parallel chunk execution
             rv_prio = {
                 "goals": rv["goals"],
                 "milestones": [
                     {"id": "M0", "title": "Early setup", "status": "done", "objective": "Set up.", "stands": "",
-                     "done_when": [], "progress": {}, "findings": [], "claims": []},
+                     "done_when": [], "progress": {}, "findings": [], "claims": ["c_m0"]},
                     {"id": "M1", "title": "Active milestone", "status": "active", "objective": "Prove it.", "stands": "",
-                     "done_when": [], "progress": {}, "findings": [], "claims": []},
+                     "done_when": [], "progress": {}, "findings": [], "claims": [f"c_m1_{i}" for i in range(9)]},
                     {"id": "M2", "title": "Later work", "status": "planned", "objective": "Follow up.", "stands": "",
-                     "done_when": [], "progress": {}, "findings": [], "claims": []},
+                     "done_when": [], "progress": {}, "findings": [], "claims": ["c_m2"]},
                 ],
-                "findings": {}, "claims": {}, "unlinked": {"claims": []},
+                "findings": {},
+                "claims": {
+                    "c_m0": {"statement": "Setup ready.", "status": "supported", "history": [], "evidence": []},
+                    "c_m2": {"statement": "Planned work.", "status": "proposed", "history": [], "evidence": []},
+                    **{f"c_m1_{i}": {"statement": f"Claim {i} holds.", "status": "supported", "history": [], "evidence": []} for i in range(9)},
+                },
+                "unlinked": {"claims": []},
             }
             prio_keys = [k for k, *_ in PL._prioritize_todo(PL.plain_sources(rv_prio), rv_prio)]
-            check(prio_keys == ["ms:M1", "ms:M2", "ms:M0"],
+            check(prio_keys[0] == "ms:M1" and prio_keys[-2:] == ["ms:M0", "cl:c_m0"],
                   f"active milestones are prioritized ahead of planned and done milestones ({prio_keys})")
+            # Parallel multi-chunk + scoped milestone="M2" test
+            PL.record_view = lambda _r: rv_prio
+            p_calls, p_lock = [], threading.Lock()
+            def fake_par(model, prompt, rp, env, on_proc, is_stopped, what):
+                pcs = json.loads(re.findall(r"```json\n(.*?)\n```", prompt, re.S)[-1])
+                role = "cold_read" if "# Plain words cold read" in prompt else ("review" if "# Plain words review" in prompt else "write")
+                with p_lock:
+                    p_calls.append((role, [x["key"] for x in pcs], threading.get_ident()))
+                if role == "cold_read":
+                    return {"items": {x["key"]: {"answers": ["ok"], "stuck_terms": []} for x in pcs}}, ""
+                if role == "review":
+                    return {"items": {x["key"]: {"pass": True, "answerable": 5, "clarity": 5, "accurate": True} for x in pcs}}, ""
+                return {"items": {x["key"]: {"gist": "Plain " + x["key"], "why": "Why."} for x in pcs}}, ""
+            with tempfile.TemporaryDirectory() as pt:
+                prepo = Path(pt)
+                res_all = PL.generate_plain(prepo, call=fake_par, force=True, max_workers=3)
+                check(res_all["ok"] and res_all["written"] == 14
+                      and len([c for c in p_calls if c[0] == "write"]) >= 2,
+                      f"multi-chunk plain rewrite runs chunks cleanly and writes all 14 items ({res_all}, {len(p_calls)} calls)")
+                p_calls.clear()
+                res_scoped = PL.generate_plain(prepo, call=fake_par, force=True, milestone="M2", max_workers=3)
+                write_keys = [k for r, ks, _ in p_calls if r == "write" for k in ks]
+                check(res_scoped["ok"] and res_scoped["written"] == 2 and set(write_keys) == {"ms:M2", "cl:c_m2"}
+                      and len(json.loads((prepo / H.LOOP / "plain.json").read_text())["items"]) == 14,
+                      f"scoped milestone='M2' rewrites ONLY M2 while preserving all other milestones ({res_scoped}, {write_keys})")
+            PL.record_view = lambda _r: rv
             sys.modules["sloop.slides_story"].write_story(
                 repo,
                 "# Story\n\n## Running examples\n- Year prompts like 1732 to 17__.\n\n"

@@ -1956,12 +1956,14 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
         claim.locator("summary").click()
     check(claim.locator(".evid li").first.inner_text().startswith("Plain evidence"),
           "a claim's evidence reads in plain words")
-    # "Rewrite" button is prominently visible in the Explorer toolbar and rewrites all summaries from scratch
+    # Scoped "Rewrite M1" + quiet "Rewrite all" buttons appear cleanly on multi-milestone projects
     prev_calls = len(calls)
-    rw_btn = pg.locator('.plbar [data-plain="rewrite"]')
-    check(rw_btn.is_visible() and rw_btn.inner_text().strip() == "Rewrite",
-          f"'Rewrite' button is prominently visible at the top of the Explorer milestone view ({rw_btn.inner_text()!r})")
-    rw_btn.click()
+    rw_ms_btn = pg.locator('.plbar [data-plain="rewrite"][data-plain-ms="M1"]')
+    rw_all_btn = pg.locator('.plbar [data-plain="rewrite"]:not([data-plain-ms])')
+    check(rw_ms_btn.is_visible() and rw_ms_btn.inner_text().strip() == "Rewrite M1"
+          and rw_all_btn.is_visible() and rw_all_btn.inner_text().strip() == "Rewrite all",
+          f"'Rewrite M1' and 'Rewrite all' appear cleanly in Milestones toolbar ({pg.locator('.plbar').inner_text()!r})")
+    rw_ms_btn.click()
     deadline = time.time() + 60
     after_calls = calls
     while time.time() < deadline:
@@ -1969,9 +1971,10 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
         if len(after_calls) > prev_calls:
             break
         time.sleep(0.2)
-    pg.wait_for_selector('.plbar [data-plain="rewrite"]', timeout=30000)
-    check(len(after_calls) > prev_calls,
-          f"'Rewrite' regenerates all Explorer summaries from scratch ({prev_calls} -> {len(after_calls)} calls)")
+    pg.wait_for_selector('.plbar [data-plain="rewrite"][data-plain-ms="M1"]', timeout=30000)
+    new_write_keys = [k for c in after_calls[prev_calls:] if c["role"] == "write" for k in c["keys"]]
+    check(len(after_calls) > prev_calls and "ms:M1" in new_write_keys and "ms:M2" not in new_write_keys,
+          f"'Rewrite M1' scopes regeneration strictly to M1 without touching M2 ({new_write_keys})")
     pg.screenshot(path=str(out / "explorer-plain.png"))
     pg.click(f'button.proj[data-proj="{fresh}"]')
     check(pg.locator("#tab-overview").get_attribute("aria-selected") == "true",

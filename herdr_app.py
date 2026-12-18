@@ -1552,7 +1552,7 @@ def briefing_post(repo: Path, body: dict) -> dict:
 
 
 PLAIN_LOCK = threading.Lock()
-PLAIN_RUNS: dict = {}  # loop_key -> {"proc": Popen|None, "stopped": bool}
+PLAIN_RUNS: dict = {}  # loop_key -> {"procs": set[Popen], "stopped": bool}
 
 
 def record_payload(repo: Path) -> dict:
@@ -1562,7 +1562,7 @@ def record_payload(repo: Path) -> dict:
 
 
 def plain_post(repo: Path, body: dict) -> dict:
-    """Start (incremental 'refresh' or full from-scratch 'rewrite') or stop writing the Explorer's plain words."""
+    """Start (incremental 'refresh', scoped single-milestone or full 'rewrite') or stop writing plain words."""
     op = str(body.get("op") or "")
     key = H.loop_key(repo)
     if op == "stop":
@@ -1570,34 +1570,54 @@ def plain_post(repo: Path, body: dict) -> dict:
             run = PLAIN_RUNS.get(key)
             if run:
                 run["stopped"] = True
-            p = run.get("proc") if run else None
-        if p and p.poll() is None:
-            kill_group(p, signal.SIGTERM)
+            procs = list(run.get("procs") or ()) if run else []
+        for p in procs:
+            if p and p.poll() is None:
+                kill_group(p, signal.SIGTERM)
         return {"ok": True}
     if op not in ("refresh", "rewrite"):
         return {"ok": False, "msg": "unknown op"}
+    milestone = str(body.get("milestone") or "").strip()
+    if milestone and not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", milestone):
+        return {"ok": False, "msg": "invalid milestone id"}
     force = op == "rewrite"
     writer, reviewer = H.plain_models()
     if not writer:
-        return {"ok": False, "msg": "No model is installed to write the plain words. Choose one in Settings."}
+        return {"ok": False, "msg": "No model is installed to write the plain words. Choose one in Milestones."}
     with PLAIN_LOCK:
         if key in PLAIN_RUNS or H.is_plain_busy(repo):
             return {"ok": True, "busy": True}
-        PLAIN_RUNS[key] = {"proc": None, "stopped": False}
+        PLAIN_RUNS[key] = {"procs": set(), "stopped": False}
     # Write initial busy marker synchronously so immediate Explorer refresh shows progress + Stop with zero race
     try:
         H.Paths(repo).root.mkdir(parents=True, exist_ok=True)
         H.save_json(H.plain_busy_file(repo), {
             "pid": os.getpid(), "t": time.time(), "model": writer["name"],
-            "reviewer": (reviewer or {}).get("name", ""), "trigger": op, "done": 0, "total": 0, "stage": "writing",
+            "reviewer": (reviewer or {}).get("name", ""), "trigger": op, "scope": milestone,
+            "done": 0, "total": 0, "stage": "writing", "active_chunks": 0, "chunks_done": 0, "chunks_total": 0,
         })
     except OSError:
         pass
 
+    def on_proc(p) -> None:
+        if not p:
+            return
+        with PLAIN_LOCK:
+            run = PLAIN_RUNS.get(key)
+            if not run or run.get("stopped"):
+                kill_now = True
+            else:
+                run["procs"] = {x for x in run["procs"] if x and x.poll() is None}
+                run["procs"].add(p)
+                kill_now = False
+        if kill_now and p.poll() is None:
+            kill_group(p, signal.SIGTERM)
+
     def worker() -> None:
         try:
             H.generate_plain(repo, trigger=op, env=child_env(), force=force,
-                             on_proc=lambda p: PLAIN_RUNS.get(key, {}).update(proc=p),
+                             milestone=milestone or None,
+                             on_proc=on_proc,
                              is_stopped=lambda: bool(PLAIN_RUNS.get(key, {}).get("stopped")))
         except Exception:
             log_error(traceback.format_exc())

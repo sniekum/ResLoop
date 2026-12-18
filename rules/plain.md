@@ -5,7 +5,7 @@
 # Plain words (read-only)
 
 You are rewriting parts of a research project's record so that a smart reader from outside the field can follow it — and so Milestones, Overview Slides, and Requests all speak the same plain project vocabulary.
-**You can read this folder (start with `research/OBJECTIVE.md` and `.herdr-loop/slides/story.md` if present), but NEVER create, modify, or delete any file.**
+**Do NOT read files, search the repository, or run tools.** Everything you need — the project question, milestones, running examples, `story.md` term choices, and each piece's exact record — is pasted below. NEVER create, modify, or delete any file.
 
 The research agents write the record precisely, for each other. Milestones shows your versions first, with the agents' wording one click away, so yours should give the idea clearly rather than every internal detail. A reader opens a milestone, sees each finding as one line, opens a finding to see its claims, and opens a claim to see its evidence. Each piece must make sense where it's shown, without reading the rest of the record.
 
@@ -57,7 +57,7 @@ Reply with ONLY one fenced ```json block:
 # Plain words review (read-only)
 
 You are reviewing plain-language versions of a research project's record written for a smart reader from outside the field.
-**You can read this folder, but NEVER create, modify, or delete any file.**
+**Do NOT read files, search the repository, or run tools.** Everything you need (`plain`, `shown_under`, `cold_read`, `record`, `lint`, `Glossary`, and project context) is pasted below. NEVER create, modify, or delete any file.
 
 If a `cold_read` block appears inside a piece, a separate blind reader saw ONLY `plain`, `shown_under`, and `Glossary` (zero project access, zero `record` text) and answered the newcomer questions. If no `cold_read` block appears, first read `plain` + `shown_under` alone before checking `record`.
 
@@ -68,7 +68,7 @@ For each piece under "Pieces", check strictly against three standards:
    - **Hollowed out:** precise claims swapped for vague prose, key caveats/baselines dropped, or confidence overstated beyond `record` (reverse check: *could a reader confidently believe or do the wrong thing?*).
 3. **Automatic checks (`lint`):** If `lint` flags blocking issues on a piece, treat them seriously in `notes`.
 
-Set `pass: true` ONLY when `answerable >= 4`, `clarity >= 4`, `accurate` is `true`, and no blocking issues remain. When `pass: false`, write concrete `notes` (at most 60 words) saying exactly what to fix.
+Set `pass: true` ONLY when `answerable >= 4`, `clarity >= 4`, `accurate` is `true`, and no blocking issues remain. Do NOT fail a piece for minor wording preferences or being a few words over a soft word target when the cold reader answered accurately, clarity is >= 4, and no blocking lint issues remain. When `pass: false`, write concrete `notes` (at most 60 words) saying exactly what to fix.
 
 Reply with ONLY one fenced ```json block:
 ```json
@@ -79,7 +79,7 @@ Reply with ONLY one fenced ```json block:
 # Plain-language request rewrite (read-only)
 
 You are rewriting an AI research agent's request to the human researcher into clean, scannable, jargon-free plain language (matching Sloop's Milestones and Overview Slides standards).
-**You can read this folder for context, but NEVER create, modify, or delete any file.**
+**Do NOT read files, search the repository, or run tools.** Everything you need is pasted below. NEVER create, modify, or delete any file.
 
 Your job is STRICTLY translation for clarity — **preserve every option, decision point, trade-off, caveat, disagreement, and number that matters**, while removing internal clutter:
 - **Zero internal clutter:** Replace file paths (`.herdr-loop/...`, `docs/...`), commit hashes, event/record/directive/step/plan IDs (`eid ...`, `t1`, `D036`, `c36`, `P037`), and `snake_case` code names with plain descriptions of what they are (e.g., "the queued evidence entry", "the proposed milestone update", "Team 1's science reviewer").

@@ -10,12 +10,14 @@ record text changed are rewritten (`.herdr-loop/plain.json` keeps a hash of the 
 """
 from __future__ import annotations
 
+import concurrent.futures
 import hashlib
 import json
 import os
 import re
 import shutil
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -39,14 +41,15 @@ from .slides_lint import (
 from .slides_story import read_story
 from .util import Paths, heading_body, load_json, objective_file, read_text, save_json, section
 
-CHUNK = 16     # pieces per model call
-REWRITES = 2   # rounds of rewriting what the reviewer sends back
-PASS = 4       # the lowest "answerable" and "clarity" score (of 5) that passes
+CHUNK = 8       # focused pieces per model call (faster UI updates + higher first-pass accuracy)
+REWRITES = 1    # targeted revision round for pieces sent back by the reviewer
+MAX_WORKERS = 3 # concurrent chunk workers when rewriting multiple chunks
+PASS = 4        # the lowest "answerable" and "clarity" score (of 5) that passes
 
 PLAIN_PROMPT = """# Plain words (read-only)
 
 You are rewriting parts of a research project's record so that a smart reader from outside the field can follow it.
-**You can read this folder (start with `research/OBJECTIVE.md` and `.herdr-loop/slides/story.md` if present), but NEVER create, modify, or delete any file.**
+**Do NOT read files, search the repository, or run tools.** Everything you need is pasted below. NEVER create, modify, or delete any file.
 
 For each piece under "Pieces", write these fields:
 - **milestone:** `gist` (<=25 words), `why` (<=45 words), `stands` (<=45 words, "" if empty), `checks` (`{"what", "how"}`).
@@ -73,7 +76,7 @@ Reply with only one fenced ```json block:
 REVIEW_PROMPT = """# Plain words review (read-only)
 
 You are reviewing plain-language versions of a research project's record written for a smart reader from outside the field.
-**You can read this folder, but NEVER create, modify, or delete any file.**
+**Do NOT read files, search the repository, or run tools.** Everything you need is pasted below. NEVER create, modify, or delete any file.
 
 Score `answerable` (1–5: how well the cold reader's answers match `record`), `clarity` (1–5), and `accurate` (bool), catching both untranslated jargon and hollowed-out claims. Set `pass: true` only when both scores are >= 4, `accurate` is true, and no blocking lint issues remain.
 
@@ -85,7 +88,7 @@ Reply with only one fenced ```json block:
 REQUEST_REWRITE_PROMPT = """# Plain-language request rewrite (read-only)
 
 Rewrite this agent request to the human researcher into clean, scannable, jargon-free plain language.
-**You can read this folder for context, but NEVER create, modify, or delete any file.**
+**Do NOT read files, search the repository, or run tools.** Everything you need is pasted below. NEVER create, modify, or delete any file.
 Remove file paths, commit hashes, internal IDs, `snake_case` names, and unexplained coined compounds while preserving EVERY option, trade-off, caveat, disagreement, and decisive number faithfully.
 Reply with ONLY the rewritten Markdown text."""
 
@@ -224,9 +227,12 @@ def lint_plain_text(
             failures.append(f"Undefined acronym or coined compound (use plain words or add to glossary): {ex}.")
 
     nums = find_numbers(clean)
-    if numbers_max and len(nums) > numbers_max:
+    if numbers_max and len(nums) > max(numbers_max + 3, 7):
         ex = ", ".join(nums[:5]) + (f" (+{len(nums) - 5} more)" if len(nums) > 5 else "")
-        failures.append(f"{len(nums)} numbers (keep at most {numbers_max} decisive ones with their baseline): {ex}.")
+        failures.append(f"{len(nums)} numbers (number dump; keep only decisive ones with their baseline): {ex}.")
+    elif numbers_max and len(nums) > numbers_max:
+        ex = ", ".join(nums[:5]) + (f" (+{len(nums) - 5} more)" if len(nums) > 5 else "")
+        warnings.append(f"{len(nums)} numbers (aim for <= {numbers_max} decisive ones with their baseline): {ex}.")
 
     wc = count_words(clean)
     if word_cap and wc > word_cap:
@@ -391,12 +397,8 @@ def plain_sources(rv: dict) -> list:
     return out
 
 
-def _prioritize_todo(todo: list, rv: dict) -> list:
-    """Order pieces to rewrite so active milestones (and their findings/claims) run first, then blocked/planned/done."""
-    if not todo:
-        return []
-    ms_status = {m["id"]: str(m.get("status") or "planned").lower() for m in (rv.get("milestones") or []) if m.get("id")}
-    # Map each finding and claim to its owning milestone for grouping
+def _owner_milestone_map(rv: dict) -> dict:
+    """Map every ms:/fd:/cl: key to its owning milestone id (or '' if unlinked)."""
     owner_ms = {}
     for m in rv.get("milestones") or []:
         mid = m.get("id") or ""
@@ -410,6 +412,15 @@ def _prioritize_todo(todo: list, rv: dict) -> list:
                 owner_ms.setdefault("cl:" + cid, mid)
         for cid in m.get("claims") or []:
             owner_ms.setdefault("cl:" + cid, mid)
+    return owner_ms
+
+
+def _prioritize_todo(todo: list, rv: dict) -> list:
+    """Order pieces to rewrite so active milestones (and their findings/claims) run first, then blocked/planned/done."""
+    if not todo:
+        return []
+    ms_status = {m["id"]: str(m.get("status") or "planned").lower() for m in (rv.get("milestones") or []) if m.get("id")}
+    owner_ms = _owner_milestone_map(rv)
     ms_order = {m["id"]: i for i, m in enumerate(rv.get("milestones") or []) if m.get("id")}
 
     def sort_key(item):
@@ -525,8 +536,16 @@ def _context(repo: Path, rv: dict) -> str:
     return "\n".join(parts) + "\n"
 
 
+def _plain_cli_command(kind: str, args: list, prompt: str, repo: Path) -> list:
+    """Single-turn read-only CLI command: disables built-in tools on Claude so every call is one fast completion."""
+    if kind == "claude":
+        return ["claude", "-p", prompt, "--output-format", "json"] + [str(a) for a in args] + [
+            "--permission-mode", "dontAsk", "--tools", ""]
+    return _cli_command(kind, args, prompt, repo)
+
+
 def _call(model: dict, prompt: str, repo: Path, env, on_proc, is_stopped, what: str) -> tuple:
-    cmd = _guarded(_cli_command(model["kind"], model.get("args") or [], prompt, repo), repo)
+    cmd = _guarded(_plain_cli_command(model["kind"], model.get("args") or [], prompt, repo), repo)
     text, err = run_readonly(model, cmd, repo, env, on_proc, is_stopped, what)
     return _json_block(text), err
 
@@ -562,12 +581,22 @@ def _cold_read_plain_chunk(
     return got if isinstance(got, dict) else {}
 
 
-def generate_plain(repo: Path, trigger: str = "manual", env: dict = None, on_proc=None, is_stopped=None,
-                   call=None, force: bool = False) -> dict:
-    """Write plain-words versions of the pieces whose record text changed (or every piece when `force=True`),
-    lint them deterministically, run blind cold read + accuracy review (`PLAIN_COLD_READ`), and send back for
-    up to REWRITES rewrites what doesn't pass. Active milestones run first. Saves `.herdr-loop/plain.json`
-    after each chunk. `call(model, prompt, repo, env, on_proc, is_stopped, what) -> (reply_dict, error)` is for tests."""
+def generate_plain(
+    repo: Path,
+    trigger: str = "manual",
+    env: dict = None,
+    on_proc=None,
+    is_stopped=None,
+    call=None,
+    force: bool = False,
+    milestone: str = None,
+    max_workers: int = MAX_WORKERS,
+) -> dict:
+    """Write plain-words versions of the pieces whose record text changed (or every piece when `force=True`,
+    optionally scoped to one `milestone` id like `'M6'`). Runs deterministic pre-review lint, blind cold read on
+    round 0 (`PLAIN_COLD_READ`), accuracy review, and up to `REWRITES` targeted revision rounds. Active milestones
+    run first, and multiple chunks run concurrently (`max_workers`). Saves `.herdr-loop/plain.json` as each chunk
+    finishes. `call(model, prompt, repo, env, on_proc, is_stopped, what) -> (reply_dict, error)` is for tests."""
     call = call or _call
     writer, reviewer = plain_models()
     if not writer:
@@ -579,7 +608,13 @@ def generate_plain(repo: Path, trigger: str = "manual", env: dict = None, on_pro
     store = load_json(plain_file(repo), {}) or {}
     keys = {s[0] for s in srcs}
     items = {k: v for k, v in (store.get("items") or {}).items() if k in keys}
-    todo = list(srcs) if force else [s for s in srcs if (items.get(s[0]) or {}).get("src") != _hash(s[2])]
+    scope = str(milestone or "").strip()
+    if scope:
+        owner_ms = _owner_milestone_map(rv)
+        pool = [s for s in srcs if owner_ms.get(s[0]) == scope]
+    else:
+        pool = list(srcs)
+    todo = list(pool) if force else [s for s in pool if (items.get(s[0]) or {}).get("src") != _hash(s[2])]
     store.update(items=items, last_error="")
     if not todo:
         save_json(plain_file(repo), store)
@@ -597,38 +632,69 @@ def generate_plain(repo: Path, trigger: str = "manual", env: dict = None, on_pro
     pmap = _parent_map(rv)
     cold_on = bool(getattr(cfg, "PLAIN_COLD_READ", True))
     busy_f = plain_busy_file(repo)
-    busy = {"pid": os.getpid(), "t": time.time(), "model": writer["name"], "reviewer": (reviewer or {}).get("name", ""),
-            "trigger": trigger, "done": 0, "total": len(todo), "stage": "writing"}
+    state_lock = threading.Lock()
+    cancel = threading.Event()
+    stopped = lambda: bool(cancel.is_set() or (is_stopped and is_stopped()))  # noqa: E731
+    active_stages: dict = {}
+    stage_rank = {"rewriting": 5, "reviewing": 4, "cold_reading": 3, "fixing_lint": 2, "writing": 1}
+    busy = {
+        "pid": os.getpid(), "t": time.time(), "model": writer["name"],
+        "reviewer": (reviewer or {}).get("name", ""), "trigger": trigger,
+        "scope": scope, "done": 0, "total": len(todo), "stage": "writing",
+        "active_chunks": 0, "chunks_done": 0, "chunks_total": len(chunks),
+    }
     save_json(busy_f, busy)
     written, sent_back, err, terms = 0, 0, "", []
-    stopped = lambda: bool(is_stopped and is_stopped())  # noqa: E731
-    try:
-        for chunk in chunks:
-            if stopped():
-                err = "Stopped."
-                break
-            by_key = {s[0]: s for s in chunk}
-            texts, reviews, notes = {}, {}, {}
+
+    def _save_busy_locked() -> None:
+        if active_stages:
+            top = max(active_stages.values(), key=lambda st: stage_rank.get(st, 0))
+            busy["stage"] = top
+        busy["active_chunks"] = len(active_stages)
+        save_json(busy_f, busy)
+
+    def _set_stage(cidx: int, stage: str) -> None:
+        with state_lock:
+            active_stages[cidx] = stage
+            _save_busy_locked()
+
+    def _process_chunk(cidx: int, chunk: list) -> None:
+        nonlocal written, sent_back, err
+        if stopped():
+            return
+        by_key = {s[0]: s for s in chunk}
+        texts, reviews, notes = {}, {}, {}
+        chunk_terms: list = []
+        chunk_sent_back = 0
+        chunk_err = ""
+        try:
             for rnd in range(REWRITES + 1):
+                if stopped():
+                    chunk_err = "Stopped."
+                    break
                 want = [k for k in by_key if k not in texts or k in notes]
-                shown_map = {k: _shown_under_plain(k, by_key[k][3], pmap, items, texts) for k in by_key}
+                with state_lock:
+                    items_snap = dict(items)
+                    base_terms = list(terms)
+                shown_map = {k: _shown_under_plain(k, by_key[k][3], pmap, items_snap, texts) for k in by_key}
                 pieces = [{"key": k, "kind": by_key[k][1], "record": by_key[k][2], "shown_under": shown_map[k],
                            **({"earlier": texts[k], "notes": notes[k]} if k in notes else {})} for k in want]
-                save_json(busy_f, dict(busy, stage="rewriting" if rnd else "writing"))
+                _set_stage(cidx, "rewriting" if rnd else "writing")
                 prompt = prules["writer"] + (REWRITE_NOTE if rnd else "") + ctx \
                     + "\n## Pieces\n```json\n" + json.dumps(pieces, ensure_ascii=False, indent=1) + "\n```\n"
-                reply, e = call(writer, prompt, repo, env, on_proc, is_stopped, "Writing the plain words")
+                reply, e = call(writer, prompt, repo, env, on_proc, stopped, "Writing the plain words")
                 if e or stopped():
-                    err = e or "Stopped."
+                    chunk_err = e or "Stopped."
                     break
                 for k in want:
                     got = _clean(by_key[k][1], by_key[k][2], (reply.get("items") or {}).get(k))
                     if got:
                         texts[k] = got
-                terms += [t for t in reply.get("glossary") or [] if isinstance(t, dict)]
+                chunk_terms += [t for t in reply.get("glossary") or [] if isinstance(t, dict)]
 
                 # Deterministic plain-language lint on newly written pieces (shared rules/slides-lint.md + glossary + story.md)
-                lrules, known_ac, known_hy = _repo_term_context(repo, extra_glossary=terms)
+                all_terms = base_terms + chunk_terms
+                lrules, known_ac, known_hy = _repo_term_context(repo, extra_glossary=all_terms)
                 lint_by_key = {
                     k: lint_plain_piece(by_key[k][1], texts[k], rules=lrules, known_ac=known_ac, known_hy=known_hy)
                     for k in want if k in texts
@@ -636,24 +702,25 @@ def generate_plain(repo: Path, trigger: str = "manual", env: dict = None, on_pro
                 # Pre-review automatic lint-fix pass on round 0 for ONLY the pieces with blocking failures
                 lint_bad = [k for k, lr in lint_by_key.items() if lr["failures"]]
                 if rnd == 0 and lint_bad and not stopped():
-                    shown_map = {k: _shown_under_plain(k, by_key[k][3], pmap, items, texts) for k in by_key}
+                    shown_map = {k: _shown_under_plain(k, by_key[k][3], pmap, items_snap, texts) for k in by_key}
                     fix_pieces = [{
                         "key": k, "kind": by_key[k][1], "record": by_key[k][2], "shown_under": shown_map[k],
                         "earlier": texts[k], "notes": " ".join(lint_by_key[k]["failures"][:4]),
                     } for k in lint_bad]
-                    save_json(busy_f, dict(busy, stage="fixing_lint"))
+                    _set_stage(cidx, "fixing_lint")
                     fx_prompt = prules["writer"] + LINT_FIX_NOTE + ctx \
                         + "\n## Pieces\n```json\n" + json.dumps(fix_pieces, ensure_ascii=False, indent=1) + "\n```\n"
-                    fx_reply, fx_e = call(writer, fx_prompt, repo, env, on_proc, is_stopped, "Fixing plain-language checks")
+                    fx_reply, fx_e = call(writer, fx_prompt, repo, env, on_proc, stopped, "Fixing plain-language checks")
                     if fx_e or stopped():
-                        err = fx_e or "Stopped."
+                        chunk_err = fx_e or "Stopped."
                         break
                     for k in lint_bad:
                         got = _clean(by_key[k][1], by_key[k][2], (fx_reply.get("items") or {}).get(k))
                         if got:
                             texts[k] = got
-                    terms += [t for t in fx_reply.get("glossary") or [] if isinstance(t, dict)]
-                    lrules, known_ac, known_hy = _repo_term_context(repo, extra_glossary=terms)
+                    chunk_terms += [t for t in fx_reply.get("glossary") or [] if isinstance(t, dict)]
+                    all_terms = base_terms + chunk_terms
+                    lrules, known_ac, known_hy = _repo_term_context(repo, extra_glossary=all_terms)
                     for k in lint_bad:
                         if k in texts:
                             lint_by_key[k] = lint_plain_piece(
@@ -665,18 +732,19 @@ def generate_plain(repo: Path, trigger: str = "manual", env: dict = None, on_pro
                 ask = [k for k in want if k in texts]
                 if not ask:
                     break
-                shown_map = {k: _shown_under_plain(k, by_key[k][3], pmap, items, texts) for k in by_key}
+                shown_map = {k: _shown_under_plain(k, by_key[k][3], pmap, items_snap, texts) for k in by_key}
                 cold_map = {}
-                if cold_on:
-                    save_json(busy_f, dict(busy, stage="cold_reading"))
+                # Blind cold read runs on round 0; revision rounds verify targeted fixes directly against record + lint
+                if cold_on and rnd == 0:
+                    _set_stage(cidx, "cold_reading")
                     cold_map = _cold_read_plain_chunk(
-                        ask, by_key, texts, shown_map, terms, reviewer, prules["cold_read"],
-                        env, on_proc, is_stopped, call,
+                        ask, by_key, texts, shown_map, all_terms, reviewer, prules["cold_read"],
+                        env, on_proc, stopped, call,
                     )
                     if stopped():
-                        err = "Stopped."
+                        chunk_err = "Stopped."
                         break
-                save_json(busy_f, dict(busy, stage="reviewing"))
+                _set_stage(cidx, "reviewing")
                 pieces = [{
                     "key": k, "kind": by_key[k][1], "shown_under": shown_map[k], "plain": texts[k],
                     "record": by_key[k][2],
@@ -684,11 +752,11 @@ def generate_plain(repo: Path, trigger: str = "manual", env: dict = None, on_pro
                     **({"lint": lint_by_key[k]["failures"] + lint_by_key[k]["warnings"]}
                        if lint_by_key.get(k) and (lint_by_key[k]["failures"] or lint_by_key[k]["warnings"]) else {}),
                 } for k in ask]
-                prompt = prules["review"] + ctx + "\n## Glossary\n" + json.dumps(terms, ensure_ascii=False) \
+                prompt = prules["review"] + ctx + "\n## Glossary\n" + json.dumps(all_terms, ensure_ascii=False) \
                     + "\n\n## Pieces\n```json\n" + json.dumps(pieces, ensure_ascii=False, indent=1) + "\n```\n"
-                reply, e = call(reviewer, prompt, repo, env, on_proc, is_stopped, "Reviewing the plain words")
+                reply, e = call(reviewer, prompt, repo, env, on_proc, stopped, "Reviewing the plain words")
                 if e or stopped():
-                    err = e or "Stopped."
+                    chunk_err = e or "Stopped."
                     break
                 notes = {}
                 for k in ask:
@@ -713,17 +781,43 @@ def generate_plain(repo: Path, trigger: str = "manual", env: dict = None, on_pro
                         notes[k] = note_txt[:600] or "Make it simpler and clearer for a newcomer."
                 if not notes or rnd == REWRITES:
                     break
-                sent_back += len(notes)
-            now = time.time()
-            for k, t in texts.items():
-                items[k] = {"src": _hash(by_key[k][2]), "plain": t, "t": now, "model": writer["name"],
-                            "review": reviews.get(k) or {}, "reviewer": (reviewer or {}).get("name", "")}
-                written += 1
-            busy["done"] += len(chunk)
-            store.update(items=items, t=now)
-            save_json(plain_file(repo), store)
-            if err:
-                break
+                chunk_sent_back += len(notes)
+        finally:
+            with state_lock:
+                active_stages.pop(cidx, None)
+                now = time.time()
+                for k, t in texts.items():
+                    items[k] = {"src": _hash(by_key[k][2]), "plain": t, "t": now, "model": writer["name"],
+                                "review": reviews.get(k) or {}, "reviewer": (reviewer or {}).get("name", "")}
+                    written += 1
+                sent_back += chunk_sent_back
+                terms.extend(chunk_terms)
+                if texts or not chunk_err:
+                    busy["done"] += len(chunk)
+                    busy["chunks_done"] += 1
+                if chunk_err and not err:
+                    err = chunk_err
+                    cancel.set()
+                store.update(items=items, t=now)
+                save_json(plain_file(repo), store)
+                _save_busy_locked()
+
+    try:
+        workers = max(1, min(int(max_workers or 1), len(chunks)))
+        if workers == 1:
+            for idx, chunk in enumerate(chunks):
+                if stopped():
+                    if not err:
+                        err = "Stopped."
+                    break
+                _process_chunk(idx, chunk)
+                if err:
+                    break
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool_exec:
+                futs = [pool_exec.submit(_process_chunk, idx, chunk) for idx, chunk in enumerate(chunks)]
+                for fut in concurrent.futures.as_completed(futs):
+                    fut.result()
     finally:
         try:
             busy_f.unlink()
@@ -779,7 +873,7 @@ def rewrite_request_plain(
             rewritten, err = call(writer, prompt, root, env, None, is_stopped, "Rewriting request in plain language")
             rewritten = str(rewritten or "").strip()
         else:
-            cmd = _guarded(_cli_command(writer["kind"], writer.get("args") or [], prompt, root), root)
+            cmd = _guarded(_plain_cli_command(writer["kind"], writer.get("args") or [], prompt, root), root)
             rewritten, err = run_readonly(writer, cmd, root, env, None, is_stopped, "Rewriting request in plain language")
             rewritten = str(rewritten or "").strip()
     except Exception:
@@ -818,7 +912,7 @@ def plain_view(repo: Path, rv: dict) -> dict:
     writer, reviewer = plain_models()
     return {
         "items": items, "stale": stale,
-        "busy": {k: busy.get(k) for k in ("done", "total", "stage", "model")} if busy else None,
+        "busy": {k: busy.get(k) for k in ("done", "total", "stage", "model", "reviewer", "scope", "active_chunks", "chunks_done", "chunks_total", "t")} if busy else None,
         "last_error": store.get("last_error", ""), "auto": read_live_plain_settings(),
         "model_ok": bool(writer),
         "model_configured": w_cfg, "model_effective": (writer["name"] if writer else w_eff),
