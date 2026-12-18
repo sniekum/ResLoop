@@ -13,8 +13,9 @@ from pathlib import Path
 from . import config as cfg
 from .prompts import load_rules, rules_dir
 from .record import parse_milestones
-from .slides_lint import compact_lint, deck_text, format_lint_feedback, lint_deck
+from .slides_lint import compact_lint, deck_text, find_numbers, format_lint_feedback, lint_deck, parse_slides
 from .slides_story import (
+    _changes_since,
     build_inputs,
     check_storyline,
     critique_storyline,
@@ -27,6 +28,7 @@ from .slides_story import (
     save_storyline,
     story_file,
     story_needs_revision,
+    story_state_file,
     storyline_file,
     storyline_structure_changed,
     write_story,
@@ -86,12 +88,117 @@ def split_slides(text: str) -> list:
     return out
 
 
+def slide_entries(text: str) -> list:
+    """A deck's slides as [{id, title, body, section}]. Keeps `split_slides()` unchanged for older callers."""
+    if is_html_deck(text):
+        out = []
+        for m in re.finditer(r"<section\b([^>]*)>(.*?)</section\s*>", text, re.S | re.I):
+            attrs, inner = m.group(1), m.group(2)
+            body = m.group(0).strip()
+            h = re.search(r"<h([12])\b[^>]*>(.*?)</h\1\s*>", inner, re.S | re.I)
+            title = " ".join(html.unescape(re.sub(r"<[^>]*>", "", h.group(2))).split()) if h else ""
+            sm = re.search(r"""\bdata-slide-id\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", attrs or "", re.I)
+            raw_id = next((g for g in sm.groups() if g is not None), "") if sm else ""
+            sid = re.sub(r"[^a-z0-9_-]", "", raw_id.strip().lower())[:64]
+            cm = re.search(r"""\bdata-section\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", attrs or "", re.I)
+            sec = next((g for g in cm.groups() if g is not None), "") if cm else ""
+            out.append({"id": sid, "title": title or f"Slide {len(out) + 1}", "body": body, "section": sec})
+        return out
+    return [{"id": "", "title": t, "body": b, "section": ""} for t, b in split_slides(text)]
+
+
+def _evidence_sig(body: str, sl_entry: dict = None) -> tuple:
+    """Signature of numbers, links, figures, tables, drawings, and storyline evidence on one slide."""
+    parsed = parse_slides(body)
+    if parsed:
+        p = parsed[0]
+        vis = " ".join([p["sub"], *p["lines"]])
+        nums = tuple(find_numbers(vis))
+        links = tuple(sorted(p["links"]))
+        imgs = tuple(p["images"])
+        labels = tuple(p["labels"])
+    else:
+        nums = tuple(find_numbers(body))
+        links, imgs, labels = (), (), ()
+    sl_ev = tuple(sorted(str(x) for x in ((sl_entry or {}).get("evidence") or [])))
+    sl_nums = tuple((str(x.get("text") or ""), str(x.get("vs") or "")) for x in ((sl_entry or {}).get("numbers") or []) if isinstance(x, dict))
+    return (nums, links, imgs, labels, sl_ev, sl_nums)
+
+
+def slides_diff_detail(old: str, new: str, old_storyline: dict = None, new_storyline: dict = None) -> dict:
+    """Detailed diff of two decks: keyed by `data-slide-id` when both versions carry ids (falling back to title),
+    classifying each change into `belief` (headline shifted), `new`, `removed`, `evidence` (same headline, new
+    support/numbers/visuals), or `wording` (prose-only edits)."""
+    old_e, new_e = slide_entries(old), slide_entries(new)
+    use_ids = bool(old_e and new_e and any(x["id"] for x in old_e) and any(x["id"] for x in new_e))
+    old_sl_map = {str(s.get("id") or "").lower(): s for s in ((old_storyline or {}).get("slides") or []) if isinstance(s, dict) and s.get("id")}
+    new_sl_map = {str(s.get("id") or "").lower(): s for s in ((new_storyline or {}).get("slides") or []) if isinstance(s, dict) and s.get("id")}
+
+    old_by_id = {x["id"]: x for x in old_e if x["id"]}
+    old_by_title = {x["title"]: x for x in old_e}
+    matched_old = set()
+
+    changed_titles, added_titles, removed_titles = [], [], []
+    changes, belief_changes = [], []
+    wording_count = 0
+
+    for ne in new_e:
+        oe = None
+        if use_ids and ne["id"] and ne["id"] in old_by_id:
+            oe = old_by_id[ne["id"]]
+            matched_old.add(("id", oe["id"]))
+        elif ne["title"] in old_by_title and (not use_ids or not ne["id"] or not old_by_title[ne["title"]]["id"]):
+            oe = old_by_title[ne["title"]]
+            matched_old.add(("title", oe["title"]))
+
+        if oe is None:
+            added_titles.append(ne["title"])
+            changes.append({"id": ne["id"], "kind": "new", "title": ne["title"]})
+            continue
+
+        if oe["body"] == ne["body"]:
+            continue
+
+        changed_titles.append(ne["title"])
+        if oe["title"] != ne["title"]:
+            item = {"id": ne["id"], "kind": "belief", "title": ne["title"], "was": oe["title"], "now": ne["title"]}
+            changes.append(item)
+            belief_changes.append({"id": ne["id"], "was": oe["title"], "now": ne["title"]})
+        else:
+            osig = _evidence_sig(oe["body"], old_sl_map.get(oe["id"]))
+            nsig = _evidence_sig(ne["body"], new_sl_map.get(ne["id"]))
+            if osig != nsig:
+                changes.append({"id": ne["id"], "kind": "evidence", "title": ne["title"]})
+            else:
+                wording_count += 1
+                changes.append({"id": ne["id"], "kind": "wording", "title": ne["title"]})
+
+    new_ids = {x["id"] for x in new_e if x["id"]}
+    new_titles = {x["title"] for x in new_e}
+    for oe in old_e:
+        if use_ids and oe["id"]:
+            if ("id", oe["id"]) in matched_old or oe["id"] in new_ids:
+                continue
+        else:
+            if ("title", oe["title"]) in matched_old or oe["title"] in new_titles:
+                continue
+        removed_titles.append(oe["title"])
+        changes.append({"id": oe["id"], "kind": "removed", "title": oe["title"]})
+
+    return {
+        "changed": changed_titles,
+        "added": added_titles,
+        "removed": removed_titles,
+        "changes": changes,
+        "belief_changes": belief_changes,
+        "wording_count": wording_count,
+    }
+
+
 def slides_diff(old: str, new: str) -> dict:
-    """Which slides (by title) a new version of the deck changed, added and removed."""
-    a, b = dict(split_slides(old)), split_slides(new)
-    titles = {t for t, _ in b}
-    return {"changed": [t for t, x in b if t in a and a[t] != x], "added": [t for t, _ in b if t not in a],
-            "removed": [t for t in a if t not in titles]}
+    """Which slides (by id when present, else title) a new version of the deck changed, added and removed."""
+    d = slides_diff_detail(old, new)
+    return {"changed": d["changed"], "added": d["added"], "removed": d["removed"]}
 
 
 def slides_busy_file(repo: Path) -> Path:
@@ -399,7 +506,7 @@ def run_slides_pipeline(
     story_on = bool(getattr(cfg, "SLIDES_STORY", True))
     story_needed, story_reason = story_needs_revision(root, rebuild=rebuild) if story_on else (False, "")
     two_stage = bool(story_on and story_step is not None and (rebuild or not before.strip() or not prev_sl.get("slides")))
-    rv = record_view(root) if story_on else {}
+    rv = record_view(root)
     results = jsonl_dicts(p.results) if story_on else []
     stopped = lambda: bool(is_stopped and is_stopped())  # noqa: E731
 
@@ -514,13 +621,14 @@ def run_slides_pipeline(
         ver = (vs[-1]["v"] if vs else 0) + 1
         (p.slides / "versions").mkdir(exist_ok=True)
         (p.slides / "versions" / f"v{ver:03d}.html").write_text(after.rstrip() + "\n")
+        cur_sl = load_storyline(root) if story_on else {}
         if story_on:
             if story_file(root).exists():
                 record_story_state(root)
-            cur_sl = load_storyline(root)
             if cur_sl.get("slides"):
                 save_json(p.slides / "versions" / f"v{ver:03d}.storyline.json", cur_sl)
-        lint = lint_deck(after)
+        diff = slides_diff_detail(before, after, prev_sl, cur_sl)
+        lint = lint_deck(after, storyline=cur_sl if cur_sl.get("slides") else None, diff=diff)
         compact_critic = None
         if isinstance(critic, dict):
             compact_critic = {
@@ -529,8 +637,21 @@ def run_slides_pipeline(
             }
             if critic.get("fixes"):
                 compact_critic["fixes"] = critic["fixes"][:8]
+        # Record claim status shifts since previous version alongside the slides diff
+        claim_shifts = []
+        if since and rv.get("on"):
+            _, raw_shifts = _changes_since(rv, since)
+            for cid, c_from, c_to, c_why in raw_shifts[:12]:
+                claim_shifts.append({"claim": cid, "from": c_from, "to": c_to, "why": clip_words(c_why, 180)})
+        # Keep non-wording changes explicitly in versions.jsonl (wording-only edits stay summarized as wording_count)
+        visible_changes = [c for c in (diff.get("changes") or []) if c.get("kind") != "wording"]
         entry = dict(
-            slides_diff(before, after),
+            changed=diff["changed"],
+            added=diff["added"],
+            removed=diff["removed"],
+            changes=visible_changes,
+            belief_changes=diff["belief_changes"],
+            wording_count=diff["wording_count"],
             v=ver,
             t=time.time(),
             reasons=list(reasons),
@@ -538,13 +659,19 @@ def run_slides_pipeline(
             note=note,
             slides=len(split_slides(after)),
             lint=compact_lint(lint),
+            **({"claim_shifts": claim_shifts} if claim_shifts else {}),
             **({"model": writer_name} if writer_name else {}),
             **({"critic": compact_critic} if compact_critic else {}),
             **({"review": review} if review else {}),
         )
         with p.deck_versions.open("a") as f:
             f.write(json.dumps(entry) + "\n")
-        feed_item = dict({k: entry[k] for k in ("v", "changed", "added", "removed", "requests")}, kind="slides")
+        feed_item = dict(
+            {k: entry[k] for k in ("v", "changed", "added", "removed", "requests")},
+            kind="slides",
+            **({"belief_changes": entry["belief_changes"]} if entry.get("belief_changes") else {}),
+            **({"wording_count": entry["wording_count"]} if entry.get("wording_count") else {}),
+        )
         if on_feed:
             on_feed(feed_item)
         else:
@@ -714,7 +841,8 @@ def generate_slides(
             "- Use only classes from the slide kit below, unique `<h2>` titles on content slides, `<section class=\"slide cover\" data-section=\"main\">` first, "
             "inline `<svg viewBox=\"...\">` for drawings, `<img src=\"/path/in/repo.png\">` for repo images, and `<a href=\"#M1\">M1</a>` / `<a href=\"#claim-id\">...</a>` links.",
             *(["- If you changed the outline, also include an updated fenced ```storyline JSON block."] if story_on else []),
-            "- Optionally end with a brief `## Note` section (1–3 bullets) summarizing what changed.",
+            "- Optionally end with a brief `## Note` section: one short bullet per belief change or new slide, "
+            "starting with `[slide-id]` (e.g., `- [f-main] Updated takeaway after 3-seed check.`).",
             "",
         ]
         if kit_text:
@@ -817,6 +945,9 @@ def slides_view(repo: Path, v: int = 0) -> dict:
         "model_effective": eff_lbl,
         "review_configured": rev_cfg,
         "review_effective": rev_chosen["name"] if rev_chosen else rev_eff,
+        "story": read_story(root),
+        "story_state": load_json(story_state_file(root), {}) or {},
+        "storyline": load_storyline(root, v),
     }
 
 

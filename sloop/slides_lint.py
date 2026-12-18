@@ -199,8 +199,9 @@ def parse_slides(deck_html: str) -> list:
         p.feed(inner)
         p.close()
         kind = "cover" if "cover" in classes else "divider" if "divider" in classes else "content"
+        sid = re.sub(r"[^a-z0-9_-]", "", _attr(attrs, "data-slide-id").strip().lower())[:64]
         out.append({
-            "n": i, "title": p.title or f"Slide {i}", "has_title": bool(p.title),
+            "n": i, "id": sid, "title": p.title or f"Slide {i}", "has_title": bool(p.title),
             "section_raw": _attr(attrs, "data-section"), "kind": kind,
             "sub": p.sub, "lines": p.lines, "steps": [s for s in steps if s], "labels": p.labels, "images": p.images,
             "claim_links": p.claim_links, "links": p.links,
@@ -239,10 +240,11 @@ def _ex(items: list, k: int = 3) -> str:
     return ", ".join(items[:k]) + (f" (+{len(items) - k} more)" if len(items) > k else "")
 
 
-def lint_deck(deck_html: str) -> dict:
+def lint_deck(deck_html: str, storyline: dict = None, diff: dict = None) -> dict:
     """Warnings for a deck, with counts: {"warnings": [{n, slide, check, detail}], "counts": {...}}. Checks:
     structure (cover first, a category on every slide, a divider where the category changes, titles present and
-    unique), words per content slide, numbers per content slide, claim links per slide, internal IDs."""
+    unique, unique data-slide-id matching storyline when present), words per content slide, numbers per content
+    slide, claim links per slide, internal IDs, and wording-only churn (when diff is provided)."""
     slides = parse_slides(deck_html)
     warns, stats = [], []
 
@@ -253,7 +255,7 @@ def lint_deck(deck_html: str) -> dict:
         warn(None, "structure", "The deck has no <section> slides.")
     elif slides[0]["kind"] != "cover":
         warn(slides[0], "structure", "The first slide isn't the cover (class \"slide cover\").")
-    titles, prev = {}, ""
+    titles, seen_sids, prev = {}, {}, ""
     for s in slides:
         key = section_key(s["section_raw"])
         if not key:
@@ -261,11 +263,16 @@ def lint_deck(deck_html: str) -> dict:
         elif prev and key != prev and s["kind"] != "divider":
             warn(s, "structure", f"The category changes to {section_label(s['section_raw'])} without a divider slide.")
         prev = key or prev
+        if s.get("id"):
+            if s["id"] in seen_sids:
+                warn(s, "structure", f"Duplicate slide id '{s['id']}' (same as slide {seen_sids[s['id']]}).")
+            else:
+                seen_sids[s["id"]] = s["n"]
         if s["kind"] == "content":
             if not s["has_title"]:
                 warn(s, "structure", "No <h2> title.")
             elif s["title"] in titles:
-                warn(s, "structure", f"Same title as slide {titles[s['title']]}: the app tracks slides by title.")
+                warn(s, "structure", f"Same title as slide {titles[s['title']]}: each slide needs a distinct title.")
             titles.setdefault(s["title"], s["n"])
         text = _visible(s)
         words, nums = count_words(" ".join([text, *s["steps"]])), find_numbers(text)
@@ -286,18 +293,33 @@ def lint_deck(deck_html: str) -> dict:
             warn(s, "claims", f"{s['claim_links']} claim links (at most {CLAIM_LINKS_MAX}; the Explorer holds the rest).")
         if ids:
             warn(s, "ids", "Internal names a reader won't know: " + _ex([f"{x} ({k})" for k, x in ids]) + ".")
+
+    if isinstance(storyline, dict) and storyline.get("slides") and any(s.get("id") for s in slides):
+        want_ids = [str(x.get("id") or "").strip().lower() for x in storyline["slides"] if isinstance(x, dict) and x.get("id")]
+        have_ids = {s["id"] for s in slides if s.get("id")}
+        missing = [x for x in want_ids if x not in have_ids]
+        if missing:
+            warn(None, "structure", f"Slide id(s) from storyline.json missing in HTML: {_ex(missing, 4)}.")
+    if isinstance(diff, dict):
+        all_ch = diff.get("changes") or []
+        edited = [c for c in all_ch if c.get("kind") in ("belief", "evidence", "wording")]
+        wording = [c for c in edited if c.get("kind") == "wording"]
+        if len(edited) >= 3 and len(wording) * 3 > len(edited):
+            warn(None, "churn", f"{len(wording)} of {len(edited)} changed slides were wording-only edits; leave unchanged slides untouched.")
+
     content = [x for x in stats if x["kind"] == "content"]
-    per = {c: len({w["n"] for w in warns if w["check"] == c}) for c in ("structure", "words", "numbers", "claims", "ids")}
+    per = {c: len({w["n"] for w in warns if w["check"] == c}) for c in ("structure", "words", "numbers", "claims", "ids", "churn")}
     counts = {
         "slides": len(slides), "content": len(content),
         "over_numbers": per["numbers"], "words": per["words"],
         "over_cap": sum(1 for x in content if x["words"] > WORDS_CAP),
-        "ids": per["ids"], "claims": per["claims"], "structure": len([w for w in warns if w["check"] == "structure"]),
+        "ids": per["ids"], "claims": per["claims"], "churn": len([w for w in warns if w["check"] == "churn"]),
+        "structure": len([w for w in warns if w["check"] == "structure"]),
         "median_words": round(statistics.median([x["words"] for x in content])) if content else 0,
         "median_numbers": round(statistics.median([x["numbers"] for x in content])) if content else 0,
         "max_numbers": max([x["numbers"] for x in content] or [0]),
     }
-    order = {"structure": 0, "ids": 1, "numbers": 2, "words": 3, "claims": 4}
+    order = {"structure": 0, "ids": 1, "numbers": 2, "words": 3, "claims": 4, "churn": 5}
     warns.sort(key=lambda w: (order.get(w["check"], 9), w["n"]))
     return {"v": 1, "counts": counts, "warnings": warns, "total": len(warns)}
 

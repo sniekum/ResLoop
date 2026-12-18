@@ -1417,6 +1417,46 @@ def unit(code: Path) -> None:
                     r_p1_routine = H.generate_slides(st_repo, request="Clarify one bullet", rebuild=False, call=fake_p1_call)
                     check(r_p1_routine["ok"] and p1_calls == ["html", "review"],
                           f"routine slides update with unchanged storyline structure runs one writer turn and skips narrative critic ({p1_calls})")
+
+                    # Phase 2: stable data-slide-id diffing, belief vs evidence vs wording classification, and churn lint
+                    d_old = (
+                        '<section class="slide cover" data-section="main" data-slide-id="cover"><h1>Question</h1></section>\n'
+                        '<section class="slide" data-section="progress" data-slide-id="f-acc"><h2>Baseline reaches 80%</h2><p>Score 80%.</p></section>\n'
+                        '<section class="slide" data-section="progress" data-slide-id="f-speed"><h2>Runs in 10 s</h2><p>Time 10 s.</p></section>\n'
+                        '<section class="slide" data-section="upcoming" data-slide-id="next"><h2>Next steps</h2><p>Plan ahead.</p></section>\n'
+                        '<section class="slide" data-section="upcoming" data-slide-id="drop-me"><h2>Old slide</h2><p>Bye.</p></section>'
+                    )
+                    d_new = (
+                        '<section class="slide cover" data-section="main" data-slide-id="cover"><h1>Question</h1></section>\n'
+                        '<section class="slide" data-section="progress" data-slide-id="f-acc"><h2>Baseline reaches 92% after fix</h2><p>Score 92%.</p></section>\n'
+                        '<section class="slide" data-section="progress" data-slide-id="f-speed"><h2>Runs in 10 s</h2><p>Time 9 s across 3 seeds.</p></section>\n'
+                        '<section class="slide" data-section="upcoming" data-slide-id="next"><h2>Next steps</h2><p>Plan carefully ahead.</p></section>\n'
+                        '<section class="slide" data-section="upcoming" data-slide-id="brand-new"><h2>New ablation</h2><p>Added.</p></section>'
+                    )
+                    dd = H.slides_diff_detail(d_old, d_new)
+                    by_id = {c["id"]: c for c in dd["changes"]}
+                    check(by_id["f-acc"]["kind"] == "belief"
+                          and by_id["f-acc"]["was"] == "Baseline reaches 80%"
+                          and by_id["f-acc"]["now"] == "Baseline reaches 92% after fix"
+                          and by_id["f-speed"]["kind"] == "evidence"
+                          and by_id["next"]["kind"] == "wording"
+                          and by_id["brand-new"]["kind"] == "new"
+                          and by_id["drop-me"]["kind"] == "removed"
+                          and dd["wording_count"] == 1
+                          and len(dd["belief_changes"]) == 1,
+                          f"slides_diff_detail tracks belief shifts by data-slide-id, separates evidence vs wording, and tracks new/removed ({dd})")
+                    # Churn lint warns when > 1/3 of >= 3 edited slides are wording-only
+                    d_churn = (
+                        '<section class="slide cover" data-section="main" data-slide-id="cover"><h1>Question</h1><p>Tweaked copy.</p></section>\n'
+                        '<section class="slide" data-section="progress" data-slide-id="f-acc"><h2>Baseline reaches 80%</h2><p>Score 80% slightly reworded.</p></section>\n'
+                        '<section class="slide" data-section="progress" data-slide-id="f-speed"><h2>Runs in 10 s</h2><p>Time 10 s rephrased.</p></section>\n'
+                        '<section class="slide" data-section="upcoming" data-slide-id="next"><h2>Next steps</h2><p>Plan ahead.</p></section>\n'
+                        '<section class="slide" data-section="upcoming" data-slide-id="drop-me"><h2>Old slide</h2><p>Bye.</p></section>'
+                    )
+                    l_ch = H.lint_deck(d_churn, diff=H.slides_diff_detail(d_old, d_churn))
+                    check(l_ch["counts"].get("churn", 0) == 1
+                          and any(w["check"] == "churn" for w in l_ch["warnings"]),
+                          f"lint_deck warns when more than a third of changed slides are wording-only edits ({l_ch['counts']})")
                 finally:
                     shutil.rmtree(st_repo, ignore_errors=True)
             finally:

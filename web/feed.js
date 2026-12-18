@@ -143,11 +143,20 @@ function entryHtml(e) {
     case "order_fired":
       return `<article class="fe dec${isNew}"><div class="fhead"><strong>Standing order ${esc(e.id)} fired</strong>${time}</div><p>${esc(String(e.text || "").replace(" → ", ", then "))}${e.why ? ` <span class="hint">Why: ${esc(e.why)}</span>` : ""}</p></article>`;
     case "slides": {
-      const parts = [(e.changed || []).length && `changed ${e.changed.join(", ")}`, (e.added || []).length && `new: ${e.added.join(", ")}`,
-        (e.removed || []).length && `removed ${e.removed.join(", ")}`].filter(Boolean);
+      const bc = e.belief_changes || [];
+      const parts = [
+        bc.length && `${bc.length} belief${bc.length === 1 ? "" : "s"} changed`,
+        (e.added || []).length && `new: ${e.added.join(", ")}`,
+        !bc.length && (e.changed || []).length && `changed ${e.changed.join(", ")}`,
+        (e.removed || []).length && `removed ${e.removed.join(", ")}`,
+      ].filter(Boolean);
+      const bList = bc.length
+        ? `<ul class="flist">${bc.map(b => `<li><span class="sl-was">${esc(b.was || "")}</span> → <strong>${esc(b.now || "")}</strong></li>`).join("")}</ul>`
+        : "";
       return `<article class="fe dec${isNew}"><div class="fhead"><strong>The slides were updated</strong><span class="hint">version ${esc(e.v)}</span>
           <button class="link" data-slopen="${esc(e.v)}">Open them</button>${time}</div>
         ${(e.requests || []).length ? `<p><span class="hint">You asked:</span> ${e.requests.map(esc).join("; ")}</p>` : ""}
+        ${bList}
         ${parts.length ? `<p class="hint">${esc(parts.join("; "))}</p>` : ""}</article>`;
     }
     case "rollback":

@@ -15,7 +15,7 @@ const DECK_PURIFY = {
   FORBID_TAGS: [...PURIFY.FORBID_TAGS, "foreignObject", "use", "image", "feImage", "animate", "animateMotion",
                 "animateTransform", "set", "script"],
   FORBID_ATTR: ["tabindex", "accesskey", "autofocus", "srcset", "formaction", "ping", "xlink:href"],
-  ADD_ATTR: ["data-section"],
+  ADD_ATTR: ["data-section", "data-slide-id"],
   ALLOW_DATA_ATTR: false, SANITIZE_NAMED_PROPS: true, RETURN_DOM_FRAGMENT: true,
 };
 const SLIDE_SECTIONS = {
@@ -48,6 +48,7 @@ function deckAttr(data) {   // called from render.js's attribute hook while a de
     data.attrValue = data.attrValue.split(/\s+/).filter(c => DECK_CLASSES.has(c)).map(c => "k-" + c).join(" ");
   else if (data.attrName === "style") data.attrValue = data.attrValue.split(";").filter(d => DECK_STYLE.test(d)).join(";");
   else if (data.attrName === "data-section") data.attrValue = String(data.attrValue || "").replace(/[^\w\s:&/-]/g, "").trim().slice(0, 60);
+  else if (data.attrName === "data-slide-id") data.attrValue = String(data.attrValue || "").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 64);
   else if (/url\(\s*#/.test(data.attrValue)) data.attrValue = data.attrValue.replace(/url\(\s*#([\w-]+)\s*\)/g, "url(#user-content-$1)");
 }
 
@@ -61,6 +62,7 @@ function deckSlides(html) {   // [{title, sec, section, divider}]: the deck's sl
     .map((sec, i) => {
       const h = sec.querySelector("h1, h2");
       return {
+        id: sec.getAttribute("data-slide-id") || "",
         title: (h && h.textContent.replace(/\s+/g, " ").trim()) || `Slide ${i + 1}`,
         sec,
         section: parseSlideSection(sec.getAttribute("data-section")),

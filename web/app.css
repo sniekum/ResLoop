@@ -417,6 +417,12 @@ ul.pgroups>li.pgroup{display:block;padding:8px 0}ul.pgroups>li.pgroup.prow{displ
 .slgen-acts button{font-size:12.5px;padding:4px 11px}
 .slchg{background:var(--sheet);border:1px dashed var(--wait);border-radius:8px;padding:8px 12px;font-size:14px;max-width:1200px}
 .slchg summary{color:var(--soft)}.slchg summary strong{color:var(--ink)}.slchg p{margin:6px 0}
+.sl-since{background:var(--sheet);border:1px solid var(--rule);border-left:3px solid var(--work);border-radius:8px;padding:8px 12px;font-size:13.5px;max-width:1200px}
+.sl-since-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.sl-since-top button{margin-left:auto;font-size:12px;padding:2px 8px}
+.sl-since-links{margin-top:5px;color:var(--soft);line-height:1.5}.sl-since-item{display:inline}
+.sl-belief-list{margin:4px 0 6px;padding-left:18px;font-size:13.5px}.sl-belief-list li{margin:2px 0}
+.sl-was{color:var(--soft);text-decoration:line-through;text-decoration-color:color-mix(in srgb,var(--soft) 55%,transparent)}
+.sli-dot{width:6px;height:6px;border-radius:50%;background:var(--work);flex:none;align-self:center}
 .stage{container-type:inline-size;width:100%;max-width:1200px}
 .prose.slide{aspect-ratio:16/9;max-width:none;background:var(--sheet);border:1px solid var(--rule);border-radius:10px;
  box-shadow:0 1px 3px rgba(27,42,72,.08);padding:4cqw 5.5cqw;box-sizing:border-box;overflow:auto;font-size:2.1cqw;line-height:1.45}

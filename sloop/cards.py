@@ -675,8 +675,11 @@ class CardsMixin:
         if self.p.deck_md.exists() and mtime(self.p.deck_md) > mtime(self.p.deck):
             L += [f"**The deck was Markdown until now** (`{R(self.p.deck_md)}`). Build the HTML deck from the record "
                   "and that deck's content, in this format. Leave the Markdown file as it is.", ""]
-        L += self.write_block(a, out, "DECK", ["`## For the human`: a few plain bullets on what you changed in the "
-                                               "deck and why, or why nothing needed changing."])
+        L += self.write_block(a, out, "DECK", [
+            "`## For the human`: one plain bullet per belief change and per new slide, starting each bullet with "
+            "`[slide-id]` (matching its `data-slide-id`, e.g., `- [f-main] Updated takeaway after the new run.`), "
+            "or say why nothing needed changing."
+        ])
         return "\n".join(L) + "\n"
 
     def message_card(self, a: Agent, mid: str, text: str, reply: Path, actions, fresh: bool, q=None) -> str:

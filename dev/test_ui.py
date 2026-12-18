@@ -160,7 +160,7 @@ flowchart LR
 `code with $dollars$` and a [link](https://example.com).
 """
 
-PLANTED_DECK = """<section class="slide" data-section="method" data-evil="dropme"><h2>Attack</h2>
+PLANTED_DECK = """<section class="slide" data-section="method" data-slide-id="Bad_ID!<script>x" data-evil="dropme"><h2>Attack</h2>
 <script>window.__pwned = 21</script><img src=x onerror="window.__pwned = 22"><a href="javascript:window.__pwned=23">x</a>
 <svg viewBox="0 0 10 10"><script>window.__pwned = 24</script><foreignObject><div onclick="window.__pwned=25">f</div></foreignObject>
 <use href="https://tracker.example/s.svg#a"/><image href="https://tracker.example/i.png"/>
@@ -517,6 +517,7 @@ def render_checks(pg, out: Path) -> None:
 
     # the same attacks in an HTML slide deck, which keeps more (SVG, its kit's classes, two style values) than Markdown
     pg.evaluate("""(src) => { const sl = deckSlides(src), box = document.createElement('div'); box.className = 'planted-deck';
+        box.dataset.firstId = (sl[0] && sl[0].id) || '';
         box.style.width = '600px'; document.body.appendChild(box);
         for (const x of sl) { const st = deckStage(x, {repo: '', n: 1, total: 1, foot: ''}); box.appendChild(st); deckShow(st); } }""",
                 PLANTED_DECK)
@@ -534,6 +535,7 @@ def render_checks(pg, out: Path) -> None:
             kit: document.querySelectorAll('.planted-deck .k-card.k-teal').length,
             pedKit: document.querySelectorAll('.planted-deck .k-poe.k-surprise.k-traj').length,
             secTag: (document.querySelector('.planted-deck .dsec-tag') || {}).textContent || '',
+            slideId: (document.querySelector('.planted-deck') || {dataset: {}}).dataset.firstId || '',
             divSlide: document.querySelectorAll('.planted-deck .dpage.divider.div-teal').length,
             evilAttr: document.querySelectorAll('.planted-deck [data-evil]').length,
             marker: (document.querySelector('.planted-deck line') || {getAttribute: () => ''}).getAttribute('marker-end'),
@@ -547,8 +549,9 @@ def render_checks(pg, out: Path) -> None:
     check(r["styled"] == 0 and r["fixed"] == 0 and r["hidden"] != "none", "a deck can't restyle or cover the page")
     check(r["foreign"] == 0 and r["kit"] == 1 and r["pedKit"] == 1,
           "a deck keeps only its kit's classes (including poe/surprise/traj), prefixed so the page's own don't apply")
-    check(r["secTag"] == "Technical Explanations" and r["divSlide"] == 1 and r["evilAttr"] == 0,
-          f"a deck preserves data-section categories and divider slides while stripping arbitrary data-* attrs ({r['secTag']!r})")
+    check(r["secTag"] == "Technical Explanations" and r["divSlide"] == 1 and r["evilAttr"] == 0
+          and r["slideId"] == "bad_idscriptx",
+          f"a deck preserves data-section categories, sanitizes data-slide-id, and strips arbitrary data-* attrs ({r['secTag']!r}, id={r['slideId']!r})")
     check(r["marker"] == "url(#user-content-arr)" and r["markerId"] == "user-content-arr",
           "a drawing's marker still points at its own (prefixed) id")
     check(r["clobber"] == 1 and r["remote"] == 0, "a deck can't take over the page's ids or load remote images")
@@ -831,6 +834,17 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     check("sums up the open questions" in pg.locator(".dpage").inner_text()
           and "sums up the open questions" in pg.locator(".slchg").text_content(),
           "a change you ask for reaches the reporter, and the new version says what you asked")
+    # Phase 2: Since you last looked lead + sidebar dot + Mark seen clears it
+    pg.evaluate("repo => { store.set('slseen:' + repo, 1); renderSlides(); }", str(toy))
+    pg.wait_for_selector(".sl-since", timeout=5000)
+    check("Since version 1:" in pg.locator(".sl-since").inner_text()
+          and pg.locator(".sllist .sli-dot").count() >= 1,
+          "Overview Slides shows a calm 'Since version N' lead and quiet sidebar dots for meaningful updates")
+    pg.screenshot(path=str(out / "slides-since.png"))
+    pg.click("[data-slseen]")
+    pg.wait_for_selector(".sl-since", state="detached", timeout=5000)
+    check(pg.locator(".sl-since").count() == 0 and pg.locator(".sllist .sli-dot").count() == 0,
+          "clicking Mark seen hides the 'Since you last looked' lead and clears sidebar dots")
     pg.click("#tab-agents")
     pg.wait_for_selector('#alist h3', timeout=10000)
     heads = pg.locator("#alist h3").all_inner_texts()
