@@ -542,10 +542,13 @@ def review_slides_deck(
     lint: dict = None,
     story_text: str = "",
     run_cold_read=None,
+    session_box: dict = None,
 ) -> tuple:
     """Review an HTML slide deck with a read-only second model (optionally preceded by a blind cold read).
+    When `session_box` is provided across rounds, revision rounds resume the reviewer's accuracy-check session
+    so it doesn't re-read the whole project from scratch (cold reads always stay fresh and blind).
     Returns (review_dict_or_None, error_str)."""
-    from .briefing import _cli_command, _guarded, run_readonly
+    from .briefing import run_readonly_turn
 
     root = Path(repo)
     if not reviewer or not reviewer.get("ok") or not str(deck_html or "").strip():
@@ -594,8 +597,32 @@ def review_slides_deck(
         raw, err = call(reviewer, prompt, root, env, on_proc, is_stopped, "Reviewing the slides")
         parsed = raw if isinstance(raw, dict) else _slides_json_block(str(raw or ""))
     else:
-        cmd = _guarded(_cli_command(reviewer["kind"], reviewer.get("args") or [], prompt, root), root)
-        text, err = run_readonly(reviewer, cmd, root, env, on_proc, is_stopped, "Reviewing the slides")
+        prev_sid = str((session_box or {}).get("sid") or "")
+        if prev_sid:
+            resumed_prompt = "\n".join([
+                "# Slides review (read-only)",
+                "",
+                "Continue in this session (same rubric, project record, and `story.md`). Review the revised deck below, "
+                "verify whether your earlier issues are fixed, and reply with ONLY one fenced ```json block.",
+                "",
+                *([cold_block, ""] if cold_block else []),
+                *([f"The revised deck's HTML is in `{html_path}` if needed.", ""] if html_path else []),
+                "## The revised deck, as text",
+                "```text",
+                _clip_text(deck_text(deck_html), REVIEW_TEXT_MAX),
+                "```",
+                "",
+                format_lint_feedback(cur_lint, "## Automatic checks (from code)", limit=25),
+            ])
+        else:
+            resumed_prompt = prompt
+        text, new_sid, err = run_readonly_turn(
+            reviewer, resumed_prompt, root,
+            session=prev_sid, fresh_prompt=prompt,
+            env=env, on_proc=on_proc, is_stopped=is_stopped, what="Reviewing the slides",
+        )
+        if session_box is not None and new_sid:
+            session_box["sid"] = new_sid
         parsed = _slides_json_block(text)
     if err or not parsed:
         return None, err or "The slides reviewer didn't return structured JSON feedback."
@@ -779,6 +806,7 @@ def run_slides_pipeline(
 
         # Stage 3: independent two-call review (cold read + accuracy check) and revision loop
         cold_on = bool(getattr(cfg, "SLIDES_COLD_READ", True))
+        rev_session_box: dict = {}
         if reviewer and not stopped():
             for rnd in range(SLIDES_REWRITES + 1):
                 if stopped():
@@ -804,6 +832,7 @@ def run_slides_pipeline(
                     on_proc=on_proc, is_stopped=is_stopped, call=call, html_path=hpath,
                     cold_read=cold_res, lint=cur_lint,
                     story_text=read_story(root) if story_on else "", run_cold_read=False,
+                    session_box=rev_session_box,
                 )
                 if not rev or stopped():
                     break
@@ -927,7 +956,7 @@ def generate_slides(
 ) -> dict:
     """Standalone read-only Overview Slides generation + storyline/critic/review loop
     (works even when the loop is stopped). Writes the resulting HTML deck + version history."""
-    from .briefing import _cli_command, _guarded, run_readonly
+    from .briefing import run_readonly_turn
 
     root = Path(repo)
     p = Paths(root)
@@ -946,13 +975,20 @@ def generate_slides(
     busy_f, err_f = slides_busy_file(root), slides_err_file(root)
     trigger = "regenerate" if rebuild else "change"
     story_on = bool(getattr(cfg, "SLIDES_STORY", True))
+    writer_state = {"sid": "", "has_html_kit": False}
 
-    def invoke_writer(prompt: str, what: str) -> tuple:
+    def invoke_writer(prompt: str, what: str, *, fresh_prompt: str = "") -> tuple:
         if call is not None:
-            raw, err = call(chosen, prompt, root, env, on_proc, is_stopped, what)
+            raw, err = call(chosen, fresh_prompt or prompt, root, env, on_proc, is_stopped, what)
             return str(raw or ""), err
-        cmd = _guarded(_cli_command(chosen["kind"], chosen.get("args") or [], prompt, root), root)
-        return run_readonly(chosen, cmd, root, env, on_proc, is_stopped, what)
+        text, new_sid, err = run_readonly_turn(
+            chosen, prompt, root,
+            session=writer_state["sid"], fresh_prompt=fresh_prompt or prompt,
+            env=env, on_proc=on_proc, is_stopped=is_stopped, what=what,
+        )
+        if new_sid:
+            writer_state["sid"] = new_sid
+        return text, err
 
     def story_step(ctx: dict) -> None:
         inputs = ctx["inputs"]
@@ -1082,7 +1118,75 @@ def generate_slides(
         ]
         if kit_text:
             L += ["## Slide kit reference (`slides-kit.html`)", "```html", kit_text, "```", ""]
-        text, err = invoke_writer("\n".join(L), "Revising the slides" if rnd else "Slides")
+        full_prompt = "\n".join(L)
+        if writer_state["sid"] and draft_html and (feedback or ctx.get("lint_feedback")) and writer_state["has_html_kit"]:
+            # Fast resumed fix/revision turn: writer already has rules, project record, kit, and its draft in context
+            R = [
+                "# Overview Slides (read-only generation)",
+                "",
+                "Continue in this session (same rules, visual kit, and project record). Revise your earlier draft to "
+                "address every issue below and reply with the complete updated `<section class=\"slide\">...</section>` "
+                "elements followed by `## Note`.",
+                "",
+            ]
+            if feedback:
+                R += [format_slides_review_feedback(feedback), ""]
+            lf = ctx.get("lint_feedback") or format_lint_feedback(
+                lint_repo_deck(root, draft_html, storyline=load_storyline(root) if story_on else None),
+                "## Automatic checks on your draft",
+            )
+            if lf:
+                R += [lf, ""]
+            if critic_fb:
+                R += [critic_fb, ""]
+            send_prompt = "\n".join(R)
+        elif writer_state["sid"] and not draft_html:
+            # Continuing straight from story_step: skip re-reading OBJECTIVE/MILESTONES/CLAIMS/results
+            R = [
+                "# Overview Slides (read-only generation)",
+                "",
+                "Continue in this session — you already read the project record and wrote `story.md` and `storyline.json`. "
+                "Now build the complete HTML slide deck matching every slide's `data-slide-id`, section, and order in `storyline.json`.",
+                "**NEVER create, modify, or delete any file.** Output the complete slide deck HTML directly in your reply.",
+                "",
+                "## Your rules",
+                rules.get("reporter", ""),
+                "",
+                "## Writing for the human",
+                rules.get("writing", ""),
+                "",
+            ]
+            if rebuild:
+                R += [
+                    "## Full regeneration requested",
+                    "Build a fresh, cohesive slide deck from scratch matching `storyline.json`, with section divider slides between categories.",
+                    "",
+                ]
+            if req_clean:
+                R += ["## Requested change from the researcher", "> " + req_clean.replace("\n", "\n> "), ""]
+            if critic_fb:
+                R += [critic_fb, ""]
+            if fit_fb:
+                R += [fit_fb, ""]
+            R += [
+                "## Output format",
+                "- Reply with a series of `<section class=\"slide\" data-section=\"...\" data-slide-id=\"...\">...</section>` elements (no `<html>`, `<head>`, `<body>`, or `<style>`).",
+                "- Put `data-section=\"main\"`, `\"method\"`, `\"progress\"`, `\"upcoming\"`, or `\"appendix\"` (or `\"slug:Label\"`) and `data-slide-id=\"...\"` on EVERY `<section>`.",
+                "- Use only classes from the slide kit below, unique `<h2>` titles on content slides, `<section class=\"slide cover\" data-section=\"main\">` first, "
+                "inline `<svg viewBox=\"...\">` for drawings, `<img src=\"/path/in/repo.png\">` for repo images, and `<a href=\"#M1\">M1</a>` / `<a href=\"#claim-id\">...</a>` links.",
+                *(["- If you changed the outline, also include an updated fenced ```storyline JSON block."] if story_on else []),
+                "- Optionally end with a brief `## Note` section: one short bullet per belief change or new slide, "
+                "starting with `[slide-id]` (e.g., `- [f-main] Updated takeaway after 3-seed check.`).",
+                "",
+            ]
+            if kit_text:
+                R += ["## Slide kit reference (`slides-kit.html`)", "```html", kit_text, "```", ""]
+            send_prompt = "\n".join(R)
+        else:
+            send_prompt = full_prompt
+        text, err = invoke_writer(send_prompt, "Revising the slides" if rnd else "Slides", fresh_prompt=full_prompt)
+        if not err and text.strip():
+            writer_state["has_html_kit"] = True
         if story_on and text:
             s_md, sl_obj = extract_story_and_storyline(text)
             if s_md and ctx.get("story_needed"):

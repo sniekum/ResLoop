@@ -139,35 +139,56 @@ def _guarded(cmd: list, repo: Path) -> list:
     return [SANDBOX_EXEC, "-p", f'(version 1)(allow default)(deny file-write* (subpath "{real}"))'] + cmd
 
 
-def _cli_command(kind: str, args: list, prompt: str, repo: Path) -> list:
+def _cli_command(
+    kind: str,
+    args: list,
+    prompt: str,
+    repo: Path,
+    session: str = "",
+    no_tools: bool = False,
+) -> list:
     args = [str(a) for a in args]
     if kind == "claude":
-        return ["claude", "-p", prompt, "--output-format", "json"] + args + [
-            "--permission-mode", "dontAsk", "--allowedTools", "Read,Grep,Glob"]
+        tool_flags = ["--tools", ""] if no_tools else ["--allowedTools", "Read,Grep,Glob"]
+        return (
+            ["claude", "-p", prompt, "--output-format", "json"]
+            + (["--resume", session] if session else [])
+            + args
+            + ["--permission-mode", "dontAsk"]
+            + tool_flags
+        )
     if kind == "codex":
+        if session:
+            return (
+                ["codex", "exec", "resume", "--json", "--skip-git-repo-check"]
+                + args
+                + ["-c", 'sandbox_mode="read-only"', session, prompt]
+            )
         return ["codex", "exec", "--json", "--skip-git-repo-check", "-C", str(repo)] + args + [
             "-s", "read-only", prompt]
     has_mode = any(a == "--mode" or a.startswith("--mode=") for a in args)
     extra = ["--mode=auto"] if (not has_mode and sys.platform == "darwin" and os.path.exists(SANDBOX_EXEC)) else []
-    return ["agy", "-p", prompt, "--output-format", "json"] + extra + args
+    return ["agy", "-p", prompt, "--output-format", "json"] + (["--conversation", session] if session else []) + extra + args
 
 
-def _parse_cli_output(kind: str, out: str) -> tuple:
-    """(reply_text, error) from claude/codex/agy JSON output."""
+def _parse_cli_output_session(kind: str, out: str) -> tuple:
+    """(reply_text, session_id, error) from claude/codex/agy JSON output."""
     if kind == "codex":
-        texts, err = [], ""
+        sid, texts, err = "", [], ""
         for line in out.splitlines():
             try:
                 e = json.loads(line)
             except ValueError:
                 continue
             item = e.get("item") or {}
-            if e.get("type") == "item.completed" and item.get("type") == "agent_message":
+            if e.get("type") == "thread.started":
+                sid = str(e.get("thread_id") or "")
+            elif e.get("type") == "item.completed" and item.get("type") == "agent_message":
                 texts.append((item.get("phase") == "final_answer", str(item.get("text") or "")))
             elif e.get("type") in ("error", "turn.failed"):
                 err = str(e.get("message") or (e.get("error") or {}).get("message") or "turn failed")
         final = [t for f, t in texts if f] or [t for _, t in texts]
-        return (final[-1] if final else ""), err
+        return (final[-1] if final else ""), sid, err
     d: dict = {}
     for cand in (out, *reversed(out.strip().splitlines())):
         try:
@@ -178,10 +199,18 @@ def _parse_cli_output(kind: str, out: str) -> tuple:
     if not isinstance(d, dict):
         d = {}
     if kind == "claude":
+        sid = str(d.get("session_id") or "")
         res = str(d.get("result") or "")
-        return ("", res or "failed") if d.get("is_error") else (res, "")
+        return ("", sid, res or "failed") if d.get("is_error") else (res, sid, "")
+    sid = str(d.get("conversation_id") or "")
     ok = d.get("status") in (None, "SUCCESS")
-    return (str(d.get("response") or "") if ok else ""), ("" if ok else str(d.get("error") or d.get("status")))
+    return (str(d.get("response") or "") if ok else ""), sid, ("" if ok else str(d.get("error") or d.get("status")))
+
+
+def _parse_cli_output(kind: str, out: str) -> tuple:
+    """(reply_text, error) from claude/codex/agy JSON output."""
+    text, _, err = _parse_cli_output_session(kind, out)
+    return text, err
 
 
 def _extract_headline(text: str) -> str:
@@ -202,10 +231,17 @@ def _kill_group(p, sig) -> None:
         pass
 
 
-def run_readonly(chosen: dict, cmd: list, repo: Path, env: dict = None, on_proc=None, is_stopped=None,
-                 what: str = "The model") -> tuple:
-    """Run a headless model command in the project, read-only: (reply_text, error)."""
-    text, err = "", ""
+def run_readonly_session(
+    chosen: dict,
+    cmd: list,
+    repo: Path,
+    env: dict = None,
+    on_proc=None,
+    is_stopped=None,
+    what: str = "The model",
+) -> tuple:
+    """Run a headless model command in the project, read-only: (reply_text, session_id, error)."""
+    text, sid, err = "", "", ""
     proc = subprocess.Popen(
         cmd, cwd=str(repo), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         env=env if env is not None else os.environ.copy(), start_new_session=True,
@@ -224,11 +260,48 @@ def run_readonly(chosen: dict, cmd: list, repo: Path, env: dict = None, on_proc=
         if is_stopped and is_stopped():
             err = "Stopped."
         else:
-            text, err = _parse_cli_output(chosen["kind"], out.decode(errors="replace"))
+            text, sid, err = _parse_cli_output_session(chosen["kind"], out.decode(errors="replace"))
             if not text and not err:
                 lines = err_out.decode(errors="replace").strip().splitlines()
                 err = lines[-1][:300] if lines else f"Exited without a reply (code {proc.returncode})."
+    return text, sid, err
+
+
+def run_readonly(chosen: dict, cmd: list, repo: Path, env: dict = None, on_proc=None, is_stopped=None,
+                 what: str = "The model") -> tuple:
+    """Run a headless model command in the project, read-only: (reply_text, error)."""
+    text, _, err = run_readonly_session(chosen, cmd, repo, env, on_proc, is_stopped, what)
     return text, err
+
+
+def run_readonly_turn(
+    chosen: dict,
+    prompt: str,
+    repo: Path,
+    *,
+    session: str = "",
+    fresh_prompt: str = "",
+    no_tools: bool = False,
+    env: dict = None,
+    on_proc=None,
+    is_stopped=None,
+    what: str = "The model",
+) -> tuple:
+    """Run a read-only turn, resuming `session` when given and automatically falling back to a fresh turn
+    with `fresh_prompt or prompt` if resume fails. Returns (reply_text, session_id, error)."""
+    cmd = _guarded(
+        _cli_command(chosen["kind"], chosen.get("args") or [], prompt, repo, session=session, no_tools=no_tools),
+        repo,
+    )
+    text, sid, err = run_readonly_session(chosen, cmd, repo, env, on_proc, is_stopped, what)
+    if session and (err or not text) and not (is_stopped and is_stopped()):
+        fallback = fresh_prompt or prompt
+        cmd2 = _guarded(
+            _cli_command(chosen["kind"], chosen.get("args") or [], fallback, repo, session="", no_tools=no_tools),
+            repo,
+        )
+        text, sid, err = run_readonly_session(chosen, cmd2, repo, env, on_proc, is_stopped, what)
+    return text, (sid or session), err
 
 
 def generate_briefing(repo: Path, trigger: str = "manual", model_override: str = "",

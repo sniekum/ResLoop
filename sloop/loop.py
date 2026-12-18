@@ -1992,29 +1992,33 @@ class Loop(CardsMixin):
         t = self.team(tid)
         old_ws, old_ms = t.get("workstream"), t.get("milestone")
         new_ms = plan_milestone(body) or old_ms
-        ws_changed = slug != old_ws or bool(old_ms and new_ms and new_ms != old_ms)
+        slug_changed = slug != old_ws
+        ms_changed = bool(old_ms and new_ms and new_ms != old_ms)
+        no_ms_switch = slug_changed and not old_ms and not new_ms
         with self.lock:
             t.update(workstream=slug, title=name, directive=label, new_directive=True, directive_held_back=False,
                      rot_flag=False, directive_completed=False, milestone=new_ms,
                      steps_since_cp=0, health=new_health(), error=None)
-            if cfg.RESET_AT_CHECKPOINT or ws_changed:
+            if cfg.RESET_AT_CHECKPOINT or ms_changed or no_ms_switch:
                 for role in cfg.TEAM_ROLES:
                     ast = self.st["agents"][f"{tid}.{role}"]
                     ast["fresh"] = True
                     ast["compact"] = False
             else:
-                # Same workstream & milestone: give reviewers fresh eyes on the new directive, keep coder warm up to budget
+                # Same milestone: keep reviewers warm up to REVIEWER_RESET_TURNS; soft-compact coder on slug rename or budget
                 for role in cfg.REVIEW_ROLES:
                     rast = self.st["agents"][f"{tid}.{role}"]
-                    rast["fresh"] = True
-                    rast["compact"] = False
+                    r_tsr = int(rast.get("turns_since_reset", rast.get("turns", 0)) or 0)
+                    if cfg.REVIEWER_RESET_TURNS and r_tsr >= cfg.REVIEWER_RESET_TURNS:
+                        rast["fresh"] = True
+                        rast["compact"] = False
                 coder_ast = self.st["agents"][f"{tid}.coder"]
                 c_tsr = int(coder_ast.get("turns_since_reset", coder_ast.get("turns", 0)) or 0)
                 c_tsc = int(coder_ast.get("turns_since_compact", c_tsr) or 0)
                 if cfg.CODER_RESET_TURNS and c_tsr >= cfg.CODER_RESET_TURNS:
                     coder_ast["fresh"] = True
                     coder_ast["compact"] = False
-                elif cfg.CODER_COMPACT_TURNS and c_tsc >= cfg.CODER_COMPACT_TURNS:
+                elif slug_changed or (cfg.CODER_COMPACT_TURNS and c_tsc >= cfg.CODER_COMPACT_TURNS):
                     coder_ast["compact"] = True
             self.save()
         self.ev(f"team {tid}: local replan assigned {label} (`{slug}`) without stalling on busy peer teams")
@@ -2452,12 +2456,8 @@ class Loop(CardsMixin):
             old_ms = t.get("milestone")
             new_ms = plan_milestone(body) if body is not None else old_ms
             ms_changed = bool(old_ms and new_ms and new_ms != old_ms)
+            no_ms_switch = changed and not old_ms and not new_ms
             rot = bool(t.get("rot_flag"))
-            dir_completed = bool(t.get("directive_completed"))
-            prev_dir = read_text(self.loop_dir(tid) / "DIRECTIVE.md")
-            body_changed = body is not None and (
-                changed or ms_changed or dir_completed or not prev_dir.strip() or (body.strip() not in prev_dir)
-            )
             if self.is_isolated(tid) and not t.get("active") and (self.team_dir(tid) / ".git").exists():
                 note = self.sync_clone(tid)
                 if note:
@@ -2482,7 +2482,7 @@ class Loop(CardsMixin):
                          health=new_health(), error=None)
                 if body is not None:
                     t.update(directive=label, new_directive=True, milestone=new_ms)
-                if changed or ms_changed or (cfg.RESET_AT_CHECKPOINT and k > 0):
+                if ms_changed or no_ms_switch or (cfg.RESET_AT_CHECKPOINT and k > 0):
                     for role in cfg.TEAM_ROLES:
                         ast = self.st["agents"][f"{tid}.{role}"]
                         ast["fresh"] = True
@@ -2494,12 +2494,12 @@ class Loop(CardsMixin):
                     if rot or (cfg.CODER_RESET_TURNS and c_tsr >= cfg.CODER_RESET_TURNS):
                         coder_ast["fresh"] = True
                         coder_ast["compact"] = False
-                    elif cfg.CODER_COMPACT_TURNS and c_tsc >= cfg.CODER_COMPACT_TURNS:
+                    elif changed or (cfg.CODER_COMPACT_TURNS and c_tsc >= cfg.CODER_COMPACT_TURNS):
                         coder_ast["compact"] = True
                     for role in cfg.REVIEW_ROLES:
                         rast = self.st["agents"][f"{tid}.{role}"]
                         r_tsr = int(rast.get("turns_since_reset", rast.get("turns", 0)) or 0)
-                        if rot or dir_completed or body_changed or (cfg.REVIEWER_RESET_TURNS and r_tsr >= cfg.REVIEWER_RESET_TURNS):
+                        if rot or (cfg.REVIEWER_RESET_TURNS and r_tsr >= cfg.REVIEWER_RESET_TURNS):
                             rast["fresh"] = True
                             rast["compact"] = False
         with self.lock:

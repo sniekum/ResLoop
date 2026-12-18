@@ -22,7 +22,7 @@ import time
 from pathlib import Path
 
 from . import config as cfg
-from .briefing import _cli_command, _guarded, _pid_alive, run_readonly
+from .briefing import _cli_command, _guarded, _pid_alive, run_readonly, run_readonly_turn
 from .glossary import glossary_view, merge_glossary_terms
 from .prompts import rules_dir
 from .record import record_view
@@ -544,10 +544,25 @@ def _plain_cli_command(kind: str, args: list, prompt: str, repo: Path) -> list:
     return _cli_command(kind, args, prompt, repo)
 
 
-def _call(model: dict, prompt: str, repo: Path, env, on_proc, is_stopped, what: str) -> tuple:
-    cmd = _guarded(_plain_cli_command(model["kind"], model.get("args") or [], prompt, repo), repo)
-    text, err = run_readonly(model, cmd, repo, env, on_proc, is_stopped, what)
-    return _json_block(text), err
+def _call_with_session(
+    model: dict,
+    prompt: str,
+    repo: Path,
+    env,
+    on_proc,
+    is_stopped,
+    what: str,
+    *,
+    session: str = "",
+    fresh_prompt: str = "",
+) -> tuple:
+    """Single-turn no-tools JSON call with optional session resume and automatic fresh fallback."""
+    text, sid, err = run_readonly_turn(
+        model, prompt, repo,
+        session=session, fresh_prompt=fresh_prompt, no_tools=True,
+        env=env, on_proc=on_proc, is_stopped=is_stopped, what=what,
+    )
+    return _json_block(text), sid, err
 
 
 def _cold_read_plain_chunk(
@@ -597,7 +612,8 @@ def generate_plain(
     round 0 (`PLAIN_COLD_READ`), accuracy review, and up to `REWRITES` targeted revision rounds. Active milestones
     run first, and multiple chunks run concurrently (`max_workers`). Saves `.herdr-loop/plain.json` as each chunk
     finishes. `call(model, prompt, repo, env, on_proc, is_stopped, what) -> (reply_dict, error)` is for tests."""
-    call = call or _call
+    custom_call = call is not None
+    call = call or (lambda m, pr, rp, ev, op, st, wh: _call_with_session(m, pr, rp, ev, op, st, wh)[0::2])
     writer, reviewer = plain_models()
     if not writer:
         raise ValueError("No model is installed to write plain words. Choose an installed Writer model in Milestones.")
@@ -667,6 +683,17 @@ def generate_plain(
         chunk_terms: list = []
         chunk_sent_back = 0
         chunk_err = ""
+        writer_sid, reviewer_sid = "", ""
+
+        def invoke_json(model: dict, prompt: str, *, session: str = "", fresh_prompt: str = "", what: str = "") -> tuple:
+            if custom_call:
+                reply, e = call(model, fresh_prompt or prompt, repo, env, on_proc, stopped, what)
+                return reply, "", e
+            return _call_with_session(
+                model, prompt, repo, env, on_proc, stopped, what,
+                session=session, fresh_prompt=fresh_prompt or prompt,
+            )
+
         try:
             for rnd in range(REWRITES + 1):
                 if stopped():
@@ -680,9 +707,22 @@ def generate_plain(
                 pieces = [{"key": k, "kind": by_key[k][1], "record": by_key[k][2], "shown_under": shown_map[k],
                            **({"earlier": texts[k], "notes": notes[k]} if k in notes else {})} for k in want]
                 _set_stage(cidx, "rewriting" if rnd else "writing")
-                prompt = prules["writer"] + (REWRITE_NOTE if rnd else "") + ctx \
-                    + "\n## Pieces\n```json\n" + json.dumps(pieces, ensure_ascii=False, indent=1) + "\n```\n"
-                reply, e = call(writer, prompt, repo, env, on_proc, stopped, "Writing the plain words")
+                pieces_json = "\n## Pieces\n```json\n" + json.dumps(pieces, ensure_ascii=False, indent=1) + "\n```\n"
+                full_prompt = prules["writer"] + (REWRITE_NOTE if rnd else "") + ctx + pieces_json
+                if rnd and writer_sid:
+                    delta_prompt = (
+                        "# Plain words (read-only)\n"
+                        "Continue in this session (same rules and project context)."
+                        + REWRITE_NOTE + pieces_json
+                    )
+                else:
+                    delta_prompt = full_prompt
+                reply, new_wsid, e = invoke_json(
+                    writer, delta_prompt, session=writer_sid if rnd else "", fresh_prompt=full_prompt,
+                    what="Writing the plain words",
+                )
+                if new_wsid:
+                    writer_sid = new_wsid
                 if e or stopped():
                     chunk_err = e or "Stopped."
                     break
@@ -708,9 +748,19 @@ def generate_plain(
                         "earlier": texts[k], "notes": " ".join(lint_by_key[k]["failures"][:4]),
                     } for k in lint_bad]
                     _set_stage(cidx, "fixing_lint")
-                    fx_prompt = prules["writer"] + LINT_FIX_NOTE + ctx \
-                        + "\n## Pieces\n```json\n" + json.dumps(fix_pieces, ensure_ascii=False, indent=1) + "\n```\n"
-                    fx_reply, fx_e = call(writer, fx_prompt, repo, env, on_proc, stopped, "Fixing plain-language checks")
+                    fx_json = "\n## Pieces\n```json\n" + json.dumps(fix_pieces, ensure_ascii=False, indent=1) + "\n```\n"
+                    full_fx_prompt = prules["writer"] + LINT_FIX_NOTE + ctx + fx_json
+                    delta_fx_prompt = (
+                        "# Plain words (read-only)\n"
+                        "Continue in this session (same rules and project context)."
+                        + LINT_FIX_NOTE + fx_json
+                    ) if writer_sid else full_fx_prompt
+                    fx_reply, new_wsid, fx_e = invoke_json(
+                        writer, delta_fx_prompt, session=writer_sid, fresh_prompt=full_fx_prompt,
+                        what="Fixing plain-language checks",
+                    )
+                    if new_wsid:
+                        writer_sid = new_wsid
                     if fx_e or stopped():
                         chunk_err = fx_e or "Stopped."
                         break
@@ -734,7 +784,7 @@ def generate_plain(
                     break
                 shown_map = {k: _shown_under_plain(k, by_key[k][3], pmap, items_snap, texts) for k in by_key}
                 cold_map = {}
-                # Blind cold read runs on round 0; revision rounds verify targeted fixes directly against record + lint
+                # Blind cold read runs strictly fresh on round 0; revision rounds verify targeted fixes in reviewer session
                 if cold_on and rnd == 0:
                     _set_stage(cidx, "cold_reading")
                     cold_map = _cold_read_plain_chunk(
@@ -752,9 +802,23 @@ def generate_plain(
                     **({"lint": lint_by_key[k]["failures"] + lint_by_key[k]["warnings"]}
                        if lint_by_key.get(k) and (lint_by_key[k]["failures"] or lint_by_key[k]["warnings"]) else {}),
                 } for k in ask]
-                prompt = prules["review"] + ctx + "\n## Glossary\n" + json.dumps(all_terms, ensure_ascii=False) \
-                    + "\n\n## Pieces\n```json\n" + json.dumps(pieces, ensure_ascii=False, indent=1) + "\n```\n"
-                reply, e = call(reviewer, prompt, repo, env, on_proc, stopped, "Reviewing the plain words")
+                rev_pieces_json = "\n\n## Pieces\n```json\n" + json.dumps(pieces, ensure_ascii=False, indent=1) + "\n```\n"
+                full_rev_prompt = prules["review"] + ctx + "\n## Glossary\n" + json.dumps(all_terms, ensure_ascii=False) + rev_pieces_json
+                if rnd and reviewer_sid:
+                    delta_rev_prompt = (
+                        "# Plain words review (read-only)\n\n"
+                        "Continue in this session. Re-check ONLY the revised pieces below against your earlier notes, "
+                        "their `record`, and any `lint` flags. Reply with ONLY one fenced ```json block."
+                        + rev_pieces_json
+                    )
+                else:
+                    delta_rev_prompt = full_rev_prompt
+                reply, new_rsid, e = invoke_json(
+                    reviewer, delta_rev_prompt, session=reviewer_sid if rnd else "", fresh_prompt=full_rev_prompt,
+                    what="Reviewing the plain words",
+                )
+                if new_rsid:
+                    reviewer_sid = new_rsid
                 if e or stopped():
                     chunk_err = e or "Stopped."
                     break

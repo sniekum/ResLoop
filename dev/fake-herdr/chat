@@ -154,9 +154,9 @@ if "# Slides review (read-only)" in prompt:
         "issues": [{"slide": "Where things stand", "problem": "Too vague", "fix": "Include baseline vs new loss numbers."}] if needs_rev else [],
     }
     with open(fd / "slides-review-calls.jsonl", "a") as f:
-        f.write(json.dumps({"kind": kind, "model": model_arg, "effort": effort_arg, "cwd": os.getcwd(), "pass": rev["pass"], "saw_cold_read": "## Cold read" in prompt}) + "\n")
+        f.write(json.dumps({"kind": kind, "model": model_arg, "effort": effort_arg, "cwd": os.getcwd(), "session": session, "pass": rev["pass"], "saw_cold_read": "## Cold read" in prompt}) + "\n")
     reply = "```json\n" + json.dumps(rev) + "\n```"
-    sid = str(uuid.uuid4())
+    sid = session or str(uuid.uuid4())
     if kind == "claude":
         print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": reply, "session_id": sid}))
     elif kind == "codex":
@@ -171,7 +171,7 @@ if "# Overview Slides (read-only generation)" in prompt:
     revised = "## Reviewer feedback to address" in prompt
     with open(fd / "slides-calls.jsonl", "a") as f:
         f.write(json.dumps({
-            "kind": kind, "model": model_arg, "effort": effort_arg, "cwd": os.getcwd(),
+            "kind": kind, "model": model_arg, "effort": effort_arg, "cwd": os.getcwd(), "session": session,
             "rebuild": "## Full regeneration requested" in prompt, "revised": revised,
         }) + "\n")
     req_m = re.search(r"## Requested change from the researcher\n((?:> .*\n?)+)", prompt)
@@ -192,7 +192,7 @@ if "# Overview Slides (read-only generation)" in prompt:
         f'</section>{extra_sec}\n\n'
         f'## Note\n- [where-things-stand] Regenerated the deck from scratch with {kind}.\n'
     )
-    sid = str(uuid.uuid4())
+    sid = session or str(uuid.uuid4())
     if kind == "claude":
         print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": reply, "session_id": sid}))
     elif kind == "codex":
@@ -300,7 +300,8 @@ if "# Plain words" in prompt:   # the Explorer's plain words (sloop/plain.py): a
     blocks = re.findall(r"```json\n(.*?)\n```", prompt, re.S)
     pieces = json.loads(blocks[-1]) if blocks else []
     with open(fd / "plain-calls.jsonl", "a") as f:
-        f.write(json.dumps({"kind": kind, "model": model_arg, "effort": effort_arg, "role": "review" if review else "write", "keys": [x["key"] for x in pieces],
+        f.write(json.dumps({"kind": kind, "model": model_arg, "effort": effort_arg, "role": "review" if review else "write",
+                            "session": session, "keys": [x["key"] for x in pieces],
                             "cwd": os.getcwd()}) + "\n")
     out = {}
     for x in pieces:
@@ -322,7 +323,7 @@ if "# Plain words" in prompt:   # the Explorer's plain words (sloop/plain.py): a
         out[k] = it
     reply = "```json\n" + json.dumps({"items": out, "glossary": [] if review else [
         {"term": "held-out", "definition": "Kept aside while fitting, so the test is on data the method never saw."}]}) + "\n```"
-    sid = str(uuid.uuid4())
+    sid = session or str(uuid.uuid4())
     if kind == "claude":
         print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": reply, "session_id": sid}))
     elif kind == "codex":

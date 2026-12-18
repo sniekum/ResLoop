@@ -1440,9 +1440,10 @@ def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     srevs = [json.loads(x) for x in (app.tmp / "f" / "slides-review-calls.jsonl").read_text().splitlines()]
     check(len(scalls) == 1 and scalls[0]["kind"] == "codex" and scalls[0]["model"] == "gpt-6.3-astra"
           and scalls[0]["effort"] == "high" and scalls[0]["rebuild"] is True
+          and bool(scalls[0].get("session"))
           and bool(srevs) and srevs[-1]["kind"] == "claude" and srevs[-1]["pass"] is True
           and pg.locator("#slides [data-slregen]").inner_text() == "Regenerate",
-          f"Overview Slides regenerates standalone with selected writer and auto-reviews with another provider ({scalls}, {srevs[-1:]})")
+          f"Overview Slides regenerates standalone resuming story_step session and auto-reviews with another provider ({scalls}, {srevs[-1:]})")
     app.post("/api/config", {"values": {"REPORTER_MODEL": ""}})
     # a running loop: the edit waits for the next checkpoint
     pg.click(f'button.proj[data-proj="{toy}"]')
@@ -1924,10 +1925,13 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.wait_for_selector(".pl-lead .pl-gist", timeout=60000)
     pg.wait_for_selector(".plbar [data-plain='rewrite']", timeout=30000)
     calls = [json.loads(x) for x in (app.tmp / "f" / "plain-calls.jsonl").read_text().splitlines()]
+    rev_writes = [c for c in calls if c["role"] == "write" and c["keys"] == ["cl:base-acc"]]
+    rev_reviews = [c for c in calls if c["role"] == "review" and c["keys"] == ["cl:base-acc"]]
     check(calls and all(c["kind"] == ("claude" if c["role"] == "write" else "codex") and c["cwd"] == str(toy) for c in calls)
-          and [c["keys"] for c in calls if c["role"] == "write"].count(["cl:base-acc"]) == 1
+          and len(rev_writes) == 1 and bool(rev_writes[0].get("session"))
+          and len(rev_reviews) == 1 and bool(rev_reviews[0].get("session"))
           and sum(len(c["keys"]) for c in calls if c["role"] == "review") == sum(len(c["keys"]) for c in calls if c["role"] == "write"),
-          f"a writer and a reviewer of another kind ran in the project, and the reviewer sent one claim back ({calls})")
+          f"writer and reviewer ran in the project and resumed their sessions on the revision round ({calls})")
     cold_f = app.tmp / "f" / "plain-cold-read-calls.jsonl"
     cold_calls = [json.loads(x) for x in cold_f.read_text().splitlines()] if cold_f.exists() else []
     check(cold_calls and all(c["kind"] == "codex" and c["cwd"] != str(toy) and c["cwd_entries"] == [] and not c["saw_record"]

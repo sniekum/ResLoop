@@ -895,6 +895,20 @@ def unit(code: Path) -> None:
                   f"Milestones cold read runs in an empty scratch folder with zero record text ({cold_cwds})")
             check(PL._plain_cli_command("claude", [], "hi", repo)[-2:] == ["--tools", ""],
                   "plain-language Claude CLI invocations disable built-in file tools for fast single-turn completions")
+            # Shared read-only session resume CLI builders & session-id parsers
+            BR = sys.modules["sloop.briefing"]
+            c_cmd = BR._cli_command("claude", [], "hi", repo, session="s-cl", no_tools=True)
+            x_cmd = BR._cli_command("codex", [], "hi", repo, session="s-cx")
+            a_cmd = BR._cli_command("agy", [], "hi", repo, session="s-ag")
+            check("--resume" in c_cmd and "s-cl" in c_cmd and c_cmd[-2:] == ["--tools", ""]
+                  and x_cmd[:3] == ["codex", "exec", "resume"] and x_cmd[-2:] == ["s-cx", "hi"]
+                  and "--conversation" in a_cmd and "s-ag" in a_cmd,
+                  f"read-only CLI builder supports session resume across Claude, Codex, and Antigravity ({c_cmd}, {x_cmd}, {a_cmd})")
+            check(BR._parse_cli_output_session("claude", json.dumps({"result": "ok", "session_id": "s1"})) == ("ok", "s1", "")
+                  and BR._parse_cli_output_session("codex", json.dumps({"type": "thread.started", "thread_id": "t1"}) + "\n"
+                                                   + json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "hi", "phase": "final_answer"}})) == ("hi", "t1", "")
+                  and BR._parse_cli_output_session("agy", json.dumps({"response": "yo", "conversation_id": "c1", "status": "SUCCESS"})) == ("yo", "c1", ""),
+                  "read-only output parser extracts session/thread/conversation IDs for resume")
             # 5 numbers in a field is an advisory warning (not a hard block), while 8+ numbers is a blocking dump
             f5, w5 = PL.lint_plain_text("Across 20 pairs, 12 stayed, 8 flipped, 0.29 margin, 3 seeds.", set(), set(), {}, numbers_max=4)
             f8, _ = PL.lint_plain_text("Scores: 1, 2, 3, 4, 5, 6, 7, 8.", set(), set(), {}, numbers_max=4)
@@ -2056,13 +2070,21 @@ def unit(code: Path) -> None:
               and not cl.st["agents"]["t1.bugs"]["fresh"] and not cl.st["agents"]["t1.science"]["fresh"],
               "cp_apply on unchanged continuing workstream keeps coder and reviewers warm")
 
-        # 2) cp_apply on same workstream with updated directive body resets reviewers for fresh eyes but keeps coder warm
+        # 2) cp_apply on same workstream with updated directive body keeps BOTH coder and reviewers warm
         p.plan.write_text("# Plan P003\n## Workstream: baseline\n### Milestone\nM1\n### Objective\nRun 3-seed validation.\n")
         cl.st["checkpoint"] = {"id": 2, "reason": "scheduled", "plan_value": "CONTINUE"}
         cl.cp_apply(2)
         check(not cl.st["agents"]["t1.coder"]["fresh"] and not cl.st["agents"]["t1.coder"]["compact"]
-              and cl.st["agents"]["t1.bugs"]["fresh"] is True and cl.st["agents"]["t1.science"]["fresh"] is True,
-              "cp_apply with updated directive body on same workstream keeps coder warm while refreshing reviewers")
+              and not cl.st["agents"]["t1.bugs"]["fresh"] and not cl.st["agents"]["t1.science"]["fresh"],
+              "cp_apply with routine directive body edit on same milestone keeps coder and reviewers warm")
+
+        # 2b) cp_apply with renamed workstream slug on the SAME milestone soft-compacts coder instead of wiping team
+        p.plan.write_text("# Plan P004\n## Workstream: baseline-confirmation\n### Milestone\nM1\n### Objective\nConfirm baseline.\n")
+        cl.st["checkpoint"] = {"id": 2, "reason": "scheduled", "plan_value": "CONTINUE"}
+        cl.cp_apply(2)
+        check(not cl.st["agents"]["t1.coder"]["fresh"] and cl.st["agents"]["t1.coder"]["compact"] is True
+              and not cl.st["agents"]["t1.bugs"]["fresh"] and not cl.st["agents"]["t1.science"]["fresh"],
+              "cp_apply with workstream slug rename within the same milestone soft-compacts coder and keeps reviewers warm")
 
         # 3) cp_apply when rot_flag is set hard-resets coder and reviewers and clears rot_flag
         for r in ("coder", "bugs", "science"):
@@ -2074,14 +2096,14 @@ def unit(code: Path) -> None:
               and cl.st["agents"]["t1.science"]["fresh"] is True and not cl.st["teams"]["t1"].get("rot_flag"),
               "cp_apply with rot_flag hard-resets coder and reviewers and clears rot_flag")
 
-        # 4) cp_apply on workstream switch hard-resets all team roles
+        # 4) cp_apply on milestone switch hard-resets all team roles
         for r in ("coder", "bugs", "science"):
             cl.st["agents"][f"t1.{r}"].update(fresh=False, compact=False)
         p.plan.write_text("# Plan P005\n## Workstream: ablation\n### Milestone\nM2\n### Objective\nRun ablation.\n")
         cl.st["checkpoint"] = {"id": 4, "reason": "pivot", "plan_value": "CONTINUE"}
         cl.cp_apply(4)
         check(all(cl.st["agents"][f"t1.{r}"]["fresh"] is True for r in ("coder", "bugs", "science")),
-              "cp_apply on workstream/milestone switch hard-resets all team roles")
+              "cp_apply on milestone switch hard-resets all team roles")
 
         # 5) Legacy RESET_AT_CHECKPOINT = True forces hard reset on unchanged workstream
         for r in ("coder", "bugs", "science"):
@@ -2096,9 +2118,10 @@ def unit(code: Path) -> None:
         finally:
             cfg_mod.RESET_AT_CHECKPOINT = orig_reset_cp
 
-        # 6) local_replan_team on same workstream keeps coder warm and refreshes reviewers
+        # 6) local_replan_team on same milestone keeps coder and reviewers warm below turn cap, resetting reviewer only at cap
         for r in ("coder", "bugs", "science"):
             cl.st["agents"][f"t1.{r}"].update(fresh=False, compact=False, turns_since_reset=2, turns_since_compact=2)
+        cl.st["agents"]["t1.science"]["turns_since_reset"] = cfg_mod.REVIEWER_RESET_TURNS
         def fake_lr_marker(a, card, make_card, out, key, default, label):
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text("## For the human\nNext directive.\nPLAN: CONTINUE\n")
@@ -2108,8 +2131,8 @@ def unit(code: Path) -> None:
         cl.marker_turn = fake_lr_marker
         ok_lr = cl.local_replan_team("t1")
         check(ok_lr and not cl.st["agents"]["t1.coder"]["fresh"] and not cl.st["agents"]["t1.coder"]["compact"]
-              and cl.st["agents"]["t1.bugs"]["fresh"] is True and cl.st["agents"]["t1.science"]["fresh"] is True,
-              "local_replan_team on same workstream keeps coder warm and gives reviewers fresh eyes")
+              and not cl.st["agents"]["t1.bugs"]["fresh"] and cl.st["agents"]["t1.science"]["fresh"] is True,
+              "local_replan_team on same milestone keeps coder and under-budget reviewer warm while resetting reviewer at cap")
 
         # 7) cp_planner tiered refresh: soft-compact at PLANNER_RESET_EVERY, hard-reset at 2*PLANNER_RESET_EVERY
         orig_pr = cfg_mod.PLANNER_RESET_EVERY
