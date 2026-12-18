@@ -4,6 +4,8 @@ herdr_loop_config.py
 CLAUDE.local.md
 HANDOFF.md
 REDESIGN_PLAN.md
+SLIDES_PLAN.md
+SLIDES_HANDOFF.md
 __pycache__/
 *.pyc
 .DS_Store

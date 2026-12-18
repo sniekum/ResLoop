@@ -136,6 +136,18 @@ from sloop.slides_feed import (  # noqa: E402, F401
     slides_view,
     split_slides,
 )
+from sloop.slides_lint import (  # noqa: E402, F401
+    compact_lint,
+    deck_text,
+    format_lint_feedback,
+    lint_deck,
+    lint_summary,
+    parse_slides,
+)
+from sloop.slides_story import (  # noqa: E402, F401
+    build_inputs,
+    inputs_file,
+)
 from sloop.util import (  # noqa: E402, F401
     Agent,
     Paths,

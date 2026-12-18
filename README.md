@@ -217,6 +217,8 @@ What changes when a project has a record:
 
 A project with a record also gets a slide deck that explains it, in the app's **Slides** tab. Where the Explorer and the Research Feed track milestones and steps, the deck tells the project's story in terms of its ideas.
 - **Who makes it:** a separate **reporter** agent, from the record (the objective, the milestones and the claims with their evidence) and the project's own documents. It follows the arc of a research briefing: the question and why it matters, what counts as an answer, the key concepts and a running example, the method, what works, what broke and why, an honest scorecard, and the roadmap. Its rules are in `rules/reporter.md`.
+- **What it writes from:** before each update Sloop gathers, in `.herdr-loop/slides/inputs.md`, the milestones, findings and claims in the plain words the Milestones tab shows (checked by a second model), with each claim's status and how firmly a slide may state it. It adds what changed since the last deck, the project's terms, and the Project Brief's big picture. The reporter writes the slides' words from that file and uses the agents' own wording only to check numbers. After a checkpoint, the update waits for the plain words to be rewritten first, for at most `SLIDES_PLAIN_WAIT_SEC` (15 minutes).
+- **Automatic checks:** code checks each version against the reporter's own rules: words and numbers per slide, claim links, internal names like team labels or file names, and the categories and dividers. They're warnings only. The reporter sees them in its next task, the slides reviewer gets them with the deck, and the tab shows them under *What changed*.
 - **When it updates:**
   - after every checkpoint (`SLIDES_AFTER_CHECKPOINT`);
   - when you press *Update now*;

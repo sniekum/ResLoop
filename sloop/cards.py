@@ -10,6 +10,8 @@ from .gitops import git, git_head, is_git
 from .prompts import marker_lines, rules_dir
 from .record import placed_claims
 from .slides_feed import format_slides_review_feedback
+from .slides_lint import format_lint_feedback, lint_deck
+from .slides_story import inputs_file
 from .storage import disk_notice_for_agent, repo_prior_work
 from .util import Agent, clip_words, jsonl_dicts, mtime, objective_file, read_marker, read_text
 
@@ -522,13 +524,21 @@ class CardsMixin:
              "automated research loop: you keep the slide deck that shows the human where the project stands._", ""]
         if fresh:
             L += ["**Fresh context.** This is your first task, or your context was just reset.", ""]
+        inputs = inputs_file(self.repo)
         L += ["## Your rules", self.rules["reporter"], "", "## Writing for the human", self.rules["writing"], "",
-              "## Read", f"- `{R(objective_file(rd))}`: the project's scientific objective",
+              "## Read"]
+        if inputs.exists():
+            L.append(f"- `{R(inputs)}`: **start here.** The milestones, findings and claims in plain words a second "
+                     "model checked for a reader from outside the field, with each claim's status and how firmly a "
+                     "slide may state it; what changed since the last deck; the project's terms; and the big picture. "
+                     "Write the slides' words from it, not from the record's own wording below.")
+        L += [f"- `{R(objective_file(rd))}`: the project's scientific objective",
               f"- `{R(rd / 'MILESTONES.md')}`: the milestones and their status",
               f"- `{R(rd / 'CLAIMS.md')}`: the claims and their evidence (`{R(rd / 'claims.jsonl')}` has each one's "
               "history)",
               f"- `{R(self.p.results)}`: the experiment registry, for the numbers behind the evidence",
-              f"- `{R(self.p.slides / 'changes.md')}`: what happened since the last version of the deck",
+              f"- `{R(self.p.slides / 'changes.md')}`: what happened since the last version of the deck, as the "
+              "agents recorded it (for exact numbers and details, not for wording)",
               f"- `{R(self.p.deck)}`: the deck so far" + ("" if self.p.deck.exists() else " (it doesn't exist yet)"), ""]
         if review_feedback:
             L += [format_slides_review_feedback(review_feedback), ""]
@@ -540,6 +550,10 @@ class CardsMixin:
                   "minimal patches to old slides.", ""]
         if requests:
             L += ["## The human asked for these changes"] + ["> " + r.replace("\n", "\n> ") + "\n" for r in requests]
+        checks = format_lint_feedback(lint_deck(read_text(self.p.deck)), "## Automatic checks on the deck so far") \
+            if self.p.deck.exists() else ""
+        if checks:
+            L += [checks, ""]
         kit = rules_dir() / "slides-kit.html"
         L += ["## The deck's format",
               f"- One HTML file: `{R(self.p.deck)}`. Write it in place. It holds only `<section class=\"slide\" "

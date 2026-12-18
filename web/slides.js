@@ -125,7 +125,14 @@ function renderSlides() {
     ? `<p><span class="hint">Reviewed by ${esc(curRev.reviewer || "reviewer")}${curRev.rounds > 1 ? ` (${curRev.rounds} passes)` : ""}:</span> ${curRev.pass ? (esc(curRev.summary || "Passed.")) : `<strong>Flagged</strong>${curRev.summary ? ` — ${esc(curRev.summary)}` : ""}`}</p>`
       + (!curRev.pass && (curRev.issues || []).length ? `<ul class="plain">${curRev.issues.map(x => `<li><strong>${esc(x.slide)}:</strong> ${esc(x.problem)}${x.fix ? ` <span class="hint">(${esc(x.fix)})</span>` : ""}</li>`).join("")}</ul>` : "")
     : "";
-  const chg = cur && (cur.changed.length || cur.added.length || cur.removed.length || cur.note || (cur.requests || []).length || curRev)
+  // Automatic checks (sloop/slides_lint.py): warnings only, shown just when something was flagged
+  const curLint = cur && cur.lint && cur.lint.total ? cur.lint : null;
+  const lintWarn = (w) => `<li>${w.n && w.n <= n ? `<button class="link" data-sl="${w.n - 1}">Slide ${w.n}</button>` : "Deck"}: ${esc(w.detail)}</li>`;
+  const lintDetails = curLint
+    ? `<p><span class="hint">Automatic checks:</span> ${esc(curLint.summary || `${curLint.total} warning${curLint.total === 1 ? "" : "s"}`)}</p>`
+      + ((curLint.warnings || []).length ? `<details class="sllint"><summary class="hint">Show what was flagged</summary><ul class="plain">${curLint.warnings.map(lintWarn).join("")}${curLint.total > curLint.warnings.length ? `<li class="hint">…and ${curLint.total - curLint.warnings.length} more</li>` : ""}</ul></details>` : "")
+    : "";
+  const chg = cur && (cur.changed.length || cur.added.length || cur.removed.length || cur.note || (cur.requests || []).length || curRev || curLint)
     ? `<details class="slchg"${slSig && store.get("slchg:" + SEL, false) ? " open" : ""}><summary><strong>What changed in version ${cur.v}</strong>: ${[
         cur.changed.length && `${cur.changed.length} changed`, cur.added.length && `${cur.added.length} new`, cur.removed.length && `${cur.removed.length} removed`].filter(Boolean).join(", ") || "see the reporter's note"}</summary>
       ${(cur.requests || []).length ? `<p><span class="hint">You asked:</span> ${cur.requests.map(esc).join("; ")}</p>` : ""}
@@ -133,6 +140,7 @@ function renderSlides() {
       ${cur.added.length ? `<p><span class="hint">New:</span> ${cur.added.map(t => titleLink(slides, t)).join(", ")}</p>` : ""}
       ${cur.removed.length ? `<p><span class="hint">Removed:</span> ${cur.removed.map(esc).join(", ")}</p>` : ""}
       ${revDetails}
+      ${lintDetails}
       ${cur.note ? `<div class="prose">${md(cur.note)}</div>` : ""}</details>` : "";
   const oldList = box.querySelector(".sllist"), oldMain = box.querySelector(".slmain");
   const keep = {list: oldList ? oldList.scrollTop : 0, main: oldMain && +box.dataset.idx === slIdx ? oldMain.scrollTop : 0};

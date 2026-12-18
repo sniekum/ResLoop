@@ -60,6 +60,8 @@ from .record import (
     set_milestone_field,
     set_milestone_status,
 )
+from .slides_lint import compact_lint, lint_deck, lint_summary
+from .slides_story import build_inputs
 from .slides_feed import (
     SLIDES_REWRITES,
     parse_question_options,
@@ -136,6 +138,7 @@ class Loop(CardsMixin):
         self.brief_wake = threading.Event()
         self.brief_trigger = ""
         self.brief_proc = None
+        self.brief_req_n = self.brief_done_n = 0   # briefing rounds asked for / finished (checkpoint slides wait on them)
         self._last_disk_check = 0.0
         self.rebuild_agents()
 
@@ -1600,17 +1603,26 @@ class Loop(CardsMixin):
         self.ensure_group([a], f"loop:{self.st['prefix']}:reporter", self.repo)
         return a
 
-    def request_slides(self, reason: str, request: str = "", fresh: bool = False, human: bool = False) -> None:
+    def request_slides(self, reason: str, request: str = "", fresh: bool = False, human: bool = False,
+                       after_plain: bool = False) -> None:
+        """Queue a slides update. `after_plain` (a checkpoint's update): wait until the briefing round that this
+        checkpoint starts has rewritten the plain words, which the reporter writes from (at most
+        SLIDES_PLAIN_WAIT_SEC). Call it just before request_briefing()."""
         with self.lock:
-            self.st.setdefault("deck_requests", []).append({
-                "t": time.time(),
-                "reason": reason,
-                "request": request.strip()[:4000],
-                "fresh": bool(fresh),
-                "human": bool(human),
-            })
+            r = {"t": time.time(), "reason": reason, "request": request.strip()[:4000], "fresh": bool(fresh),
+                 "human": bool(human)}
+            if after_plain and read_live_plain_settings() and self.p.milestones.exists():
+                r.update(wait_brief=self.brief_req_n + 1, pid=os.getpid())
+            self.st.setdefault("deck_requests", []).append(r)
             self.save()
         self.deck_wake.set()
+
+    def deck_ready(self, r: dict) -> bool:
+        """Whether a queued slides update can start: it isn't waiting for plain words, or they're done, or it has
+        waited SLIDES_PLAIN_WAIT_SEC, or it was queued by an earlier loop process."""
+        w = r.get("wait_brief")
+        return (not w or r.get("pid") != os.getpid() or self.brief_done_n >= w
+                or time.time() - float(r.get("t") or 0) >= float(getattr(cfg, "SLIDES_PLAIN_WAIT_SEC", 900)))
 
     def deck_worker(self) -> None:
         while not self.exiting.is_set():
@@ -1619,6 +1631,8 @@ class Loop(CardsMixin):
             reqs_q = self.st.get("deck_requests") or []
             has_human = any(r.get("human") for r in reqs_q)
             if self.stop_req.is_set() or not reqs_q or not self.record_on() or (self.st.get("paused") and not has_human):
+                continue
+            if not any(self.deck_ready(r) for r in reqs_q):   # a checkpoint's update waits for the plain words
                 continue
             with self.lock:
                 reqs, self.st["deck_requests"] = self.st["deck_requests"], []
@@ -1670,7 +1684,14 @@ class Loop(CardsMixin):
             return
         with self.lock:
             self.brief_trigger = reason
+            self.brief_req_n += 1
         self.brief_wake.set()
+
+    def plain_round_done(self, n: int) -> None:
+        """A briefing round (brief, then plain words) finished or was skipped: release the slides that waited on it."""
+        with self.lock:
+            self.brief_done_n = max(self.brief_done_n, n)
+        self.deck_wake.set()
 
     def briefing_worker(self) -> None:
         """Background daemon thread: after checkpoints, refreshes the read-only Project Brief, then the Explorer's
@@ -1684,36 +1705,44 @@ class Loop(CardsMixin):
             with self.lock:
                 trigger = self.brief_trigger or "checkpoint"
                 self.brief_trigger = ""
-            auto, _ = read_live_briefing_settings()
-            if auto and not is_briefing_busy(self.repo):
-                try:
-                    res = generate_briefing(
-                        self.repo, trigger=trigger,
-                        on_proc=lambda p: setattr(self, "brief_proc", p),
-                        is_stopped=lambda: self.exiting.is_set(),
-                    )
-                    if res.get("text"):
-                        self.ev(f"Project Brief updated ({res.get('model')}, {trigger})")
-                    elif res.get("error"):
-                        self.ev(f"Project Brief skipped ({res.get('error')[:120]})")
-                except Exception as e:
-                    self.ev(f"Project Brief skipped ({e})")
-                finally:
-                    self.brief_proc = None
-            if self.exiting.is_set() or not read_live_plain_settings() or is_plain_busy(self.repo) \
-                    or not self.p.milestones.exists():
-                continue
+                n = self.brief_req_n
             try:
-                res = generate_plain(self.repo, trigger=trigger, on_proc=lambda p: setattr(self, "brief_proc", p),
-                                     is_stopped=lambda: self.exiting.is_set())
-                if res.get("written") or res.get("error"):
-                    self.ev(f"Plain words for Milestones: {res.get('written', 0)} rewritten"
-                            + (f", {res['sent_back']} sent back by the reviewer" if res.get("sent_back") else "")
-                            + (f" ({res['error'][:120]})" if res.get("error") else ""))
+                self.briefing_round(trigger)
+            finally:
+                self.plain_round_done(n)
+
+    def briefing_round(self, trigger: str) -> None:
+        """One round of briefing_worker(): the Project Brief, then the plain words."""
+        auto, _ = read_live_briefing_settings()
+        if auto and not is_briefing_busy(self.repo):
+            try:
+                res = generate_briefing(
+                    self.repo, trigger=trigger,
+                    on_proc=lambda p: setattr(self, "brief_proc", p),
+                    is_stopped=lambda: self.exiting.is_set(),
+                )
+                if res.get("text"):
+                    self.ev(f"Project Brief updated ({res.get('model')}, {trigger})")
+                elif res.get("error"):
+                    self.ev(f"Project Brief skipped ({res.get('error')[:120]})")
             except Exception as e:
-                self.ev(f"Plain words skipped ({e})")
+                self.ev(f"Project Brief skipped ({e})")
             finally:
                 self.brief_proc = None
+        if self.exiting.is_set() or not read_live_plain_settings() or is_plain_busy(self.repo) \
+                or not self.p.milestones.exists():
+            return
+        try:
+            res = generate_plain(self.repo, trigger=trigger, on_proc=lambda p: setattr(self, "brief_proc", p),
+                                 is_stopped=lambda: self.exiting.is_set())
+            if res.get("written") or res.get("error"):
+                self.ev(f"Plain words for Milestones: {res.get('written', 0)} rewritten"
+                        + (f", {res['sent_back']} sent back by the reviewer" if res.get("sent_back") else "")
+                        + (f" ({res['error'][:120]})" if res.get("error") else ""))
+        except Exception as e:
+            self.ev(f"Plain words skipped ({e})")
+        finally:
+            self.brief_proc = None
 
     def update_slides(self, reqs: list) -> None:
         a = self.ensure_reporter()
@@ -1723,6 +1752,7 @@ class Loop(CardsMixin):
         prev = newest(self.p.deck, self.p.deck_md)
         before, vs = (read_text(prev) if prev else ""), jsonl_dicts(self.p.deck_versions)
         (self.p.slides / "changes.md").write_text(self.deck_changes(vs[-1]["t"] if vs else 0))
+        build_inputs(self.repo, vs[-1]["t"] if vs else 0)   # inputs.md: what the reporter writes the slides from
         with self.lock:
             self.st["deck_seq"] = self.st.get("deck_seq", 0) + 1
             n = self.st["deck_seq"]
@@ -1754,6 +1784,7 @@ class Loop(CardsMixin):
                 rev, _ = review_slides_deck(
                     self.repo, after, reviewer, requests=requests,
                     is_stopped=lambda: self.exiting.is_set() or self.stop_req.is_set(),
+                    html_path=str(self.p.deck.relative_to(self.repo)),
                 )
                 if not rev or self.exiting.is_set() or self.stop_req.is_set():
                     break
@@ -1781,8 +1812,9 @@ class Loop(CardsMixin):
         ver = (vs[-1]["v"] if vs else 0) + 1
         (self.p.slides / "versions").mkdir(exist_ok=True)
         (self.p.slides / "versions" / f"v{ver:03d}.html").write_text(after)
+        lint = lint_deck(after)
         entry = dict(slides_diff(before, after), v=ver, t=time.time(), reasons=[r["reason"] for r in reqs],
-                     requests=requests, note=note, slides=len(split_slides(after)),
+                     requests=requests, note=note, slides=len(split_slides(after)), lint=compact_lint(lint),
                      **({"review": review} if review else {}))
         with self.p.deck_versions.open("a") as f:
             f.write(json.dumps(entry) + "\n")
@@ -1790,8 +1822,10 @@ class Loop(CardsMixin):
         rev_msg = (f"; reviewed by {review['reviewer']}"
                    + (f" ({sent_back} revision{'s' if sent_back != 1 else ''})" if sent_back else "")
                    + ("" if review.get("pass") else ", flagged")) if review else ""
+        checks = lint_summary(lint)
         self.ev(f"the reporter updated the slides (version {ver}: {len(entry['changed'])} changed, "
-                f"{len(entry['added'])} new, {len(entry['removed'])} removed{rev_msg})")
+                f"{len(entry['added'])} new, {len(entry['removed'])} removed{rev_msg})"
+                + (f"; checks: {checks}" if checks else ""))
 
     def record_summary(self) -> dict:
         if not self.record_on():
@@ -2435,7 +2469,7 @@ class Loop(CardsMixin):
                        "digest": strip_markers(section(read_text(self.p.cp(k) / "planner.md"), "For the human")),
                        "record": [c.get("line") or c["do"].replace("_", " ") for c in applied]})
         if cfg.SLIDES_AFTER_CHECKPOINT and self.record_on():
-            self.request_slides(f"checkpoint c{k:02d}")
+            self.request_slides(f"checkpoint c{k:02d}", after_plain=True)
         self.request_briefing(f"checkpoint c{k:02d}")
         for tid in self.active_teams():
             try:

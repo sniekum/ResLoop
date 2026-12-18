@@ -35,6 +35,7 @@ AGENT_ARGS = {
 # own (AGENT_ARGS "reporter"), it uses those of another agent of the same kind.
 # REPORTER = {"kind": "agy", "args": []}
 # SLIDES_AFTER_CHECKPOINT = True   # also update the slides after every checkpoint, not only when you ask
+# SLIDES_PLAIN_WAIT_SEC = 900       # after a checkpoint, the slides wait at most this long for the plain words
 
 # Models for Sloop's read-only surfaces (all configurable in Settings; empty = first installed tool in CHAT_MODELS,
 # or e.g. "Antigravity", "Claude Code", "Codex"):

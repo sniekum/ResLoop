@@ -30,6 +30,7 @@ SCIENCE_MODEL = ""                 # model/effort override for Science reviewers
 REPORTER_MODEL = ""                # model/effort override for Overview Slides writer (empty = default)
 SLIDES_REVIEW_MODEL = ""           # model that reviews Overview Slides (empty = an installed model of another kind)
 SLIDES_AFTER_CHECKPOINT = True     # the reporter updates the slides after every checkpoint (and whenever you ask)
+SLIDES_PLAIN_WAIT_SEC = 900        # after a checkpoint, the slides wait this long at most for the plain words to finish
 BRIEFING_AFTER_CHECKPOINT = True   # auto-refresh the independent Project Brief after every checkpoint
 BRIEFING_MODEL = ""                # model name from CHAT_MODELS for Project Brief (empty = first installed)
 ADVISOR_MODEL = ""                 # model name from CHAT_MODELS for Research Advisor & record drafting (empty = first installed)

@@ -13,6 +13,8 @@ from pathlib import Path
 from . import config as cfg
 from .prompts import load_rules, rules_dir
 from .record import parse_milestones
+from .slides_lint import compact_lint, deck_text, format_lint_feedback, lint_deck
+from .slides_story import build_inputs, inputs_note
 from .util import (
     Paths,
     clip_words,
@@ -141,16 +143,21 @@ SLIDES_PASS = 4  # lowest clarity and narrative score (of 5) that passes
 
 SLIDES_REVIEW_PROMPT = """# Slides review (read-only)
 
-You are reviewing an HTML Overview Slides deck written for a smart researcher or newcomer from an adjacent field.
+You are reviewing an Overview Slides deck written for a smart researcher or newcomer from an adjacent field.
 **You can read this project folder (`research/OBJECTIVE.md`, `research/MILESTONES.md`, `research/CLAIMS.md`,
 `.herdr-loop/results.jsonl`), but NEVER create, modify, or delete any file.**
+
+The deck is given below as text, slide by slide: each slide's number, category and kind (cover, divider or content),
+its title, subtitle and body, the labels inside its drawings, and its figures. Code extracted this from the deck's
+HTML, so you see every slide but not the layout. Automatic checks (also from code) follow it: they count words,
+numbers, claim links and internal names, so don't recount; judge what the counts mean for a reader.
 
 Check the deck strictly against these four standards:
 1. **Narrative arc & pedagogy (teach before reporting):** Can a reader follow from Slide 1 to the end? Does the deck
    explain why the problem matters, the acceptance bar, concrete running examples, and key terms/method *before*
    presenting results?
-2. **Categories & transitions:** Does every `<section class="slide">` have a `data-section` category (`main`, `method`,
-   `progress`, `upcoming`, optional `appendix`) with section divider slides marking category shifts?
+2. **Categories & transitions:** Does every slide have a category (Main Story, Technical Explanations, Progress &
+   Experiments, Upcoming Work, optional Appendix), with a divider slide where the category changes?
 3. **Accuracy & candor against the record:** Do headline numbers, baselines/targets, claim statuses, caveats, and
    unresolved snags or overruled concerns match `research/` and `.herdr-loop/results.jsonl` faithfully?
 4. **Anti-clutter, plain language & 1280×720 fit:** No internal loop jargon (`t1`, `D003`, raw step/file IDs), no
@@ -248,6 +255,13 @@ def format_slides_review_feedback(review: dict) -> str:
     return "\n".join(lines)
 
 
+REVIEW_TEXT_MAX = 90000   # chars of deck text in the review prompt: a prompt is one argument, and Linux caps one at 128 KB
+
+
+def _clip_text(text: str, n: int) -> str:
+    return text if len(text) <= n else text[:n].rsplit("\n--- Slide ", 1)[0] + "\n(the rest of the deck is cut here)\n"
+
+
 def review_slides_deck(
     repo: Path,
     deck_html: str,
@@ -257,6 +271,7 @@ def review_slides_deck(
     on_proc=None,
     is_stopped=None,
     call=None,
+    html_path: str = "",
 ) -> tuple:
     """Review an HTML slide deck with a read-only second model. Returns (review_dict_or_None, error_str)."""
     from .briefing import _cli_command, _guarded, run_readonly
@@ -282,10 +297,13 @@ def review_slides_deck(
         ms_txt or "(none)",
         "",
         *req_lines,
-        "## Slide deck HTML to review",
-        "```html",
-        str(deck_html)[:60000],
+        *([f"The deck's HTML is in `{html_path}` if you need to check how a slide is built.", ""] if html_path else []),
+        "## The deck to review, as text",
+        "```text",
+        _clip_text(deck_text(deck_html), REVIEW_TEXT_MAX),
         "```",
+        "",
+        format_lint_feedback(lint_deck(deck_html), "## Automatic checks (from code)", limit=25),
     ])
     if call is not None:
         raw, err = call(reviewer, prompt, root, env, on_proc, is_stopped, "Reviewing the slides")
@@ -349,6 +367,8 @@ def generate_slides(
     prev = newest(p.deck, p.deck_md)
     before = read_text(prev) if prev else ""
     vs = jsonl_dicts(p.deck_versions)
+    inputs = build_inputs(root, vs[-1]["t"] if vs else 0)   # inputs.md: what the reporter writes the slides from
+    draft_f = p.slides / "draft.html"   # a revision round's earlier draft, read from disk rather than the prompt
     req_clean = str(request or "").strip()[:4000]
     requests_list = [req_clean] if req_clean else []
 
@@ -366,6 +386,7 @@ def generate_slides(
             rules.get("writing", ""),
             "",
             "## Read from disk",
+            *([inputs_note(root, inputs)] if inputs_note(root, inputs) else []),
             f"- `{objective_file(rd).relative_to(root)}`: the project's scientific objective",
             f"- `{cfg.RECORD_DIR}/MILESTONES.md`: the milestones and their status",
             f"- `{cfg.RECORD_DIR}/CLAIMS.md` and `{cfg.RECORD_DIR}/claims.jsonl`: findings, claims, and evidence",
@@ -386,15 +407,18 @@ def generate_slides(
         if req_clean:
             L += ["## Requested change from the researcher", "> " + req_clean.replace("\n", "\n> "), ""]
         if draft_html and feedback:
+            draft_f.write_text(draft_html + "\n")
             L += [
                 format_slides_review_feedback(feedback),
                 "",
+                format_lint_feedback(lint_deck(draft_html), "## Automatic checks on your draft"),
+                "",
                 "## Your earlier draft to revise",
-                "```html",
-                draft_html[:60000],
-                "```",
+                f"It's in `{draft_f.relative_to(root)}`. Read all of it first, then reply with the complete revised deck.",
                 "",
             ]
+        elif not rebuild and prev and prev.exists() and is_html_deck(before):
+            L += [format_lint_feedback(lint_deck(before), "## Automatic checks on the existing deck"), ""]
         L += [
             "## Output format",
             "- Reply with a series of `<section class=\"slide\" data-section=\"...\">...</section>` elements (no `<html>`, `<head>`, `<body>`, or `<style>`).",
@@ -405,7 +429,7 @@ def generate_slides(
             "",
         ]
         if kit_text:
-            L += ["## Slide kit reference (`slides-kit.html`)", "```html", kit_text[:16000], "```", ""]
+            L += ["## Slide kit reference (`slides-kit.html`)", "```html", kit_text, "```", ""]
         return "\n".join(L)
 
     busy_f, err_f = slides_busy_file(root), slides_err_file(root)
@@ -444,9 +468,10 @@ def generate_slides(
                 "pid": os.getpid(), "t": time.time(), "model": chosen["name"],
                 "reviewer": reviewer["name"], "trigger": trigger, "stage": "reviewing", "round": rnd + 1,
             })
+            draft_f.write_text(after + "\n")
             rev, _ = review_slides_deck(
                 root, after, reviewer, requests=requests_list, env=env,
-                on_proc=on_proc, is_stopped=is_stopped, call=call,
+                on_proc=on_proc, is_stopped=is_stopped, call=call, html_path=str(draft_f.relative_to(root)),
             )
             if not rev or stopped():
                 break
@@ -456,10 +481,11 @@ def generate_slides(
                 break
             sent_back += 1
     finally:
-        try:
-            busy_f.unlink()
-        except OSError:
-            pass
+        for f in (busy_f, draft_f):
+            try:
+                f.unlink()
+            except OSError:
+                pass
 
     if after and not stopped():
         p.deck.write_text(after + "\n")
@@ -475,6 +501,7 @@ def generate_slides(
             requests=requests_list,
             note=note,
             slides=len(split_slides(after)),
+            lint=compact_lint(lint_deck(after)),
             model=chosen["name"],
             **({"review": review} if review else {}),
         )

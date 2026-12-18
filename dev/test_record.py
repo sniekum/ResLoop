@@ -892,6 +892,97 @@ def unit(code: Path) -> None:
     finally:
         PL.record_view, PL.plain_models = old_rv, old_models
 
+    # Overview Slides, Phase 0 of SLIDES_PLAN.md: the story packet (inputs.md), the automatic checks, the reviewer's
+    # text version of the deck, and checkpoint slides that wait for the plain words
+    SS, SLL, REC = sys.modules["sloop.slides_story"], sys.modules["sloop.slides_lint"], sys.modules["sloop.record"]
+    old_rec = REC.record_view
+    rv = json.loads(json.dumps(rv))   # the plain-words checks above changed some wording; start from known text
+    rv["claims"]["c1"]["statement"], rv["claims"]["c2"]["statement"] = "It reaches 90%.", "It's stable."
+    try:
+        with tempfile.TemporaryDirectory() as t:
+            repo = Path(t)
+            (repo / H.LOOP).mkdir()
+            srcs = {k: s for k, _, s, _ in PL.plain_sources(rv)}
+            (repo / H.LOOP / "plain.json").write_text(json.dumps({"items": {
+                "fd:f1": {"src": PL._hash(srcs["fd:f1"]), "plain": {"gist": "PLAIN finding gist.", "why": "PLAIN why."}},
+                "cl:c1": {"src": PL._hash(srcs["cl:c1"]), "plain": {"gist": "PLAIN claim gist.", "why": "PLAIN claim why."}},
+                "cl:c2": {"src": "stale", "plain": {"gist": "OLD gist."}}}}))
+            (repo / H.LOOP / "glossary.json").write_text(json.dumps({"terms": [
+                {"term": "swap test", "definition": "Copying a value from one input into another.", "source": "explain"}]}))
+            (repo / H.LOOP / "briefing.json").write_text(json.dumps({
+                "text": "Lead.\n\n### Big picture\nBIG PICTURE TEXT\n\n### Coming next\n- NEXT THING\n", "checkpoint": "c01",
+                "t": time.time()}))
+            (repo / H.LOOP / "feed.jsonl").write_text(json.dumps({"kind": "checkpoint", "id": 2, "t": time.time()}) + "\n")
+            REC.record_view = lambda r: dict(rv, on=True)
+            f = SS.build_inputs(repo, 0)
+            txt = f.read_text() if f else ""
+            check(f == repo / H.LOOP / "slides" / "inputs.md" and "PLAIN finding gist." in txt and "PLAIN claim gist." in txt
+                  and "OLD gist." not in txt and "It's stable. _(record wording; no plain version yet)_" in txt
+                  and "Withdrawn." not in txt and "| proposed |" in txt and "This is the first version" in txt
+                  and "**swap test**" in txt and "BIG PICTURE TEXT" in txt and "NEXT THING" in txt
+                  and "latest checkpoint is c02" in txt,
+                  "the story packet: current plain words, the record's wording where none is current, no withdrawn "
+                  "claims, how firmly to state each status, the project's terms, and the brief (flagged as out of date)")
+            rv2 = json.loads(json.dumps(rv))
+            rv2["claims"]["c2"].update(status="supported", history=[{"status": "proposed", "t": 100},
+                                                                    {"status": "supported", "t": 300, "why": "It replicated."}])
+            REC.record_view = lambda r: dict(rv2, on=True)
+            txt2 = SS.build_inputs(repo, 200).read_text()
+            check("**`c2`** went from proposed to supported" in txt2 and "It replicated." in txt2
+                  and "Exact wording: “It's stable.”" in txt2 and "Exact wording: “It reaches 90%.”" not in txt2,
+                  "the story packet says which claims changed status since the last deck, quoting their exact wording")
+            REC.record_view = lambda r: 1 / 0
+            check(SS.build_inputs(repo, 0) is None, "a story packet that can't be built doesn't stop a slides update")
+    finally:
+        REC.record_view = old_rec
+
+    deck = ('<section class="slide cover" data-section="main"><div class="band"><h1>The question</h1></div></section>\n'
+            '<section class="slide" data-section="method"><h2>Step one</h2><p>Team t1 found 1, 2, 3, 4 and 97% in run_v2.py '
+            '<a href="#claim-a">a</a> <a href="#claim-b">b</a> <a href="#claim-c">c</a></p></section>\n'
+            + "".join(f'<section class="slide" data-section="method"><h2>Filler {i}</h2><p>{"word " * 80}</p>'
+                      f'<svg viewBox="0 0 9 9"><text>label {i} 0.5 1.5 2.5 3.5 4.5</text></svg></section>\n' for i in range(130))
+            + '<section class="slide" data-section="upcoming"><h2>The very last slide</h2>'
+              '<div class="steps"><span class="now">1. Find</span><span>2. Fit</span><span>3. Test</span></div>'
+              '<p>Accuracy rose to 97% against an 80% bar.</p></section>\n')
+    lint = SLL.lint_deck(deck)
+    kinds = {(w["n"], w["check"]) for w in lint["warnings"]}
+    check(len(deck) > 60000 and lint["counts"]["slides"] == 133 and {(2, "structure"), (2, "ids"), (2, "numbers"),
+          (2, "claims"), (2, "words"), (133, "structure")} <= kinds
+          and not any(w["n"] in range(3, 133) for w in lint["warnings"]) and (133, "numbers") not in kinds,
+          f"the automatic checks: a missing divider, internal names, too many numbers, claim links, a thin slide; "
+          f"drawing labels and a steps strip don't count as data ({sorted(kinds)})")
+    small = SLL.compact_lint(lint)
+    check(small["total"] == lint["total"] and len(small["warnings"]) <= SLL.MAX_WARNINGS
+          and "internal names" in small["summary"] and "more than 4 numbers" in small["summary"]
+          and SLL.lint_summary(SLL.lint_deck(deck.split("\n")[0])) == "",
+          f"a version keeps the checks' counts, a summary line and the first warnings ({small['summary']})")
+    text = SLL.deck_text(deck)
+    check("--- Slide 133 of 133 · Upcoming Work · content ---" in text and "Title: The very last slide" in text
+          and "[Steps strip: 1. Find · 2. Fit · 3. Test]" in text and "[Drawing; its labels: label 0" in text
+          and "[3 claim links]" in text and "<section" not in text and len(text) < len(deck),
+          "the deck as text: every slide, however long the HTML, with its category, drawings and links")
+    seen = []
+
+    def cap(model, prompt, r, env, on_proc, is_stopped, what):
+        seen.append(prompt)
+        return {"pass": True, "clarity": 5, "narrative": 5, "accurate": True, "summary": "Fine.", "issues": []}, ""
+    with tempfile.TemporaryDirectory() as t:
+        rev, _ = H.review_slides_deck(Path(t), deck, {"ok": True, "name": "R", "kind": "codex"}, call=cap,
+                                      html_path=".herdr-loop/slides/deck.html")
+    check(rev and rev["pass"] and seen and "Title: The very last slide" in seen[0] and "<section" not in seen[0]
+          and "## Automatic checks (from code)" in seen[0] and ".herdr-loop/slides/deck.html" in seen[0],
+          "the slides reviewer reads every slide as text, with the automatic checks, instead of HTML cut at 60,000 characters")
+
+    class DeckWait:
+        brief_done_n = 0
+    dw, now = DeckWait(), time.time()
+    waiting = {"t": now, "wait_brief": 1, "pid": os.getpid()}
+    check(not H.Loop.deck_ready(dw, waiting) and H.Loop.deck_ready(dw, {"t": now, "human": True})
+          and H.Loop.deck_ready(dw, dict(waiting, pid=-1)) and H.Loop.deck_ready(dw, dict(waiting, t=now - 100000)),
+          "a checkpoint's slides wait for the plain words, unless the wait timed out or an earlier loop queued them")
+    dw.brief_done_n = 1
+    check(H.Loop.deck_ready(dw, waiting), "the slides start once the briefing round with the plain words is done")
+
     # deterministic guards: MILESTONE_STATUS: done, PLAN: COMPLETE, and DIRECTIVE_DONE review gate
     with tempfile.TemporaryDirectory() as td:
         repo = Path(td)
@@ -1168,10 +1259,11 @@ def unit(code: Path) -> None:
                 (sr_repo / "research").mkdir()
                 (sr_repo / "research" / "OBJECTIVE.md").write_text("# Scientific objective\n## Question\nDoes X beat Y?\n")
                 (sr_repo / "research" / "MILESTONES.md").write_text("## M1: Baseline\n- Status: active\n- Objective: Measure Y.\n")
-                sr_log = []
+                sr_log, sr_prompts = [], []
 
                 def fake_sl_call(model, prompt, r, env, on_proc, is_stopped, what):
                     is_rev = "# Slides review (read-only)" in prompt
+                    sr_prompts.append(prompt)
                     sr_log.append((model["kind"], "review" if is_rev else "write", "## Reviewer feedback" in prompt))
                     if not is_rev:
                         revised = "## Reviewer feedback to address" in prompt
@@ -1189,6 +1281,13 @@ def unit(code: Path) -> None:
                       and sr_log[2][2] is True and sr_log[0][0] != sr_log[1][0]
                       and "(revised)" in sv_sr["deck"] and sv_sr["versions"][0]["review"]["pass"] is True,
                       f"generate_slides runs cross-provider review and revises once when reviewer flags issues ({sr_log}, {res_sr})")
+                kit_tail = (code / "rules" / "slides-kit.html").read_text().strip()[-200:]
+                check("slides/inputs.md" in sr_prompts[0] and (sr_repo / H.LOOP / "slides" / "inputs.md").exists()
+                      and kit_tail in sr_prompts[0] and ".herdr-loop/slides/draft.html" in sr_prompts[2]
+                      and "<h1>Deck</h1>" not in sr_prompts[2] and not (sr_repo / H.LOOP / "slides" / "draft.html").exists()
+                      and "lint" in sv_sr["versions"][0],
+                      "standalone slides: the reporter starts from inputs.md, gets the whole kit, revises a draft read "
+                      "from disk (removed afterwards), and the version keeps the automatic checks")
             finally:
                 shutil.rmtree(sr_repo, ignore_errors=True)
 
