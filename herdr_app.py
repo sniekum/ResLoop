@@ -14,6 +14,7 @@ a herdr pane open. Its server listens on 127.0.0.1 only and needs a secret token
 """
 from __future__ import annotations
 
+import atexit
 import base64
 import fcntl
 import gzip
@@ -1551,8 +1552,9 @@ def briefing_post(repo: Path, body: dict) -> dict:
     return {"ok": True, "busy": True, "model": chosen["name"]}
 
 
+APP_SHUTTING_DOWN = threading.Event()
 PLAIN_LOCK = threading.Lock()
-PLAIN_RUNS: dict = {}  # loop_key -> {"procs": set[Popen], "stopped": bool}
+PLAIN_RUNS: dict = {}  # loop_key -> {"procs": set[Popen], "stopped": bool, "thread": Thread|None}
 
 
 def record_payload(repo: Path) -> dict:
@@ -1562,10 +1564,11 @@ def record_payload(repo: Path) -> dict:
 
 
 def plain_post(repo: Path, body: dict) -> dict:
-    """Start (incremental 'refresh', scoped single-milestone or full 'rewrite') or stop writing plain words."""
+    """Start (incremental 'refresh', scoped/full 'rewrite', or 'resume') or stop writing plain words."""
     op = str(body.get("op") or "")
     key = H.loop_key(repo)
     if op == "stop":
+        H.clear_plain_job(repo)
         with PLAIN_LOCK:
             run = PLAIN_RUNS.get(key)
             if run:
@@ -1575,26 +1578,33 @@ def plain_post(repo: Path, body: dict) -> dict:
             if p and p.poll() is None:
                 kill_group(p, signal.SIGTERM)
         return {"ok": True}
-    if op not in ("refresh", "rewrite"):
+    if op not in ("refresh", "rewrite", "resume"):
         return {"ok": False, "msg": "unknown op"}
-    milestone = str(body.get("milestone") or "").strip()
+    is_resume = op == "resume"
+    job = H.resumable_plain_job(repo) if is_resume else {}
+    if is_resume and not job:
+        return {"ok": True, "resumed": False}
+    milestone = str(job.get("scope") if is_resume else (body.get("milestone") or "")).strip()
     if milestone and not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", milestone):
         return {"ok": False, "msg": "invalid milestone id"}
-    force = op == "rewrite"
+    force = bool(job.get("force", True)) if is_resume else (op == "rewrite")
     writer, reviewer = H.plain_models()
     if not writer:
         return {"ok": False, "msg": "No model is installed to write the plain words. Choose one in Milestones."}
     with PLAIN_LOCK:
         if key in PLAIN_RUNS or H.is_plain_busy(repo):
             return {"ok": True, "busy": True}
-        PLAIN_RUNS[key] = {"procs": set(), "stopped": False}
+        PLAIN_RUNS[key] = {"procs": set(), "stopped": False, "thread": None}
     # Write initial busy marker synchronously so immediate Explorer refresh shows progress + Stop with zero race
+    init_done = len(job.get("done_keys") or []) if is_resume else 0
+    init_total = int(job.get("total") or len(job.get("pending_keys") or [])) if is_resume else 0
     try:
         H.Paths(repo).root.mkdir(parents=True, exist_ok=True)
         H.save_json(H.plain_busy_file(repo), {
             "pid": os.getpid(), "t": time.time(), "model": writer["name"],
             "reviewer": (reviewer or {}).get("name", ""), "trigger": op, "scope": milestone,
-            "done": 0, "total": 0, "stage": "writing", "active_chunks": 0, "chunks_done": 0, "chunks_total": 0,
+            "done": init_done, "total": init_total, "stage": "writing",
+            "active_chunks": 0, "chunks_done": 0, "chunks_total": 0,
         })
     except OSError:
         pass
@@ -1604,7 +1614,7 @@ def plain_post(repo: Path, body: dict) -> dict:
             return
         with PLAIN_LOCK:
             run = PLAIN_RUNS.get(key)
-            if not run or run.get("stopped"):
+            if not run or run.get("stopped") or APP_SHUTTING_DOWN.is_set():
                 kill_now = True
             else:
                 run["procs"] = {x for x in run["procs"] if x and x.poll() is None}
@@ -1616,9 +1626,10 @@ def plain_post(repo: Path, body: dict) -> dict:
     def worker() -> None:
         try:
             H.generate_plain(repo, trigger=op, env=child_env(), force=force,
-                             milestone=milestone or None,
+                             milestone=milestone or None, resume=is_resume,
                              on_proc=on_proc,
-                             is_stopped=lambda: bool(PLAIN_RUNS.get(key, {}).get("stopped")))
+                             is_stopped=lambda: bool(APP_SHUTTING_DOWN.is_set() or PLAIN_RUNS.get(key, {}).get("stopped")),
+                             keep_job_on_stop=APP_SHUTTING_DOWN.is_set)
         except Exception:
             log_error(traceback.format_exc())
         finally:
@@ -1629,19 +1640,24 @@ def plain_post(repo: Path, body: dict) -> dict:
             with PLAIN_LOCK:
                 PLAIN_RUNS.pop(key, None)
 
-    threading.Thread(target=worker, daemon=True, name="plain").start()
-    return {"ok": True, "busy": True}
+    th = threading.Thread(target=worker, daemon=True, name="plain")
+    with PLAIN_LOCK:
+        if key in PLAIN_RUNS:
+            PLAIN_RUNS[key]["thread"] = th
+    th.start()
+    return {"ok": True, "busy": True, "resumed": is_resume}
 
 
 SLIDES_LOCK = threading.Lock()
-SLIDES_RUNS: dict = {}  # loop_key -> {"proc": Popen|None, "stopped": bool, "model": str, "trigger": str}
+SLIDES_RUNS: dict = {}  # loop_key -> {"proc": Popen|None, "stopped": bool, "model": str, "trigger": str, "thread": Thread|None}
 
 
 def slides_post(repo: Path, body: dict) -> dict:
-    """Regenerate or update Overview Slides at any time (routes to live loop when running, else standalone read-only CLI)."""
+    """Regenerate, update, or resume Overview Slides (routes to live loop when running, else standalone CLI)."""
     op = str(body.get("op") or "regenerate")
     key = H.loop_key(repo)
     if op == "stop":
+        H.clear_slides_job(repo)
         with SLIDES_LOCK:
             run = SLIDES_RUNS.get(key)
             if run:
@@ -1650,10 +1666,14 @@ def slides_post(repo: Path, body: dict) -> dict:
         if p and p.poll() is None:
             kill_group(p, signal.SIGTERM)
         return {"ok": True}
-    if op not in ("regenerate", "update", "change"):
+    if op not in ("regenerate", "update", "change", "resume"):
         return {"ok": False, "msg": "unknown slides op"}
     if not (repo / H.RECORD_DIR / "MILESTONES.md").exists():
         return {"ok": False, "msg": "Overview Slides need a project record (research/MILESTONES.md)."}
+    is_resume = op == "resume"
+    job = H.resumable_slides_job(repo) if is_resume else {}
+    if is_resume and not job:
+        return {"ok": True, "resumed": False}
     req_text = str(body.get("request") or "").strip()
     if op == "change" and not req_text:
         return {"ok": False, "msg": "Describe the change you want."}
@@ -1661,38 +1681,56 @@ def slides_post(repo: Path, body: dict) -> dict:
     # If a loop is live for this project, route to its reporter (which live-reloads REPORTER_MODEL)
     info = live_info(repo)
     if info:
+        if is_resume:
+            return {"ok": True, "resumed": False, "via": "loop"}
         cmd_args = (["--fresh"] if op == "regenerate" else []) + ([req_text] if req_text else [])
         r = ask(Path(info["sock"]), "slides", cmd_args, timeout=30)
         return {"ok": bool(r.get("ok")), "msg": str(r.get("msg") or ""), "via": "loop"}
 
     # Standalone generation when no loop is running
-    model_override = str(body.get("model") or "").strip()
+    model_override = str(job.get("model_override") if is_resume else (body.get("model") or "")).strip()
     chosen, _, eff_name, _ = H.resolve_reporter_model(model_override)
     if not chosen or not chosen.get("ok"):
         return {"ok": False, "msg": f"Slides model '{eff_name}' isn't available on PATH."}
     rev_chosen, _, _ = H.slides_reviewer_model(chosen["kind"])
-    rebuild = op == "regenerate"
+    rebuild = bool(job.get("rebuild", True)) if is_resume else (op == "regenerate")
     trigger = "regenerate" if rebuild else "change"
+    init_stage = "reviewing" if (is_resume and job.get("stage_done") in ("lint_done", "revise_done")) else "writing"
     with SLIDES_LOCK:
         if key in SLIDES_RUNS or H.is_slides_busy(repo):
             return {"ok": True, "busy": True, "model": eff_name, "via": "standalone"}
         SLIDES_RUNS[key] = {"proc": None, "stopped": False, "model": chosen["name"],
-                            "reviewer": (rev_chosen or {}).get("name", ""), "trigger": trigger, "stage": "writing"}
+                            "reviewer": (rev_chosen or {}).get("name", ""), "trigger": trigger,
+                            "stage": init_stage, "thread": None}
     try:
         H.Paths(repo).slides.mkdir(parents=True, exist_ok=True)
         H.save_json(H.slides_busy_file(repo), {
             "pid": os.getpid(), "t": time.time(), "model": chosen["name"],
-            "reviewer": (rev_chosen or {}).get("name", ""), "trigger": trigger, "stage": "writing",
+            "reviewer": (rev_chosen or {}).get("name", ""), "trigger": trigger, "stage": init_stage,
         })
     except OSError:
         pass
+
+    def on_proc(p) -> None:
+        if not p:
+            return
+        with SLIDES_LOCK:
+            run = SLIDES_RUNS.get(key)
+            if not run or run.get("stopped") or APP_SHUTTING_DOWN.is_set():
+                kill_now = True
+            else:
+                run["proc"] = p
+                kill_now = False
+        if kill_now and p.poll() is None:
+            kill_group(p, signal.SIGTERM)
 
     def worker() -> None:
         try:
             H.generate_slides(
                 repo, request=req_text, rebuild=rebuild, model_override=model_override, env=child_env(),
-                on_proc=lambda p: SLIDES_RUNS.get(key, {}).update(proc=p),
-                is_stopped=lambda: bool(SLIDES_RUNS.get(key, {}).get("stopped")),
+                resume=is_resume, on_proc=on_proc,
+                is_stopped=lambda: bool(APP_SHUTTING_DOWN.is_set() or SLIDES_RUNS.get(key, {}).get("stopped")),
+                keep_job_on_stop=APP_SHUTTING_DOWN.is_set,
             )
         except Exception:
             log_error(traceback.format_exc())
@@ -1704,8 +1742,73 @@ def slides_post(repo: Path, body: dict) -> dict:
             with SLIDES_LOCK:
                 SLIDES_RUNS.pop(key, None)
 
-    threading.Thread(target=worker, daemon=True, name="slides").start()
-    return {"ok": True, "busy": True, "model": chosen["name"], "via": "standalone"}
+    th = threading.Thread(target=worker, daemon=True, name="slides")
+    with SLIDES_LOCK:
+        if key in SLIDES_RUNS:
+            SLIDES_RUNS[key]["thread"] = th
+    th.start()
+    return {"ok": True, "busy": True, "model": chosen["name"], "via": "standalone", "resumed": is_resume}
+
+
+def resume_interrupted_jobs() -> dict:
+    """Auto-resume any Milestones plain-language or standalone Slides jobs interrupted when Sloop closed."""
+    resumed = {"plain": [], "slides": []}
+    if APP_SHUTTING_DOWN.is_set():
+        return resumed
+    for raw in load_projects():
+        repo = Path(raw)
+        if not repo.is_dir():
+            continue
+        try:
+            if H.resumable_plain_job(repo):
+                r = plain_post(repo, {"op": "resume"})
+                if r.get("resumed"):
+                    resumed["plain"].append(str(repo))
+        except Exception as e:
+            log_error(f"resume plain ({repo.name}): {e}")
+        try:
+            if H.resumable_slides_job(repo) and not live_info(repo):
+                r = slides_post(repo, {"op": "resume"})
+                if r.get("resumed"):
+                    resumed["slides"].append(str(repo))
+        except Exception as e:
+            log_error(f"resume slides ({repo.name}): {e}")
+    return resumed
+
+
+def shutdown_background_jobs() -> None:
+    """Cleanly stop in-flight app-owned CLI subprocesses on exit while preserving job checkpoints for auto-resume."""
+    if APP_SHUTTING_DOWN.is_set():
+        return
+    APP_SHUTTING_DOWN.set()
+    procs, threads = [], []
+    with PLAIN_LOCK:
+        for run in PLAIN_RUNS.values():
+            procs.extend(p for p in (run.get("procs") or ()) if p)
+            if run.get("thread"):
+                threads.append(run["thread"])
+    with SLIDES_LOCK:
+        for run in SLIDES_RUNS.values():
+            if run.get("proc"):
+                procs.append(run["proc"])
+            if run.get("thread"):
+                threads.append(run["thread"])
+    with BRIEF_LOCK:
+        for run in BRIEF_RUNS.values():
+            run["stopped"] = True
+            if run.get("proc"):
+                procs.append(run["proc"])
+    for p in procs:
+        if p.poll() is None:
+            kill_group(p, signal.SIGTERM)
+    deadline = time.time() + 2.0
+    for th in threads:
+        rem = deadline - time.time()
+        if rem > 0 and th.is_alive():
+            th.join(timeout=rem)
+
+
+atexit.register(shutdown_background_jobs)
 
 
 def slides_story_save(repo: Path, body: dict) -> dict:
@@ -2275,6 +2378,7 @@ def start_server(conf: dict) -> AppServer:
     save_conf(conf)
     threading.Thread(target=srv.serve_forever, daemon=True, name="app-server").start()
     threading.Thread(target=lambda: _try(ensure_herdr), daemon=True).start()
+    threading.Thread(target=lambda: _try(resume_interrupted_jobs), daemon=True, name="resume-jobs").start()
     return srv
 
 
@@ -2391,6 +2495,13 @@ def run_window(url: str) -> bool:
 
 def main(argv: list) -> int:
     augment_path()
+    def _on_term(_signum, _frame):
+        shutdown_background_jobs()
+        raise SystemExit(0)
+    try:
+        signal.signal(signal.SIGTERM, _on_term)
+    except (ValueError, OSError):
+        pass
     conf = load_conf()
     browser, serve_only = "--browser" in argv, "--serve" in argv
     existing = bool(conf.get("port")) and conf.get("pid") != os.getpid() and ping(conf["port"], conf["token"])

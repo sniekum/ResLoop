@@ -41,10 +41,12 @@ from .slides_lint import (
 from .slides_story import read_story
 from .util import Paths, heading_body, load_json, objective_file, read_text, save_json, section
 
-CHUNK = 8       # focused pieces per model call (faster UI updates + higher first-pass accuracy)
-REWRITES = 1    # targeted revision round for pieces sent back by the reviewer
-MAX_WORKERS = 3 # concurrent chunk workers when rewriting multiple chunks
-PASS = 4        # the lowest "answerable" and "clarity" score (of 5) that passes
+CHUNK = 8           # focused pieces per model call (faster UI updates + higher first-pass accuracy)
+REWRITES = 1        # targeted revision round for pieces sent back by the reviewer
+MAX_WORKERS = 3     # concurrent chunk workers when rewriting multiple chunks
+PASS = 4            # the lowest "answerable" and "clarity" score (of 5) that passes
+JOB_MAX_AGE = 24 * 3600  # ignore interrupted plain-words jobs older than 24h
+JOB_MAX_AUTO_RESUMES = 3 # cap automatic resume attempts per job to avoid infinite retry loops
 
 PLAIN_PROMPT = """# Plain words (read-only)
 
@@ -308,6 +310,34 @@ def plain_file(repo: Path) -> Path:
 
 def plain_busy_file(repo: Path) -> Path:
     return Paths(repo).root / "plain.busy"
+
+
+def plain_job_file(repo: Path) -> Path:
+    return Paths(repo).root / "plain-job.json"
+
+
+def clear_plain_job(repo: Path) -> None:
+    try:
+        plain_job_file(repo).unlink()
+    except OSError:
+        pass
+
+
+def resumable_plain_job(repo: Path) -> dict:
+    """Return an interrupted plain-words job checkpoint ready to auto-resume, or {} if none/expired/active."""
+    jf = plain_job_file(repo)
+    d = load_json(jf, None)
+    if not isinstance(d, dict):
+        return {}
+    pending = d.get("pending_keys") or []
+    age = time.time() - float(d.get("updated_at") or d.get("started_at") or 0)
+    if not pending or age > JOB_MAX_AGE or int(d.get("auto_resumes") or 0) >= JOB_MAX_AUTO_RESUMES:
+        clear_plain_job(repo)
+        return {}
+    pid = int(d.get("pid") or 0)
+    if (pid and _pid_alive(pid)) or is_plain_busy(repo):
+        return {}
+    return d
 
 
 def is_plain_busy(repo: Path) -> dict:
@@ -606,12 +636,15 @@ def generate_plain(
     force: bool = False,
     milestone: str = None,
     max_workers: int = MAX_WORKERS,
+    resume: bool = False,
+    keep_job_on_stop=None,
 ) -> dict:
     """Write plain-words versions of the pieces whose record text changed (or every piece when `force=True`,
-    optionally scoped to one `milestone` id like `'M6'`). Runs deterministic pre-review lint, blind cold read on
-    round 0 (`PLAIN_COLD_READ`), accuracy review, and up to `REWRITES` targeted revision rounds. Active milestones
-    run first, and multiple chunks run concurrently (`max_workers`). Saves `.herdr-loop/plain.json` as each chunk
-    finishes. `call(model, prompt, repo, env, on_proc, is_stopped, what) -> (reply_dict, error)` is for tests."""
+    optionally scoped to one `milestone` id like `'M6'`). Supports checkpoint-and-resume via `.herdr-loop/plain-job.json`
+    (`resume=True` finishes only remaining `pending_keys` without redoing completed chunks). Runs deterministic
+    pre-review lint, blind cold read on round 0 (`PLAIN_COLD_READ`), accuracy review, and up to `REWRITES` targeted
+    revision rounds. Active milestones run first, and multiple chunks run concurrently (`max_workers`). Saves
+    `.herdr-loop/plain.json` as each chunk finishes. `call(model, prompt, repo, env, on_proc, is_stopped, what)` is for tests."""
     custom_call = call is not None
     call = call or (lambda m, pr, rp, ev, op, st, wh: _call_with_session(m, pr, rp, ev, op, st, wh)[0::2])
     writer, reviewer = plain_models()
@@ -625,15 +658,34 @@ def generate_plain(
     keys = {s[0] for s in srcs}
     items = {k: v for k, v in (store.get("items") or {}).items() if k in keys}
     scope = str(milestone or "").strip()
-    if scope:
-        owner_ms = _owner_milestone_map(rv)
-        pool = [s for s in srcs if owner_ms.get(s[0]) == scope]
+    done_keys_init: list = []
+    started_at = time.time()
+    auto_resumes = 0
+    if resume:
+        job = load_json(plain_job_file(repo), {}) or {}
+        if isinstance(job, dict) and job.get("pending_keys"):
+            scope = str(job.get("scope") or scope).strip()
+            force = bool(job.get("force", force))
+            if trigger == "resume":
+                auto_resumes = int(job.get("auto_resumes") or 0) + 1
+            started_at = float(job.get("started_at") or started_at)
+            want_set = set(job.get("pending_keys") or [])
+            done_keys_init = [k for k in (job.get("done_keys") or []) if k in keys and k not in want_set]
+            todo = [s for s in srcs if s[0] in want_set]
+        else:
+            clear_plain_job(repo)
+            return {"ok": True, "written": 0, "sent_back": 0}
     else:
-        pool = list(srcs)
-    todo = list(pool) if force else [s for s in pool if (items.get(s[0]) or {}).get("src") != _hash(s[2])]
+        if scope:
+            owner_ms = _owner_milestone_map(rv)
+            pool = [s for s in srcs if owner_ms.get(s[0]) == scope]
+        else:
+            pool = list(srcs)
+        todo = list(pool) if force else [s for s in pool if (items.get(s[0]) or {}).get("src") != _hash(s[2])]
     store.update(items=items, last_error="")
     if not todo:
         save_json(plain_file(repo), store)
+        clear_plain_job(repo)
         return {"ok": True, "written": 0, "sent_back": 0}
     todo = _prioritize_todo(todo, rv)
     chunks, cur = [], []
@@ -648,18 +700,34 @@ def generate_plain(
     pmap = _parent_map(rv)
     cold_on = bool(getattr(cfg, "PLAIN_COLD_READ", True))
     busy_f = plain_busy_file(repo)
+    job_f = plain_job_file(repo)
     state_lock = threading.Lock()
     cancel = threading.Event()
     stopped = lambda: bool(cancel.is_set() or (is_stopped and is_stopped()))  # noqa: E731
     active_stages: dict = {}
     stage_rank = {"rewriting": 5, "reviewing": 4, "cold_reading": 3, "fixing_lint": 2, "writing": 1}
+    pending_keys = [s[0] for s in todo]
+    done_keys = list(done_keys_init)
+    total_all = len(done_keys) + len(pending_keys)
     busy = {
         "pid": os.getpid(), "t": time.time(), "model": writer["name"],
         "reviewer": (reviewer or {}).get("name", ""), "trigger": trigger,
-        "scope": scope, "done": 0, "total": len(todo), "stage": "writing",
+        "scope": scope, "done": len(done_keys), "total": total_all, "stage": "writing",
         "active_chunks": 0, "chunks_done": 0, "chunks_total": len(chunks),
     }
+
+    def _save_job_locked(pid_val: int = None) -> None:
+        save_json(job_f, {
+            "pid": os.getpid() if pid_val is None else pid_val,
+            "started_at": started_at, "updated_at": time.time(),
+            "trigger": trigger, "force": bool(force), "scope": scope,
+            "model": writer["name"], "reviewer": (reviewer or {}).get("name", ""),
+            "pending_keys": list(pending_keys), "done_keys": list(done_keys),
+            "total": total_all, "auto_resumes": auto_resumes,
+        })
+
     save_json(busy_f, busy)
+    _save_job_locked()
     written, sent_back, err, terms = 0, 0, "", []
 
     def _save_busy_locked() -> None:
@@ -850,21 +918,29 @@ def generate_plain(
             with state_lock:
                 active_stages.pop(cidx, None)
                 now = time.time()
-                for k, t in texts.items():
-                    items[k] = {"src": _hash(by_key[k][2]), "plain": t, "t": now, "model": writer["name"],
-                                "review": reviews.get(k) or {}, "reviewer": (reviewer or {}).get("name", "")}
-                    written += 1
+                if not chunk_err:
+                    for k, t in texts.items():
+                        items[k] = {"src": _hash(by_key[k][2]), "plain": t, "t": now, "model": writer["name"],
+                                    "review": reviews.get(k) or {}, "reviewer": (reviewer or {}).get("name", "")}
+                        written += 1
+                    done_set = {s[0] for s in chunk}
+                    pending_keys[:] = [k for k in pending_keys if k not in done_set]
+                    for s in chunk:
+                        if s[0] not in done_keys:
+                            done_keys.append(s[0])
+                    busy["done"] = len(done_keys)
+                    busy["chunks_done"] += 1
+                else:
+                    if not err:
+                        err = chunk_err
+                        cancel.set()
                 sent_back += chunk_sent_back
                 terms.extend(chunk_terms)
-                if texts or not chunk_err:
-                    busy["done"] += len(chunk)
-                    busy["chunks_done"] += 1
-                if chunk_err and not err:
-                    err = chunk_err
-                    cancel.set()
                 store.update(items=items, t=now)
                 save_json(plain_file(repo), store)
                 _save_busy_locked()
+                if not stopped() or (keep_job_on_stop and keep_job_on_stop()):
+                    _save_job_locked()
 
     try:
         workers = max(1, min(int(max_workers or 1), len(chunks)))
@@ -892,9 +968,15 @@ def generate_plain(
             merge_glossary_terms(repo, terms, source="plain")
         except OSError:
             pass
-    store.update(items=items, last_error=err, t=time.time(), trigger=trigger)
+    keep_for_resume = bool(err and pending_keys and keep_job_on_stop and keep_job_on_stop())
+    if keep_for_resume:
+        with state_lock:
+            _save_job_locked(pid_val=0)
+    else:
+        clear_plain_job(repo)
+    store.update(items=items, last_error=("" if keep_for_resume else err), t=time.time(), trigger=trigger)
     save_json(plain_file(repo), store)
-    return {"ok": not err, "written": written, "sent_back": sent_back, "error": err}
+    return {"ok": not err, "written": written, "sent_back": sent_back, "error": err, "resumable": keep_for_resume}
 
 
 def rewrite_request_plain(

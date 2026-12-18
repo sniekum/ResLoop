@@ -214,12 +214,46 @@ def slides_diff(old: str, new: str) -> dict:
     return {"changed": d["changed"], "added": d["added"], "removed": d["removed"]}
 
 
+SLIDES_JOB_MAX_AGE = 24 * 3600
+SLIDES_JOB_MAX_AUTO_RESUMES = 3
+
+
 def slides_busy_file(repo: Path) -> Path:
     return Paths(repo).slides / "busy.json"
 
 
 def slides_err_file(repo: Path) -> Path:
     return Paths(repo).slides / "last-error.json"
+
+
+def slides_job_file(repo: Path) -> Path:
+    return Paths(repo).slides / "job.json"
+
+
+def clear_slides_job(repo: Path, *, remove_draft: bool = True) -> None:
+    for f in (slides_job_file(repo), *((Paths(repo).slides / "draft.html",) if remove_draft else ())):
+        try:
+            f.unlink()
+        except OSError:
+            pass
+
+
+def resumable_slides_job(repo: Path) -> dict:
+    """Return an interrupted standalone slides job checkpoint ready to auto-resume, or {} if none/expired/active."""
+    from .briefing import _pid_alive
+
+    jf = slides_job_file(repo)
+    d = load_json(jf, None)
+    if not isinstance(d, dict):
+        return {}
+    age = time.time() - float(d.get("updated_at") or d.get("started_at") or 0)
+    if age > SLIDES_JOB_MAX_AGE or int(d.get("auto_resumes") or 0) >= SLIDES_JOB_MAX_AUTO_RESUMES:
+        clear_slides_job(repo)
+        return {}
+    pid = int(d.get("pid") or 0)
+    if (pid and _pid_alive(pid)) or is_slides_busy(repo):
+        return {}
+    return d
 
 
 def is_slides_busy(repo: Path) -> dict:
@@ -684,6 +718,11 @@ def run_slides_pipeline(
     call=None,
     changes_text: str = "",
     write_draft_for_review: bool = False,
+    checkpoint_job: bool = False,
+    resume_job: dict = None,
+    writer_state: dict = None,
+    model_override: str = "",
+    keep_job_on_stop=None,
 ) -> dict:
     """Unified Overview Slides pipeline shared by Loop.update_slides() and standalone generate_slides().
 
@@ -695,7 +734,8 @@ def run_slides_pipeline(
          only if the storyline structure changed.
       3. Run the slides reviewer (up to `SLIDES_REWRITES` revision rounds).
       4. Save `deck.html`, `versions/vNNN.html`, `versions/vNNN.storyline.json`, `versions.jsonl`, and feed entry.
-    With `SLIDES_STORY = False`, steps 2 and storyline checks are skipped and the pipeline matches Phase 0."""
+    When `checkpoint_job=True` (standalone mode), saves stage progress to `slides/job.json` + `draft.html` after
+    each stage so closing Sloop resumes right from the next unfinished stage (`resume_job`)."""
     from .record import record_view
 
     root = Path(repo)
@@ -713,8 +753,11 @@ def run_slides_pipeline(
     prev_sl = load_storyline(root)
     inputs = build_inputs(root, since)
     story_on = bool(getattr(cfg, "SLIDES_STORY", True))
+    rj = resume_job if isinstance(resume_job, dict) else {}
     story_needed, story_reason = story_needs_revision(root, rebuild=rebuild) if story_on else (False, "")
-    two_stage = bool(story_on and story_step is not None and (rebuild or not before.strip() or not prev_sl.get("slides")))
+    two_stage = bool(rj.get("two_stage")) if "two_stage" in rj else bool(
+        story_on and story_step is not None and (rebuild or not before.strip() or not prev_sl.get("slides"))
+    )
     rv = record_view(root)
     results = jsonl_dicts(p.results) if story_on else []
     stopped = lambda: bool(is_stopped and is_stopped())  # noqa: E731
@@ -723,19 +766,63 @@ def run_slides_pipeline(
         if on_stage:
             on_stage(name, rev_name, rnd)
 
-    critic, story_checks, critic_fb = None, None, ""
+    stage_order = {"init": 0, "story_done": 1, "html_done": 2, "lint_done": 3, "revise_done": 4}
     draft_f = p.slides / "draft.html"
-    after, note, err, review, sent_back = "", "", "", None, 0
+    critic = rj.get("critic")
+    story_checks = None
+    critic_fb = str(rj.get("critic_fb") or "")
+    after = read_text(draft_f) if (rj and draft_f.exists()) else ""
+    note = str(rj.get("note") or "")
+    review = rj.get("review")
+    sent_back = int(rj.get("sent_back") or 0)
+    err = ""
+    rev_session_box: dict = {"sid": str(rj.get("reviewer_sid") or "")}
+    stage_done = str(rj.get("stage_done") or "init")
+    # If draft.html is missing when resuming past html_done, fall back cleanly to story_done/init
+    if stage_order.get(stage_done, 0) >= stage_order["html_done"] and not after.strip():
+        stage_done = "story_done" if (two_stage and load_storyline(root).get("slides")) else "init"
+    start_rnd = int(rj.get("next_review_round") or 0) if stage_done in ("lint_done", "revise_done") else 0
+    next_review_rnd = start_rnd
+    started_at = float(rj.get("started_at") or time.time())
+    auto_resumes = int(rj.get("auto_resumes") or 0)
+    keep_for_resume = False
+
+    def save_checkpoint(done_name: str, next_rnd: int = 0, *, pid_val: int = None) -> None:
+        nonlocal stage_done, next_review_rnd
+        stage_done = done_name
+        next_review_rnd = int(next_rnd)
+        if not checkpoint_job:
+            return
+        if after.strip() and write_draft_for_review:
+            draft_f.write_text(after + "\n")
+        ws = writer_state or {}
+        save_json(slides_job_file(root), {
+            "pid": os.getpid() if pid_val is None else pid_val,
+            "started_at": started_at, "updated_at": time.time(),
+            "stage_done": done_name, "next_review_round": next_review_rnd,
+            "rebuild": bool(rebuild), "two_stage": bool(two_stage),
+            "requests": list(requests), "reasons": list(reasons),
+            "model_override": model_override, "writer_name": writer_name,
+            "note": note, "critic": critic, "critic_fb": critic_fb, "review": review, "sent_back": sent_back,
+            "writer_sid": str(ws.get("sid") or ""), "has_html_kit": bool(ws.get("has_html_kit")),
+            "reviewer_sid": str(rev_session_box.get("sid") or ""),
+            "auto_resumes": auto_resumes,
+        })
+
+    if checkpoint_job:
+        save_checkpoint(stage_done, start_rnd)
+
     try:
         # Stage 1: story contract + storyline + deterministic checks + narrative critic (first deck & Regenerate)
-        if two_stage and not stopped():
+        if two_stage and stage_order.get(stage_done, 0) < stage_order["story_done"] and not stopped():
             stage("storyline", "", 0)
             story_step({
                 "inputs": inputs, "story_needed": story_needed, "story_reason": story_reason,
                 "rebuild": rebuild, "requests": requests,
             })
             if stopped():
-                return {"ok": False, "stopped": True, "unchanged": False, "error": ""}
+                keep_for_resume = bool(keep_job_on_stop and keep_job_on_stop())
+                return {"ok": False, "stopped": True, "unchanged": False, "error": "", "resumable": keep_for_resume}
             if story_file(root).exists():
                 inputs = build_inputs(root, since) or inputs
             cur_sl = load_storyline(root)
@@ -748,68 +835,77 @@ def run_slides_pipeline(
                         env=env, on_proc=on_proc, is_stopped=is_stopped, call=call,
                     )
                 critic_fb = format_critic_feedback(critic, story_checks)
+            if not stopped():
+                save_checkpoint("story_done", 0)
 
         if stopped():
-            return {"ok": False, "stopped": True, "unchanged": False, "error": ""}
+            keep_for_resume = bool(keep_job_on_stop and keep_job_on_stop())
+            return {"ok": False, "stopped": True, "unchanged": False, "error": "", "resumable": keep_for_resume}
 
         # Stage 2: write HTML deck
-        stage("writing", (reviewer or {}).get("name", ""), 0)
-        after, note, err = html_step({
-            "round": 0, "lint_fix": False, "inputs": inputs, "before": before, "draft": "",
-            "review": None, "lint_feedback": "", "critic": critic, "story_checks": story_checks, "critic_feedback": critic_fb,
-            "story_needed": (story_needed and not two_stage), "story_reason": story_reason,
-            "rebuild": rebuild, "requests": requests, "draft_file": draft_f,
-        })
-        if stopped():
-            return {"ok": False, "stopped": True, "unchanged": False, "error": ""}
-        if not after.strip() or (not rebuild and after == before):
-            return {"ok": False, "stopped": False, "unchanged": True, "error": err or ""}
+        if stage_order.get(stage_done, 0) < stage_order["html_done"]:
+            stage("writing", (reviewer or {}).get("name", ""), 0)
+            after, note, err = html_step({
+                "round": 0, "lint_fix": False, "inputs": inputs, "before": before, "draft": "",
+                "review": None, "lint_feedback": "", "critic": critic, "story_checks": story_checks, "critic_feedback": critic_fb,
+                "story_needed": (story_needed and not two_stage), "story_reason": story_reason,
+                "rebuild": rebuild, "requests": requests, "draft_file": draft_f,
+            })
+            if stopped():
+                keep_for_resume = bool(keep_job_on_stop and keep_job_on_stop())
+                return {"ok": False, "stopped": True, "unchanged": False, "error": "", "resumable": keep_for_resume}
+            if not after.strip() or (not rebuild and after == before):
+                return {"ok": False, "stopped": False, "unchanged": True, "error": err or ""}
 
-        # On routine updates (single writer turn), check storyline and run critic only if structure changed
-        if story_on and not two_stage:
-            cur_sl = load_storyline(root)
-            if cur_sl.get("slides"):
-                story_checks = check_storyline(cur_sl, rv=rv, results=results, story_text=read_story(root))
-                if reviewer and not stopped() and storyline_structure_changed(prev_sl, cur_sl):
-                    stage("critiquing", reviewer["name"], 0)
-                    critic, _ = critique_storyline(
-                        root, read_story(root), cur_sl, reviewer, story_checks=story_checks,
-                        env=env, on_proc=on_proc, is_stopped=is_stopped, call=call,
-                    )
-                    critic_fb = format_critic_feedback(critic, story_checks)
+            # On routine updates (single writer turn), check storyline and run critic only if structure changed
+            if story_on and not two_stage:
+                cur_sl = load_storyline(root)
+                if cur_sl.get("slides"):
+                    story_checks = check_storyline(cur_sl, rv=rv, results=results, story_text=read_story(root))
+                    if reviewer and not stopped() and storyline_structure_changed(prev_sl, cur_sl):
+                        stage("critiquing", reviewer["name"], 0)
+                        critic, _ = critique_storyline(
+                            root, read_story(root), cur_sl, reviewer, story_checks=story_checks,
+                            env=env, on_proc=on_proc, is_stopped=is_stopped, call=call,
+                        )
+                        critic_fb = format_critic_feedback(critic, story_checks)
+            if not stopped():
+                save_checkpoint("html_done", 0)
 
         # Automatic pre-review lint fix turn: if deterministic checks flag blocking failures, fix them before calling
         # the model reviewer (one automatic pass so obvious structure/jargon/ID issues don't waste a review round).
-        cur_sl = load_storyline(root) if story_on else {}
-        cur_lint = lint_repo_deck(root, after, storyline=cur_sl if cur_sl.get("slides") else None)
-        if cur_lint.get("failures") and not stopped():
-            stage("fixing_lint", (reviewer or {}).get("name", ""), 0)
-            if write_draft_for_review:
-                draft_f.write_text(after + "\n")
-            lf_txt = format_lint_feedback(
-                cur_lint, "## Blocking automatic checks to fix before review", limit=12, only_failures=True,
-            )
-            lf_after, lf_note, _ = html_step({
-                "round": 0, "lint_fix": True, "inputs": inputs, "before": before, "draft": after,
-                "review": None, "lint_feedback": lf_txt, "critic": None, "story_checks": None, "critic_feedback": "",
-                "story_needed": False, "story_reason": "", "rebuild": False,
-                "requests": requests, "draft_file": draft_f,
-            })
-            if stopped():
-                return {"ok": False, "stopped": True, "unchanged": False, "error": ""}
-            if lf_after.strip():
-                after = lf_after
-            if lf_note:
-                note = lf_note
+        if stage_order.get(stage_done, 0) < stage_order["lint_done"]:
             cur_sl = load_storyline(root) if story_on else {}
             cur_lint = lint_repo_deck(root, after, storyline=cur_sl if cur_sl.get("slides") else None)
+            if cur_lint.get("failures") and not stopped():
+                stage("fixing_lint", (reviewer or {}).get("name", ""), 0)
+                if write_draft_for_review:
+                    draft_f.write_text(after + "\n")
+                lf_txt = format_lint_feedback(
+                    cur_lint, "## Blocking automatic checks to fix before review", limit=12, only_failures=True,
+                )
+                lf_after, lf_note, _ = html_step({
+                    "round": 0, "lint_fix": True, "inputs": inputs, "before": before, "draft": after,
+                    "review": None, "lint_feedback": lf_txt, "critic": None, "story_checks": None, "critic_feedback": "",
+                    "story_needed": False, "story_reason": "", "rebuild": False,
+                    "requests": requests, "draft_file": draft_f,
+                })
+                if stopped():
+                    keep_for_resume = bool(keep_job_on_stop and keep_job_on_stop())
+                    return {"ok": False, "stopped": True, "unchanged": False, "error": "", "resumable": keep_for_resume}
+                if lf_after.strip():
+                    after = lf_after
+                if lf_note:
+                    note = lf_note
+            if not stopped():
+                save_checkpoint("lint_done", 0)
 
         # Stage 3: independent two-call review (cold read + accuracy check) and revision loop
         cold_on = bool(getattr(cfg, "SLIDES_COLD_READ", True))
-        rev_session_box: dict = {}
         if reviewer and not stopped():
-            for rnd in range(SLIDES_REWRITES + 1):
+            for rnd in range(start_rnd, SLIDES_REWRITES + 1):
                 if stopped():
+                    keep_for_resume = bool(keep_job_on_stop and keep_job_on_stop())
                     break
                 cur_sl = load_storyline(root) if story_on else {}
                 cur_lint = lint_repo_deck(root, after, storyline=cur_sl if cur_sl.get("slides") else None)
@@ -820,6 +916,7 @@ def run_slides_pipeline(
                         after, reviewer, env=env, on_proc=on_proc, is_stopped=is_stopped, call=call,
                     )
                     if stopped():
+                        keep_for_resume = bool(keep_job_on_stop and keep_job_on_stop())
                         break
                 stage("reviewing", reviewer["name"], rnd + 1)
                 if write_draft_for_review:
@@ -834,7 +931,10 @@ def run_slides_pipeline(
                     story_text=read_story(root) if story_on else "", run_cold_read=False,
                     session_box=rev_session_box,
                 )
-                if not rev or stopped():
+                if stopped():
+                    keep_for_resume = bool(keep_job_on_stop and keep_job_on_stop())
+                    break
+                if not rev:
                     break
                 rev["rounds"] = rnd + 1
                 review = rev
@@ -858,17 +958,24 @@ def run_slides_pipeline(
                     "requests": requests, "draft_file": draft_f,
                 })
                 if stopped():
+                    keep_for_resume = bool(keep_job_on_stop and keep_job_on_stop())
                     break
                 if rev_after.strip():
                     after = rev_after
                 if rev_note:
                     note = rev_note
+                save_checkpoint("revise_done", rnd + 1)
     finally:
-        if write_draft_for_review:
-            try:
-                draft_f.unlink()
-            except OSError:
-                pass
+        if checkpoint_job and keep_for_resume:
+            save_checkpoint(stage_done, next_review_rnd, pid_val=0)
+        else:
+            if write_draft_for_review:
+                try:
+                    draft_f.unlink()
+                except OSError:
+                    pass
+            if checkpoint_job:
+                clear_slides_job(root, remove_draft=False)
 
     if after.strip() and not stopped():
         p.deck.write_text(after.rstrip() + "\n")
@@ -941,7 +1048,7 @@ def run_slides_pipeline(
             "story_checks": story_checks, "sent_back": sent_back,
         }
 
-    return {"ok": False, "stopped": stopped(), "unchanged": False, "error": err or ""}
+    return {"ok": False, "stopped": stopped(), "unchanged": False, "error": err or "", "resumable": keep_for_resume}
 
 
 def generate_slides(
@@ -953,15 +1060,29 @@ def generate_slides(
     on_proc=None,
     is_stopped=None,
     call=None,
+    resume: bool = False,
+    keep_job_on_stop=None,
 ) -> dict:
     """Standalone read-only Overview Slides generation + storyline/critic/review loop
-    (works even when the loop is stopped). Writes the resulting HTML deck + version history."""
+    (works even when the loop is stopped). Checkpoints stage progress to `slides/job.json` + `draft.html`
+    so `resume=True` picks up right at the next unfinished stage."""
     from .briefing import run_readonly_turn
 
     root = Path(repo)
     p = Paths(root)
     if not p.milestones.exists():
         return {"ok": False, "error": "Overview Slides need a project record (research/MILESTONES.md)."}
+    resume_job = None
+    if resume:
+        rj = load_json(slides_job_file(root), None)
+        if not isinstance(rj, dict):
+            clear_slides_job(root)
+            return {"ok": True, "resumed": False}
+        resume_job = dict(rj, auto_resumes=int(rj.get("auto_resumes") or 0) + 1)
+        rebuild = bool(rj.get("rebuild", rebuild))
+        model_override = str(rj.get("model_override") or model_override)
+        if not request and rj.get("requests"):
+            request = "\n".join(str(x) for x in rj["requests"] if x)
     chosen, _, eff_lbl, _ = resolve_reporter_model(model_override)
     if not chosen or not chosen.get("ok"):
         return {"ok": False, "error": f"Slides model '{eff_lbl}' isn't available on PATH."}
@@ -971,11 +1092,14 @@ def generate_slides(
     rd = root / cfg.RECORD_DIR
     kit_text = read_text(rules_dir() / "slides-kit.html")
     req_clean = str(request or "").strip()[:4000]
-    requests_list = [req_clean] if req_clean else []
+    requests_list = list(resume_job.get("requests") or []) if (resume_job and resume_job.get("requests")) else ([req_clean] if req_clean else [])
     busy_f, err_f = slides_busy_file(root), slides_err_file(root)
     trigger = "regenerate" if rebuild else "change"
     story_on = bool(getattr(cfg, "SLIDES_STORY", True))
-    writer_state = {"sid": "", "has_html_kit": False}
+    writer_state = {
+        "sid": str((resume_job or {}).get("writer_sid") or ""),
+        "has_html_kit": bool((resume_job or {}).get("has_html_kit")),
+    }
 
     def invoke_writer(prompt: str, what: str, *, fresh_prompt: str = "") -> tuple:
         if call is not None:
@@ -1208,7 +1332,7 @@ def generate_slides(
             root,
             rebuild=rebuild,
             requests=requests_list,
-            reasons=["you asked to regenerate" if rebuild else "you asked"],
+            reasons=list((resume_job or {}).get("reasons") or []) or ["you asked to regenerate" if rebuild else "you asked"],
             writer_name=chosen["name"],
             reviewer=reviewer,
             story_step=story_step if story_on else None,
@@ -1219,6 +1343,11 @@ def generate_slides(
             on_proc=on_proc,
             call=call,
             write_draft_for_review=True,
+            checkpoint_job=True,
+            resume_job=resume_job,
+            writer_state=writer_state,
+            model_override=model_override,
+            keep_job_on_stop=keep_job_on_stop,
         )
     finally:
         try:
@@ -1237,10 +1366,11 @@ def generate_slides(
         }
 
     was_stopped = bool(res.get("stopped"))
+    resumable = bool(res.get("resumable"))
     msg = "" if was_stopped else (res.get("error") or "The model didn't return any <section> slides.")
     if msg:
         save_json(err_f, {"t": time.time(), "error": msg, "model": chosen["name"]})
-    return {"ok": False, "error": msg, "stopped": was_stopped}
+    return {"ok": False, "error": msg, "stopped": was_stopped, "resumable": resumable}
 
 
 def slides_view(repo: Path, v: int = 0) -> dict:

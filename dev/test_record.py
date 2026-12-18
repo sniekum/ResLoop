@@ -969,7 +969,7 @@ def unit(code: Path) -> None:
                     return {"items": {x["key"]: {"answers": ["ok"], "stuck_terms": []} for x in pcs}}, ""
                 if role == "review":
                     return {"items": {x["key"]: {"pass": True, "answerable": 5, "clarity": 5, "accurate": True} for x in pcs}}, ""
-                return {"items": {x["key"]: {"gist": "Plain " + x["key"], "why": "Why."} for x in pcs}}, ""
+                return {"items": {x["key"]: {"gist": "Plain summary for this item.", "why": "Why it matters."} for x in pcs}}, ""
             with tempfile.TemporaryDirectory() as pt:
                 prepo = Path(pt)
                 res_all = PL.generate_plain(prepo, call=fake_par, force=True, max_workers=3)
@@ -982,6 +982,38 @@ def unit(code: Path) -> None:
                 check(res_scoped["ok"] and res_scoped["written"] == 2 and set(write_keys) == {"ms:M2", "cl:c_m2"}
                       and len(json.loads((prepo / H.LOOP / "plain.json").read_text())["items"]) == 14,
                       f"scoped milestone='M2' rewrites ONLY M2 while preserving all other milestones ({res_scoped}, {write_keys})")
+                # Checkpoint-and-resume across app close (force=True rewrite interrupted at start of chunk 2)
+                stop_flag = [False]
+                write_chunks = [0]
+                def fake_par_int(model, prompt, rp, env, on_proc, is_stopped, what):
+                    if "# Plain words (read-only)" in prompt:
+                        write_chunks[0] += 1
+                        if write_chunks[0] >= 2:
+                            stop_flag[0] = True
+                            return {}, "Stopped."
+                    return fake_par(model, prompt, rp, env, on_proc, is_stopped, what)
+                p_calls.clear()
+                res_int = PL.generate_plain(prepo, call=fake_par_int, force=True, max_workers=1,
+                                            is_stopped=lambda: stop_flag[0], keep_job_on_stop=lambda: True)
+                rjob = PL.resumable_plain_job(prepo)
+                check(not res_int["ok"] and res_int["written"] == 8 and res_int.get("resumable") is True
+                      and rjob and len(rjob["done_keys"]) == 8 and len(rjob["pending_keys"]) == 6
+                      and rjob["pid"] == 0,
+                      f"app-close interruption saves plain-job.json with finished chunk done and remaining keys pending ({res_int}, {rjob})")
+                p_calls.clear()
+                res_res = PL.generate_plain(prepo, trigger="resume", call=fake_par, resume=True, max_workers=3)
+                resumed_write_keys = [k for r, ks, _ in p_calls if r == "write" for k in ks]
+                check(res_res["ok"] and res_res["written"] == 6
+                      and set(resumed_write_keys) == set(rjob["pending_keys"])
+                      and not PL.plain_job_file(prepo).exists(),
+                      f"resume=True finishes ONLY the remaining 6 pending keys without redoing finished chunks ({res_res}, {resumed_write_keys})")
+                # Explicit user Stop (keep_job_on_stop=False) clears plain-job.json so it never auto-resumes
+                stop_flag[0], write_chunks[0] = False, 0
+                res_ustop = PL.generate_plain(prepo, call=fake_par_int, force=True, max_workers=1,
+                                              is_stopped=lambda: stop_flag[0], keep_job_on_stop=lambda: False)
+                check(not res_ustop["ok"] and not res_ustop.get("resumable")
+                      and not PL.plain_job_file(prepo).exists() and PL.resumable_plain_job(prepo) == {},
+                      f"explicit user Stop clears plain-job.json so stopped runs do not auto-resume ({res_ustop})")
             PL.record_view = lambda _r: rv
             sys.modules["sloop.slides_story"].write_story(
                 repo,
@@ -1711,8 +1743,32 @@ def unit(code: Path) -> None:
                     r_p3 = H.generate_slides(st_repo, rebuild=True, call=fake_p3_call)
                     check(r_p3["ok"]
                           and p3_seq == ["storyline", "critic", "html_bad_lint", "lint_fix", "cold_read", "review", "revise", "cold_read", "review"]
-                          and r_p3["sent_back"] == 1 and r_p3["review"]["pass"] is True and r_p3["review"]["probes"] == 5,
+                          and r_p3["sent_back"] == 1 and r_p3["review"]["pass"] is True and r_p3["review"]["probes"] == 5
+                          and not H.slides_job_file(st_repo).exists(),
                           f"Phase 3 pipeline runs pre-review lint_fix on blocking failures and enforces probes>=4 during cold-read review ({p3_seq}, {r_p3})")
+
+                    # Overview Slides stage checkpoint & resume: interrupt right after lint_done, resume skips story/critic/html/lint_fix
+                    p3_seq.clear()
+                    sl_stop = [False]
+                    def fake_p3_int(model, prompt, r, env, on_proc, is_stopped, what):
+                        if "# Slides cold read" in prompt:
+                            sl_stop[0] = True
+                            return ({}, "Stopped.")
+                        return fake_p3_call(model, prompt, r, env, on_proc, is_stopped, what)
+                    r_slint = H.generate_slides(st_repo, rebuild=True, call=fake_p3_int,
+                                                is_stopped=lambda: sl_stop[0], keep_job_on_stop=lambda: True)
+                    sjob = H.resumable_slides_job(st_repo)
+                    check(not r_slint["ok"] and r_slint.get("resumable") is True
+                          and sjob and sjob["stage_done"] == "lint_done" and sjob["pid"] == 0
+                          and (st_repo / H.LOOP / "slides" / "draft.html").exists(),
+                          f"interrupting slides generation on app close keeps draft.html and stage checkpoint ({r_slint}, {sjob})")
+                    p3_seq.clear()
+                    r_slres = H.generate_slides(st_repo, resume=True, call=fake_p3_call)
+                    check(r_slres["ok"]
+                          and p3_seq == ["cold_read", "review", "revise", "cold_read", "review"]
+                          and not H.slides_job_file(st_repo).exists()
+                          and not (st_repo / H.LOOP / "slides" / "draft.html").exists(),
+                          f"resuming slides skips completed story/critic/html/lint_fix stages and finishes cleanly ({p3_seq}, {r_slres})")
 
                     # Phase 4: story_template, newcomer export (Start here, used-only Terms, optional Check yourself off by default),
                     # and human-edited story.md driving the next storyline pass without being overwritten
