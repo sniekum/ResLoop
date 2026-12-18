@@ -1591,6 +1591,10 @@ def plain_post(repo: Path, body: dict) -> dict:
     writer, reviewer = H.plain_models()
     if not writer:
         return {"ok": False, "msg": "No model is installed to write the plain words. Choose one in Milestones."}
+    if op == "refresh":
+        rv = H.record_view(repo)
+        if not rv.get("on") or H.plain_view(repo, rv).get("stale", 0) == 0:
+            return {"ok": True, "busy": False, "up_to_date": True}
     with PLAIN_LOCK:
         if key in PLAIN_RUNS or H.is_plain_busy(repo):
             return {"ok": True, "busy": True}

@@ -139,24 +139,21 @@ function plainBar() {
     return `<div class="plbar plbar-busy"><span class="dot working"></span><span>${esc(who)}${esc(prog)}…</span><button type="button" class="quiet" data-plain="stop">Stop</button></div>`;
   }
   const hasAny = !!Object.keys(P.items || {}).length;
-  const status = !hasAny ? `<span class="plbar-note">Not written yet</span>`
-    : P.stale ? `<span class="plbar-note">${P.stale} part${P.stale === 1 ? "" : "s"} out of date</span>`
-    : "";
+  const status = !hasAny ? `<span class="plbar-note">Not written yet</span>` : "";
   const writerSel = `<label class="msel-lbl"><span>Writer</span>${modelSelectHtml("PLAIN_MODEL", P.model_configured, {ariaLabel: "Writer model"})}</label>`;
   const revSel = `<label class="msel-lbl"><span>Reviewer</span>${modelSelectHtml("PLAIN_REVIEW_MODEL", P.review_configured, {ariaLabel: "Reviewer model", autoLabel: "Auto (other provider)"})}</label>`;
   const dis = P.model_ok ? "" : " disabled";
   const curMs = (XP.milestones || []).some(m => m.id === xpSel) ? xpSel : "";
   const multiMs = (XP.milestones || []).length > 1;
-  const rwBtns = curMs && multiMs
-    ? `<button type="button"${P.stale ? ' class="quiet"' : ""} data-plain="rewrite" data-plain-ms="${esc(curMs)}"${dis}>Rewrite ${esc(curMs)}</button><button type="button" class="quiet" data-plain="rewrite"${dis}>Rewrite all</button>`
-    : `<button type="button"${P.stale ? ' class="quiet"' : ""} data-plain="rewrite"${dis}>Rewrite</button>`;
-  const btn = !hasAny
-    ? `<button type="button" data-plain="refresh"${dis}>Rewrite</button>`
-    : P.stale
-      ? `<button type="button" data-plain="refresh"${dis}>Update (${P.stale})</button>${rwBtns}`
-      : rwBtns;
+  const updLbl = !hasAny ? "Update" : P.stale ? `Update (${P.stale})` : "Update";
+  const updTip = P.stale ? `Update only the ${P.stale} changed part${P.stale === 1 ? "" : "s"}` : "Update only summaries whose record changed";
+  const updBtn = `<button type="button" data-plain="refresh" title="${esc(updTip)}"${dis}>${esc(updLbl)}</button>`;
+  const rwBtns = !hasAny ? ""
+    : curMs && multiMs
+      ? `<button type="button" class="quiet" data-plain="rewrite" data-plain-ms="${esc(curMs)}" title="Rewrite all summaries in ${esc(curMs)} from scratch"${dis}>Rewrite ${esc(curMs)}</button><button type="button" class="quiet" data-plain="rewrite" title="Rewrite every milestone summary from scratch"${dis}>Rewrite all</button>`
+      : `<button type="button" class="quiet" data-plain="rewrite" title="Rewrite all summaries from scratch"${dis}>Rewrite</button>`;
   const err = P.last_error && P.last_error !== "Stopped." ? `<div class="plbar-err">Last run issue: ${esc(clipText(P.last_error, 140))}</div>` : "";
-  return `<div class="plbar">${writerSel}${revSel}<span class="plbar-acts">${status}${btn}</span>${err}</div>`;
+  return `<div class="plbar">${writerSel}${revSel}<span class="plbar-acts">${status}${updBtn}${rwBtns}</span>${err}</div>`;
 }
 
 function counts(m) {
@@ -517,7 +514,9 @@ document.addEventListener("click", async (e) => {   // write/rewrite summaries n
   if (milestone) payload.milestone = milestone;
   const r = await post("/api/plain", payload);
   if (!r.ok) { b.disabled = false; tell("Couldn't rewrite summaries", `<p>${esc(r.msg || "Something went wrong.")}</p>`); }
+  else if (r.up_to_date) { b.disabled = false; toast("All summaries are already up to date."); }
   else if (op === "rewrite") toast(milestone ? `Rewriting ${milestone} summaries…` : "Rewriting all milestone summaries from scratch…");
+  else if (op === "refresh") toast("Updating changed summaries…");
   loadExplorer(true);
 });
 document.addEventListener("click", async (e) => {

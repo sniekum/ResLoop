@@ -1914,13 +1914,13 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
         pg.wait_for_selector('[data-expf="all"]', timeout=5000)
     pg.click('[data-expf="all"]')
 
-    # Explorer summary toolbar: inline Writer/Reviewer model pickers + crisp "Rewrite" button, NO Original mode toggle
+    # Explorer summary toolbar: inline Writer/Reviewer model pickers + crisp "Update" button, NO Original mode toggle
     pg.click('[data-xsel="M1"]')
     pg.wait_for_selector(".plbar [data-plain='refresh']", timeout=5000)
-    check(pg.locator(".pl-gist").count() == 0 and pg.locator(".plbar [data-plain='refresh']").inner_text().strip() == "Rewrite"
+    check(pg.locator(".pl-gist").count() == 0 and pg.locator(".plbar [data-plain='refresh']").inner_text().strip() == "Update"
           and pg.locator(".plbar select[data-model-key='PLAIN_MODEL']").count() == 1
           and pg.locator(".plbar select[data-model-key='PLAIN_REVIEW_MODEL']").count() == 1,
-          f"Explorer shows the toolbar with inline Writer/Reviewer pickers and crisp Rewrite button ({pg.locator('.plbar').inner_text()!r})")
+          f"Explorer shows the toolbar with inline Writer/Reviewer pickers and crisp Update button ({pg.locator('.plbar').inner_text()!r})")
     pg.click(".plbar [data-plain='refresh']")
     pg.wait_for_selector(".pl-lead .pl-gist", timeout=60000)
     pg.wait_for_selector(".plbar [data-plain='rewrite']", timeout=30000)
@@ -1960,13 +1960,20 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
         claim.locator("summary").click()
     check(claim.locator(".evid li").first.inner_text().startswith("Plain evidence"),
           "a claim's evidence reads in plain words")
-    # Scoped "Rewrite M1" + quiet "Rewrite all" buttons appear cleanly on multi-milestone projects
+    # "Update" stays visible beside scoped "Rewrite M1" and "Rewrite all"; clicking Update when up-to-date makes 0 LLM calls
     prev_calls = len(calls)
+    upd_btn = pg.locator('.plbar [data-plain="refresh"]')
     rw_ms_btn = pg.locator('.plbar [data-plain="rewrite"][data-plain-ms="M1"]')
     rw_all_btn = pg.locator('.plbar [data-plain="rewrite"]:not([data-plain-ms])')
-    check(rw_ms_btn.is_visible() and rw_ms_btn.inner_text().strip() == "Rewrite M1"
+    check(upd_btn.is_visible() and upd_btn.inner_text().strip() == "Update"
+          and rw_ms_btn.is_visible() and rw_ms_btn.inner_text().strip() == "Rewrite M1"
           and rw_all_btn.is_visible() and rw_all_btn.inner_text().strip() == "Rewrite all",
-          f"'Rewrite M1' and 'Rewrite all' appear cleanly in Milestones toolbar ({pg.locator('.plbar').inner_text()!r})")
+          f"'Update', 'Rewrite M1', and 'Rewrite all' appear cleanly in Milestones toolbar ({pg.locator('.plbar').inner_text()!r})")
+    upd_btn.click()
+    pg.wait_for_timeout(400)
+    after_upd = [json.loads(x) for x in (app.tmp / "f" / "plain-calls.jsonl").read_text().splitlines()]
+    check(len(after_upd) == prev_calls,
+          f"clicking Update when everything is already up to date triggers zero LLM calls ({prev_calls} -> {len(after_upd)})")
     rw_ms_btn.click()
     deadline = time.time() + 60
     after_calls = calls
