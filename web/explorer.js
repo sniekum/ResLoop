@@ -1,7 +1,7 @@
 // The Explorer tab: where the project stands by its scientific objective, milestones, findings, claims, and experiments.
 // Data comes from /api/record (files only, so it works when no loop is running); decisions go through the loop.
 
-let XP = null, xpSig = "", xpRepo = null, xpSel = null, xpOpen = new Set(), xpLoading = false, xpExpFilter = "all";
+let XP = null, xpSig = "", xpRepo = null, xpSel = null, xpOpen = new Set(), xpLoading = false, xpPendingForce = false, xpExpFilter = "all";
 const MS_STATUS = {planned: "Planned", active: "Active", done: "Done", blocked: "Blocked", dropped: "Dropped"};
 const CL_STATUS = {proposed: "Proposed", supported: "Supported", contested: "Contested", refuted: "Refuted", retracted: "Retracted"};
 const SUB_STATUS = {scheduled: "Scheduled", active: "In progress", done: "Done", replaced: "Replaced by newer work", ended: "Ended"};
@@ -35,11 +35,19 @@ function stripStatusPrefix(text) {
 }
 
 async function loadExplorer(force = false) {
-  if (!SEL || xpLoading) return;
+  if (!SEL) return;
+  if (xpLoading) { if (force) xpPendingForce = true; return; }
   xpLoading = true;
+  xpPendingForce = false;
   try {
-    const want = SEL, r = await get("/api/record?repo=" + encodeURIComponent(SEL));
+    const want = SEL, seq0 = typeof modelSaveSeq !== "undefined" ? modelSaveSeq : 0;
+    const r = await get("/api/record?repo=" + encodeURIComponent(SEL));
     if (want !== SEL || !r || r.ok === false) return;
+    if (typeof modelSaveSeq !== "undefined" && modelSaveSeq !== seq0 && r.plain && MODEL_CAT && MODEL_CAT.values) {
+      if ("PLAIN_MODEL" in MODEL_CAT.values) r.plain.model_configured = MODEL_CAT.values.PLAIN_MODEL;
+      if ("PLAIN_REVIEW_MODEL" in MODEL_CAT.values) r.plain.review_configured = MODEL_CAT.values.PLAIN_REVIEW_MODEL;
+      xpPendingForce = true;
+    }
     if (xpRepo !== SEL) { xpRepo = SEL; xpSel = store.get("xp:" + SEL, null); xpOpen = new Set(); force = true; }
     const sig = JSON.stringify(r) + running();
     if (!force && sig === xpSig) return;
@@ -53,7 +61,10 @@ async function loadExplorer(force = false) {
       for (const c of Object.values(XP.claims)) c.origin = c.origin || [];
     }
     renderExplorer();
-  } catch (e) { } finally { xpLoading = false; }
+  } catch (e) { } finally {
+    xpLoading = false;
+    if (xpPendingForce && SEL && VIEW === "explorer") { xpPendingForce = false; loadExplorer(true); }
+  }
 }
 function openMilestone(id) { xpSel = id; store.set("xp:" + SEL, id); setView("explorer"); }
 let xpFocus = null, xpExpFocus = null;
@@ -153,8 +164,8 @@ function plainBar() {
   }
   const hasAny = !!Object.keys(P.items || {}).length;
   const status = !hasAny ? `<span class="plbar-note">Not written yet</span>` : "";
-  const writerSel = `<label class="msel-lbl"><span>Writer</span>${modelSelectHtml("PLAIN_MODEL", P.model_configured, {ariaLabel: "Writer model"})}</label>`;
-  const revSel = `<label class="msel-lbl"><span>Reviewer</span>${modelSelectHtml("PLAIN_REVIEW_MODEL", P.review_configured, {ariaLabel: "Reviewer model", autoLabel: "Auto (other provider)"})}</label>`;
+  const writerSel = `<span class="msel-lbl"><span>Writer</span>${modelSelectHtml("PLAIN_MODEL", P.model_configured, {ariaLabel: "Writer model"})}</span>`;
+  const revSel = `<span class="msel-lbl"><span>Reviewer</span>${modelSelectHtml("PLAIN_REVIEW_MODEL", P.review_configured, {ariaLabel: "Reviewer model", autoLabel: "Auto (other provider)"})}</span>`;
   const dis = P.model_ok ? "" : " disabled";
   const curMs = (XP.milestones || []).some(m => m.id === xpSel) ? xpSel : "";
   const multiMs = (XP.milestones || []).length > 1;

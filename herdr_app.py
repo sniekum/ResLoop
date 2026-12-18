@@ -1901,13 +1901,14 @@ def viz_post(repo: Path, body: dict) -> dict:
         return {"ok": True}
     if op == "rerun":
         return H.rerun_viz_data(repo, vid, int(body.get("v") or 0))
-    if op in ("create", "refine"):
+    if op in ("create", "refine", "regenerate"):
         prompt = str(body.get("prompt") or "").strip()
         ref = body.get("ref") if isinstance(body.get("ref"), dict) else None
         scope = body.get("scope") if isinstance(body.get("scope"), dict) else None
         item, chosen, err = H.create_viz_job(repo, prompt, ref=ref, vid=vid, mode=op, scope=scope)
         if err or not item:
             return {"ok": False, "msg": err or "Couldn't start visualization."}
+        run_prompt = prompt if op != "regenerate" else str(item.get("prompt") or prompt)
         rkey = key_prefix + item["id"]
         with VIZ_RUNS_LOCK:
             VIZ_RUNS[rkey] = {"proc": None, "stopped": False}
@@ -1915,7 +1916,7 @@ def viz_post(repo: Path, body: dict) -> dict:
         def worker() -> None:
             try:
                 H.run_viz_job(
-                    repo, item["id"], prompt, chosen, is_refine=(op == "refine"), env=child_env(),
+                    repo, item["id"], run_prompt, chosen, is_refine=(op == "refine"), env=child_env(),
                     on_proc=lambda p: VIZ_RUNS.get(rkey, {}).update(proc=p),
                     is_stopped=lambda: bool(VIZ_RUNS.get(rkey, {}).get("stopped")),
                 )

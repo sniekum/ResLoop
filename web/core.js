@@ -372,7 +372,7 @@ async function openPreview(kind, ref) {
 }
 
 // ── inline Model + Thinking Effort pickers (per-surface, synced via /api/models & /api/config) ──
-let MODEL_CAT = null, modelCatLoading = false;
+let MODEL_CAT = null, modelCatLoading = false, modelSaveSeq = 0;
 const EFFORT_LABELS_FALLBACK = {persistent: "Persistent", ultra: "Ultra", max: "Max", xhigh: "XHigh", high: "High", medium: "Medium", low: "Low"};
 function effortLabel(e) {
   const k = String(e || "").toLowerCase();
@@ -423,7 +423,7 @@ function modelSelectHtml(settingKey, currentVal, {ariaLabel = "Model", autoLabel
     ? String(currentVal)
     : String((MODEL_CAT && MODEL_CAT.values && MODEL_CAT.values[settingKey]) || "");
   const {base, effort} = splitModelSpec(raw);
-  const defAuto = autoLabel || ((settingKey === "PLAIN_REVIEW_MODEL" || settingKey === "SLIDES_REVIEW_MODEL") ? "Auto (other provider)" : "Auto");
+  const defAuto = autoLabel || ((settingKey === "PLAIN_REVIEW_MODEL" || settingKey === "SLIDES_REVIEW_MODEL" || settingKey === "DATAVIZ_REVIEW_MODEL") ? "Auto (other provider)" : "Auto");
   let matched = base === "";
   let opts = `<option value=""${base === "" ? " selected" : ""}>${esc(defAuto)}</option>`;
   for (const grp of (MODEL_CAT && MODEL_CAT.groups) || []) {
@@ -447,8 +447,8 @@ function modelSelectHtml(settingKey, currentVal, {ariaLabel = "Model", autoLabel
       `<option value="${esc(e)}"${effort === e ? " selected" : ""}>${esc(effortLabel(e))}</option>`).join("");
     effHtml = `<select class="msel msel-eff" data-effort-key="${esc(settingKey)}" aria-label="${esc(ariaLabel)} thinking effort" title="${esc(defTip)}">${effOpts}</select>`;
   }
-  const deferAttr = deferSave ? ` data-defer-save="1" data-mpick-val="${esc(raw)}"` : "";
-  return `<span class="mpick${effHtml ? " has-eff" : ""}${cls ? " " + esc(cls) : ""}" data-mpick-key="${esc(settingKey)}" data-mpick-aria="${esc(ariaLabel)}" data-mpick-auto="${esc(autoLabel)}" data-mpick-cls="${esc(cls)}"${deferAttr}>`
+  const deferAttr = deferSave ? ` data-defer-save="1"` : "";
+  return `<span class="mpick${effHtml ? " has-eff" : ""}${cls ? " " + esc(cls) : ""}" data-mpick-key="${esc(settingKey)}" data-mpick-val="${esc(raw)}" data-mpick-aria="${esc(ariaLabel)}" data-mpick-auto="${esc(autoLabel)}" data-mpick-cls="${esc(cls)}"${deferAttr}>`
     + `<select class="msel" data-model-key="${esc(settingKey)}" aria-label="${esc(ariaLabel)}" title="${esc(ariaLabel)}">${opts}</select>${effHtml}</span>`;
 }
 document.addEventListener("change", async (e) => {
@@ -459,8 +459,8 @@ document.addEventListener("change", async (e) => {
   const wrap = sel.closest(".mpick");
   const key = mSel ? mSel.dataset.modelKey : eSel.dataset.effortKey;
   const defer = !!(wrap && wrap.dataset.deferSave === "1");
-  const prev = defer
-    ? String(wrap.dataset.mpickVal ?? "")
+  const prev = (wrap && wrap.dataset.mpickVal !== undefined)
+    ? String(wrap.dataset.mpickVal)
     : String((MODEL_CAT && MODEL_CAT.values && MODEL_CAT.values[key]) ?? "");
   let nextVal = "";
   if (mSel) {
@@ -490,10 +490,24 @@ document.addEventListener("change", async (e) => {
     tell("Couldn't change model", `<p>${esc((r && r.msg) || "Failed to save model setting.")}</p>`);
     return;
   }
-  if (MODEL_CAT && MODEL_CAT.values) MODEL_CAT.values[key] = nextVal;
+  const savedVal = (r.values && key in r.values) ? String(r.values[key] ?? "") : nextVal;
+  modelSaveSeq++;
+  if (MODEL_CAT && MODEL_CAT.values) MODEL_CAT.values[key] = savedVal;
+  // Sync live cached tab objects immediately so local re-renders or in-flight polls cannot snap back
+  if (key === "DATAVIZ_MODEL" && typeof VZ !== "undefined" && VZ) VZ.model_configured = savedVal;
+  if (key === "DATAVIZ_REVIEW_MODEL" && typeof VZ !== "undefined" && VZ) VZ.review_configured = savedVal;
+  if (key === "BRIEFING_MODEL" && typeof BR !== "undefined" && BR) BR.model_configured = savedVal;
+  if (key === "ADVISOR_MODEL") {
+    if (typeof CH !== "undefined" && CH) CH.model_configured = savedVal;
+    if (typeof RC !== "undefined" && RC) RC.model_configured = savedVal;
+  }
+  if (key === "PLAIN_MODEL" && typeof XP !== "undefined" && XP && XP.plain) XP.plain.model_configured = savedVal;
+  if (key === "PLAIN_REVIEW_MODEL" && typeof XP !== "undefined" && XP && XP.plain) XP.plain.review_configured = savedVal;
+  if (key === "REPORTER_MODEL" && typeof SL !== "undefined" && SL) SL.model_configured = savedVal;
+  if (key === "SLIDES_REVIEW_MODEL" && typeof SL !== "undefined" && SL) SL.review_configured = savedVal;
   for (const p of document.querySelectorAll(`.mpick[data-mpick-key="${CSS.escape(key)}"]`)) {
     const tmp = document.createElement("div");
-    tmp.innerHTML = modelSelectHtml(key, nextVal, {ariaLabel: p.dataset.mpickAria, autoLabel: p.dataset.mpickAuto, cls: p.dataset.mpickCls});
+    tmp.innerHTML = modelSelectHtml(key, savedVal, {ariaLabel: p.dataset.mpickAria, autoLabel: p.dataset.mpickAuto, cls: p.dataset.mpickCls});
     if (tmp.firstElementChild) p.replaceWith(tmp.firstElementChild);
   }
   toast("Model updated");
@@ -502,7 +516,7 @@ document.addEventListener("change", async (e) => {
     if (typeof loadChat === "function" && typeof chOpen !== "undefined" && chOpen) loadChat();
     if (typeof loadRecordChat === "function" && typeof RE !== "undefined" && RE) loadRecordChat();
   }
-  if (key === "DATAVIZ_MODEL" && typeof loadViz === "function" && VIEW === "viz") loadViz(true);
+  if ((key === "DATAVIZ_MODEL" || key === "DATAVIZ_REVIEW_MODEL") && typeof loadViz === "function" && VIEW === "viz") loadViz(true);
   if ((key === "PLAIN_MODEL" || key === "PLAIN_REVIEW_MODEL") && typeof loadExplorer === "function" && VIEW === "explorer") loadExplorer(true);
   if ((key === "REPORTER_MODEL" || key === "SLIDES_REVIEW_MODEL") && typeof loadSlides === "function" && VIEW === "slides") loadSlides(true);
 });

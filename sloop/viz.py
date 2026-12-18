@@ -593,6 +593,11 @@ def parse_viz_response(text: str) -> dict:
 
 # ─────────────────────────────── data catalog, scope & plain context ───────────────────────────────
 VIZ_SCOPE_MODES = ("strict", "historical", "selected")
+_SCOPE_LABELS = {
+    "strict": "Current & comparable only",
+    "historical": "Allow historical comparison",
+    "selected": "Only selected sources",
+}
 VIZ_DATA_EXTS = {".csv", ".tsv", ".json", ".jsonl", ".npz", ".npy"}
 VIZ_SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", "dist", "build", ".mypy_cache", ".pytest_cache"}
 _HIST_PROMPT_RE = re.compile(
@@ -1385,16 +1390,258 @@ def lint_viz_text(repo: Path, meta: dict, spec_obj: dict = None) -> dict:
     return {"failures": failures[:12], "warnings": warnings[:12]}
 
 
-def viz_progress(stage_key: str, *, repair: bool = False, prev_pct: int = 0) -> dict:
+VIZ_REVIEW_PASS = 4
+VIZ_REVIEW_REWRITES = 1
+
+VIZ_REVIEW_PROMPT = """# DataViz review (read-only)
+
+You are an independent scientific and visualization reviewer checking a DataViz figure before it is shown to the researcher.
+**Read-only**: inspect project files (`research/`, `.herdr-loop/results.jsonl`, data files) to verify accuracy and comparability, but NEVER create, modify, or delete any file.
+
+Check four things rigorously:
+1. **Data accuracy:** For data-backed charts, verify `extract.py` reads the right columns/metrics/units and doesn't swap labels, mis-aggregate, or fabricate numbers. For conceptual explainers, verify the diagram faithfully matches the project's actual method/mechanism.
+2. **Data comparability & provenance honesty:** Check the active Data Scope (`strict`, `historical`, or `selected`). Under `strict`, confirm it NEVER backfills missing data from older, superseded, retracted, or incompatible runs (missing items should be omitted and explained). Confirm every series' `experiments`, `files`, `milestone`, and `caveats` match the actual data.
+3. **Plain language & clarity:** Title must state the main takeaway (no filenames, `snake_case`, or raw internal IDs). `caption` (1–2 plain sentences), `how_to_read` (axes, groups/colors, threshold lines), and `caveats` must be clear to a reader who does not know the codebase. Axis labels, legends, and annotations must be clean, readable, and free of jargon or code names.
+4. **Prompt alignment:** Confirm the figure actually answers what the researcher asked (or clearly explains what comparable data does not yet exist).
+
+Score `accuracy`, `clarity`, and `comparability` from 1–5 (5 = publication-grade; 4 = clear, accurate, honest; <=3 = real error, misleading comparison, silent backfilling, or jargon/unreadability that must be fixed).
+Set `pass: true` ONLY when all three scores are >= 4 and no substantive fix is needed.
+
+Reply with ONLY one fenced ```json block:
+```json
+{
+  "pass": true,
+  "accuracy": 5,
+  "clarity": 5,
+  "comparability": 5,
+  "summary": "One short plain sentence summarizing the review.",
+  "issues": [
+    {"area": "data | comparability | caption | layout", "problem": "Concrete issue found.", "fix": "Specific actionable fix."}
+  ]
+}
+```
+When `pass` is `true`, `issues` should be `[]`."""
+
+
+def viz_reviewer_model(writer_kind: str = "") -> tuple:
+    """Resolve DATAVIZ_REVIEW_MODEL. Empty setting prefers an installed CLI of a DIFFERENT kind than `writer_kind`,
+    falling back to `writer_kind` / first installed when only one CLI is available.
+    Returns (reviewer_or_None, configured_spec, effective_label)."""
+    cfg.reload_if_changed()
+    reviewer, configured, eff_lbl, models = cfg.resolve_model_setting("DATAVIZ_REVIEW_MODEL")
+    if not configured:
+        other = next((m for m in models if m["ok"] and (not writer_kind or m["kind"] != writer_kind)), None)
+        if other:
+            reviewer = dict(other, spec=other["name"], model_id="", cli_name=other["name"])
+            eff_lbl = reviewer["name"]
+        elif writer_kind:
+            same = next((m for m in models if m["ok"] and m["kind"] == writer_kind), None)
+            if same:
+                reviewer = dict(same, spec=same["name"], model_id="", cli_name=same["name"])
+                eff_lbl = reviewer["name"]
+    return (reviewer if reviewer and reviewer.get("ok") else None), configured, eff_lbl
+
+
+def viz_models() -> tuple:
+    """(builder, reviewer): resolved model dicts or None for DataViz creation & review."""
+    cfg.reload_if_changed()
+    builder, _, _, _ = cfg.resolve_model_setting("DATAVIZ_MODEL")
+    b_ok = builder if builder and builder.get("ok") else None
+    reviewer, _, _ = viz_reviewer_model(b_ok["kind"] if b_ok else "")
+    return b_ok, reviewer
+
+
+def _viz_json_block(text: str) -> dict:
+    for cand in [*reversed(re.findall(r"```(?:json)?\s*\n(.*?)\n\s*```", text or "", re.S)), text or ""]:
+        try:
+            d = json.loads(cand)
+        except ValueError:
+            continue
+        if isinstance(d, dict):
+            return d
+    return {}
+
+
+def _viz_review_passes(r: dict) -> bool:
+    try:
+        if not bool(r.get("pass")):
+            return False
+        for k in ("accuracy", "clarity", "comparability"):
+            if r.get(k) is not None and int(r.get(k) or 0) < VIZ_REVIEW_PASS:
+                return False
+        return True
+    except (TypeError, ValueError):
+        return False
+
+
+def format_viz_review_feedback(review: dict) -> str:
+    """Format a failed DataViz review into concise, actionable revision instructions for the builder."""
+    if not isinstance(review, dict):
+        return ""
+    lines = ["## Reviewer feedback to address"]
+    if review.get("summary"):
+        lines.append(f"Overall: {review['summary']}")
+    for it in (review.get("issues") or [])[:10]:
+        if not isinstance(it, dict):
+            continue
+        area = str(it.get("area") or "Visual").strip()
+        prob = str(it.get("problem") or "").strip()
+        fix = str(it.get("fix") or "").strip()
+        if prob or fix:
+            lines.append(f"- **{area}:** {prob}" + (f" -> *Fix:* {fix}" if fix else ""))
+    if len(lines) == 1:
+        lines.append("- Improve data accuracy, comparability honesty, and plain-language clarity.")
+    lines.append(
+        "\nFix every issue above while keeping everything that already worked well. "
+        "Return the complete updated fenced blocks (`viz-meta` and `viz-extract` / `viz-html`)."
+    )
+    return "\n".join(lines)
+
+
+def review_viz(
+    repo: Path,
+    meta: dict,
+    *,
+    prompt: str = "",
+    scope: dict = None,
+    prov: dict = None,
+    text_lint: dict = None,
+    spec_obj: dict = None,
+    table_rows: list = None,
+    extract_py: str = "",
+    html_str: str = "",
+    reviewer: dict = None,
+    env: dict = None,
+    on_proc=None,
+    is_stopped=None,
+    session_box: dict = None,
+) -> tuple:
+    """Review a generated DataViz figure with an independent read-only model.
+    Returns (review_dict_or_None, error_str)."""
+    if not reviewer or not reviewer.get("ok"):
+        return None, ""
+    m = meta if isinstance(meta, dict) else {}
+    sc = scope if isinstance(scope, dict) else {"mode": "strict"}
+    pr = prov if isinstance(prov, dict) else {}
+    tl = text_lint if isinstance(text_lint, dict) else {}
+    rev_sid = (session_box or {}).get("sid") or ""
+    first_round = not rev_sid
+
+    parts = [VIZ_REVIEW_PROMPT] if first_round else [
+        "# DataViz review (read-only) — revised figure check",
+        "Check whether the revised figure below fixes all previously flagged issues without introducing new errors. "
+        "Reply ONLY with the same fenced ```json block (`pass`, `accuracy`, `clarity`, `comparability`, `summary`, `issues`).",
+    ]
+    parts.append(
+        f"## Researcher request & active Data Scope\n"
+        f"- Prompt: {prompt}\n"
+        f"- Data scope: `{sc.get('mode') or 'strict'}` ({_SCOPE_LABELS.get(sc.get('mode') or 'strict', 'Current & comparable only')})"
+        + (f"\n- Selected experiments: {', '.join(sc.get('experiments') or [])}" if sc.get("experiments") else "")
+        + (f"\n- Selected files: {', '.join(sc.get('files') or [])}" if sc.get("files") else "")
+    )
+    meta_view = {
+        "title": m.get("title") or "",
+        "caption": m.get("caption") or "",
+        "how_to_read": m.get("how_to_read") or "",
+        "caveats": m.get("caveats") or "",
+        "kind": m.get("kind") or "",
+        "milestone": m.get("milestone") or "",
+        "series": pr.get("series") or m.get("series") or [],
+        "omitted": pr.get("omitted") or m.get("omitted") or [],
+        "comparability": pr.get("comparability") or m.get("comparability") or {},
+        "opened_files": pr.get("opened_files") or [],
+        "audit_warnings": pr.get("warnings") or [],
+        "lint_warnings": tl.get("warnings") or [],
+    }
+    parts.append("## Figure metadata & runtime provenance\n```json\n" + json.dumps(meta_view, indent=2)[:12000] + "\n```")
+    if extract_py:
+        parts.append("## Extraction script (`extract.py`)\n```python\n" + extract_py[:10000] + "\n```")
+    if spec_obj:
+        spec_compact = {
+            "layout": spec_obj.get("layout") or {},
+            "traces": [
+                {
+                    "type": tr.get("type"),
+                    "name": tr.get("name"),
+                    "n_points": len(tr.get("y") or tr.get("x") or tr.get("values") or []) if isinstance(tr.get("y") or tr.get("x") or tr.get("values"), list) else None,
+                    "sample_x": (tr.get("x") or [])[:12] if isinstance(tr.get("x"), list) else None,
+                    "sample_y": (tr.get("y") or [])[:12] if isinstance(tr.get("y"), list) else None,
+                }
+                for tr in (spec_obj.get("data") or [])[:12] if isinstance(tr, dict)
+            ],
+        }
+        parts.append("## Rendered Plotly layout & trace summary\n```json\n" + json.dumps(spec_compact, indent=2)[:8000] + "\n```")
+    if table_rows:
+        parts.append("## Extracted summary table (first 15 rows)\n```json\n" + json.dumps(table_rows[:15], indent=2)[:6000] + "\n```")
+    if html_str:
+        parts.append("## Visual explainer HTML\n```html\n" + html_str[:12000] + "\n```")
+
+    full_prompt = "\n\n".join(parts)
+    text, sid, err = _run_model(repo, reviewer, full_prompt, rev_sid, env, on_proc, is_stopped)
+    if rev_sid and (err or not text) and err != "Stopped.":
+        parts[0] = VIZ_REVIEW_PROMPT
+        text, sid, err = _run_model(repo, reviewer, "\n\n".join(parts), "", env, on_proc, is_stopped)
+    if isinstance(session_box, dict) and sid:
+        session_box["sid"] = sid
+    if err or not text:
+        return None, err or "No review reply from model."
+    parsed = _viz_json_block(text)
+    if not parsed or "pass" not in parsed:
+        return None, "Reviewer didn't return structured JSON."
+    issues = []
+    for x in (parsed.get("issues") or [])[:10]:
+        if isinstance(x, dict):
+            prob = " ".join(str(x.get("problem") or "").split())[:260]
+            fix = " ".join(str(x.get("fix") or "").split())[:260]
+            if prob or fix:
+                issues.append({
+                    "area": " ".join(str(x.get("area") or "Visual").split())[:40],
+                    "problem": prob,
+                    "fix": fix,
+                })
+    passed = _viz_review_passes(parsed)
+    review = {
+        "pass": passed,
+        "accuracy": int(parsed["accuracy"]) if parsed.get("accuracy") is not None else None,
+        "clarity": int(parsed["clarity"]) if parsed.get("clarity") is not None else None,
+        "comparability": int(parsed["comparability"]) if parsed.get("comparability") is not None else None,
+        "summary": " ".join(str(parsed.get("summary") or "").split())[:320],
+        "issues": [] if passed else issues,
+        "reviewer": reviewer["name"],
+    }
+    return review, ""
+
+
+def viz_progress(stage_key: str, *, repair: bool = False, has_reviewer: bool = False,
+                 revised: bool = False, prev_pct: int = 0) -> dict:
     """Monotonic progress snapshot for DataViz generation (compatible with web/core.js progressBarHtml)."""
     st = str(stage_key or "generate").strip().lower()
     base = [("generate", "Analyze & design"), ("extract", "Extract data"), ("audit", "Check provenance")]
     if repair or st in ("repair", "reextract"):
         base.append(("repair", "Refine"))
-    pct_map = {"inspect": 14, "generate": 32, "extract": 64, "audit": 80, "repair": 86, "reextract": 94}
-    raw_pct = pct_map.get(st, 32)
+    if has_reviewer or st in ("review", "revise", "review2"):
+        base.append(("review", "Review"))
+    if revised or st in ("revise", "review2"):
+        base.append(("revise", "Revise"))
+    pct_map = {
+        "inspect": 12,
+        "generate": 28,
+        "extract": 52,
+        "audit": 66,
+        "repair": 72,
+        "reextract": 78,
+        "review": 82,
+        "revise": 90,
+        "review2": 96,
+    }
+    raw_pct = pct_map.get(st, 28)
     pct = max(int(prev_pct or 0), min(98, raw_pct))
-    active_key = "generate" if st == "inspect" else ("repair" if st == "reextract" else st)
+    active_key = (
+        "generate" if st == "inspect"
+        else "repair" if st == "reextract"
+        else "revise" if st == "review2"
+        else st
+    )
     keys = [k for k, _ in base]
     pos = keys.index(active_key) if active_key in keys else 0
     steps = [
@@ -1415,29 +1662,47 @@ def _set_item_state(repo: Path, vid: str, **updates) -> None:
 
 
 def create_viz_job(repo: Path, prompt: str, ref: dict = None, vid: str = "", mode: str = "create", scope: dict = None) -> tuple:
-    """Create or queue a refinement job in index.json. Returns (item_dict, chosen_model_dict, error_str)."""
+    """Create, refine, or regenerate a visualization job in index.json. Returns (item_dict, chosen_model_dict, error_str)."""
+    cfg.reload_if_changed()
     prompt = str(prompt or "").strip()
-    if not prompt:
+    if mode != "regenerate" and not prompt:
         return None, None, "Write a prompt describing what to visualize."
     chosen, _, eff_name, _ = cfg.resolve_model_setting("DATAVIZ_MODEL")
     if not chosen or not chosen.get("ok"):
         return None, None, f"DataViz model '{eff_name}' isn't installed or available on PATH."
+    reviewer, _, _ = viz_reviewer_model(chosen["kind"])
     now = time.time()
-    prog0 = viz_progress("inspect")
+    prog0 = viz_progress("inspect", has_reviewer=bool(reviewer))
     with VIZ_LOCK:
         idx = _load_index(repo)
-        if mode == "refine" and vid:
+        if mode in ("refine", "regenerate") and vid:
             it = _find_item(idx, vid)
             if not it:
                 return None, None, "That visualization no longer exists."
             if it.get("busy"):
                 return None, None, "This visualization is already updating."
             next_scope = normalize_viz_scope(scope if scope is not None else it.get("scope"), it.get("ref"))
-            it.update(
-                busy=True, stage="Refining with " + chosen["name"] + "…",
-                pct=prog0["pct"], steps=prog0["steps"], scope=next_scope,
-                error="", updated_t=now,
-            )
+            if mode == "regenerate":
+                orig_prompt = prompt or str(it.get("prompt") or "").strip()
+                if not orig_prompt and int(it.get("versions") or 0) > 0:
+                    v1 = load_json(_ver_dir(repo, vid, 1) / "version.json", {}) or {}
+                    orig_prompt = str(v1.get("prompt") or "").strip()
+                orig_prompt = orig_prompt or str(it.get("title") or "").strip()
+                if not orig_prompt:
+                    return None, None, "This visualization has no saved prompt to regenerate from."
+                it.update(
+                    prompt=orig_prompt,
+                    model=chosen["name"],
+                    busy=True, stage="Regenerating with " + chosen["name"] + "…",
+                    pct=prog0["pct"], steps=prog0["steps"], scope=next_scope,
+                    error="", updated_t=now,
+                )
+            else:
+                it.update(
+                    busy=True, stage="Refining with " + chosen["name"] + "…",
+                    pct=prog0["pct"], steps=prog0["steps"], scope=next_scope,
+                    error="", updated_t=now,
+                )
             _save_index(repo, idx)
             return dict(it), chosen, ""
         clean_ref, _ = inspect_reference(repo, ref or {})
@@ -1541,11 +1806,19 @@ def run_viz_job(repo: Path, vid: str, prompt: str, chosen: dict, is_refine: bool
 
     catalog = viz_data_catalog(repo)
     allowed_files = resolve_allowed_files(repo, scope, catalog) if scope["mode"] == "selected" else None
-    cur_pct = 14
+    reviewer, _, _ = viz_reviewer_model(chosen["kind"])
+    has_rev = bool(reviewer and reviewer.get("ok"))
+    cur_pct = 12
+    did_repair = False
+    did_revise = False
 
-    def _stage(stage_key: str, label: str, *, repair: bool = False) -> None:
-        nonlocal cur_pct
-        pr = viz_progress(stage_key, repair=repair, prev_pct=cur_pct)
+    def _stage(stage_key: str, label: str, *, repair: bool = False, revised: bool = False) -> None:
+        nonlocal cur_pct, did_repair, did_revise
+        if repair:
+            did_repair = True
+        if revised:
+            did_revise = True
+        pr = viz_progress(stage_key, repair=did_repair, has_reviewer=has_rev, revised=did_revise, prev_pct=cur_pct)
         cur_pct = pr["pct"]
         _set_item_state(repo, vid, stage=label, pct=pr["pct"], steps=pr["steps"])
 
@@ -1657,6 +1930,78 @@ def run_viz_job(repo: Path, vid: str, prompt: str, chosen: dict, is_refine: bool
         _set_item_state(repo, vid, busy=False, stage="", pct=0, steps=[], error=msg)
         return {"ok": False, "error": msg}
 
+    # Independent read-only second-model review (+ up to 1 warm-session revision round if flagged)
+    review_res = None
+    if has_rev and not (is_stopped and is_stopped()):
+        rev_sbox: dict = {}
+        for rev_rnd in range(VIZ_REVIEW_REWRITES + 1):
+            if is_stopped and is_stopped():
+                break
+            _stage(
+                "review" if rev_rnd == 0 else "review2",
+                ("Reviewing with " if rev_rnd == 0 else "Re-checking revision with ") + reviewer["name"] + "…",
+                revised=(rev_rnd > 0),
+            )
+            cur_meta = parsed["meta"] or {}
+            rev_out, _ = review_viz(
+                repo, cur_meta, prompt=prompt, scope=scope, prov=prov, text_lint=text_lint,
+                spec_obj=spec_obj, table_rows=table_rows, extract_py=parsed["extract_py"],
+                html_str=parsed["html"], reviewer=reviewer, env=env, on_proc=on_proc,
+                is_stopped=is_stopped, session_box=rev_sbox,
+            )
+            if not rev_out:
+                break
+            rev_out["rounds"] = rev_rnd + 1
+            review_res = rev_out
+            if rev_out.get("pass") or rev_rnd >= VIZ_REVIEW_REWRITES or (is_stopped and is_stopped()):
+                break
+            fb_prompt = format_viz_review_feedback(rev_out)
+            _stage("revise", "Revising from review feedback with " + chosen["name"] + "…", revised=True)
+            text_rev, sid_rev, err_rev = _run_model(repo, chosen, fb_prompt, sid, env, on_proc, is_stopped)
+            if sid_rev:
+                sid = sid_rev
+            if not text_rev or err_rev:
+                break
+            p_rev = parse_viz_response(text_rev)
+            if not (p_rev["extract_py"] or p_rev["html"] or p_rev["plotly"] or p_rev["meta"]):
+                break
+            if not p_rev["meta"]:
+                p_rev["meta"] = parsed["meta"]
+            if not p_rev["extract_py"] and parsed["extract_py"] and not p_rev["plotly"]:
+                p_rev["extract_py"] = parsed["extract_py"]
+            if not p_rev["html"] and parsed["html"]:
+                p_rev["html"] = parsed["html"]
+            # Re-verify extraction, provenance, and plain language on the revised visual; keep previous if extraction broke
+            new_spec, new_data, new_table, new_ext_err = None, None, [], ""
+            new_payload, new_opened, new_blocked = None, [], []
+            if p_rev["extract_py"]:
+                new_payload, new_opened, new_blocked, new_ext_err = run_extract_script_audited(
+                    repo, p_rev["extract_py"], allowed_files=allowed_files,
+                )
+                if new_payload and not new_ext_err:
+                    new_table = new_payload.get("table") if isinstance(new_payload.get("table"), list) else []
+                    if new_payload.get("mode") == "plotly":
+                        new_spec = {"data": new_payload["data"], "layout": new_payload.get("layout") or {},
+                                    "config": new_payload.get("config") or {}}
+                    else:
+                        new_data = new_payload.get("data")
+            if not new_spec and p_rev["plotly"]:
+                new_spec = {"data": p_rev["plotly"]["data"], "layout": p_rev["plotly"].get("layout") or {},
+                            "config": p_rev["plotly"].get("config") or {}}
+            if new_spec or p_rev["html"]:
+                parsed = p_rev
+                spec_obj, data_obj, table_rows, extract_err = new_spec, new_data, new_table, new_ext_err
+                payload, opened_files, blocked_files = new_payload, new_opened, new_blocked
+                prov = audit_viz_provenance(
+                    repo, parsed["meta"] or {}, payload or {}, opened_files, scope,
+                    ref=ref, prompt=prompt, catalog=catalog,
+                )
+                text_lint = lint_viz_text(repo, parsed["meta"] or {}, spec_obj)
+                has_html = bool(parsed["html"])
+                has_spec = bool(spec_obj)
+            else:
+                break
+
     meta = parsed["meta"] or {}
     kind = str(meta.get("kind") or "").lower()
     if kind not in ("data", "explainer"):
@@ -1711,6 +2056,7 @@ def run_viz_job(repo: Path, vid: str, prompt: str, chosen: dict, is_refine: bool
             "opened_files": prov["opened_files"],
             "undeclared_files": prov["undeclared_files"],
             "text_lint": text_lint,
+            "review": review_res,
             "table": table_rows[:25],
             "has_extract": bool(parsed["extract_py"]),
             "has_spec": has_spec,
@@ -1734,6 +2080,7 @@ def run_viz_job(repo: Path, vid: str, prompt: str, chosen: dict, is_refine: bool
             omitted=prov["omitted"],
             warnings=prov["warnings"],
             integrity=prov["integrity"],
+            review=review_res,
             has_extract=bool(parsed["extract_py"]),
             version=new_v,
             versions=new_v,
@@ -1828,8 +2175,10 @@ def delete_viz(repo: Path, vid: str) -> dict:
 
 def viz_list_view(repo: Path, active_runs: set = None) -> dict:
     """List view for the DataViz tab: saved visuals, staleness flags, model info, and starter prompts."""
+    cfg.reload_if_changed()
     active_runs = active_runs or set()
     chosen, configured, eff_name, models = cfg.resolve_model_setting("DATAVIZ_MODEL")
+    rev_chosen, rev_configured, rev_eff_name = viz_reviewer_model(chosen["kind"] if chosen and chosen.get("ok") else "")
     with VIZ_LOCK:
         idx = _load_index(repo)
         changed = False
@@ -1858,6 +2207,8 @@ def viz_list_view(repo: Path, active_runs: set = None) -> dict:
                 "stale": stale,
                 "integrity": it.get("integrity") or ("warning" if it.get("warnings") else "verified"),
                 "warn_count": len(it.get("warnings") or []),
+                "review_flagged": bool(isinstance(it.get("review"), dict) and it["review"].get("pass") is False),
+                "review_summary": str((it.get("review") or {}).get("summary") or "") if isinstance(it.get("review"), dict) else "",
                 "busy": bool(it.get("busy")),
                 "stage": it.get("stage") or "",
                 "pct": int(it.get("pct") or 0),
@@ -1871,6 +2222,9 @@ def viz_list_view(repo: Path, active_runs: set = None) -> dict:
         "model_configured": configured,
         "model_effective": eff_name,
         "model_ok": bool(chosen and chosen.get("ok")),
+        "review_configured": rev_configured,
+        "review_effective": rev_eff_name,
+        "review_ok": bool(rev_chosen and rev_chosen.get("ok")),
         "models": [{"name": m["name"], "kind": m["kind"], "ok": m["ok"]} for m in models],
         "starters": starter_suggestions(repo),
         "catalog": viz_data_catalog(repo),
@@ -1929,6 +2283,7 @@ def viz_item_view(repo: Path, vid: str, v: int = 0, active_runs: set = None) -> 
         "comparability": ver_meta.get("comparability") or {"all_comparable": not warnings, "caveat": ""},
         "warnings": warnings,
         "integrity": integrity,
+        "review": ver_meta.get("review") if "review" in ver_meta else item.get("review"),
         "opened_files": ver_meta.get("opened_files") or [],
         "undeclared_files": ver_meta.get("undeclared_files") or [],
         "table": ver_meta.get("table") or [],

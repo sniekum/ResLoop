@@ -247,7 +247,7 @@ document.addEventListener("keydown", (e) => {
 });
 
 // ── Settings Dialog (edits herdr_loop_config.py safely; single-surface models stay inline on their tabs, while shared loop agent role models live here) ──
-const MODEL_SETTING_KEYS = new Set(["BRIEFING_MODEL", "ADVISOR_MODEL", "DATAVIZ_MODEL", "PLAIN_MODEL", "PLAIN_REVIEW_MODEL", "REPORTER_MODEL", "SLIDES_REVIEW_MODEL"]);
+const MODEL_SETTING_KEYS = new Set(["BRIEFING_MODEL", "ADVISOR_MODEL", "DATAVIZ_MODEL", "DATAVIZ_REVIEW_MODEL", "PLAIN_MODEL", "PLAIN_REVIEW_MODEL", "REPORTER_MODEL", "SLIDES_REVIEW_MODEL"]);
 const ROLE_MODEL_KEYS = ["PLANNER_MODEL", "CODER_MODEL", "BUGS_MODEL", "SCIENCE_MODEL"];
 const ROLE_MODEL_SET = new Set(ROLE_MODEL_KEYS);
 const ROLE_MODEL_META = {
@@ -465,6 +465,7 @@ $("#settings-form")?.addEventListener("submit", async (e) => {
   busy.className = "busy"; busy.textContent = "Saving…";
   const r = await post("/api/config", {values});
   if (r.ok) {
+    if (typeof modelSaveSeq !== "undefined") modelSaveSeq++;
     if (MODEL_CAT && MODEL_CAT.values) {
       for (const k of ROLE_MODEL_KEYS) if (k in values) MODEL_CAT.values[k] = values[k];
     }
@@ -551,7 +552,7 @@ function connectEvents(repo) {
       if (fp.plain !== ssePrev.plain && VIEW === "explorer") loadExplorer();
       if (fp.record !== ssePrev.record) { glossRepo = null; ensureGlossary(SEL, true); if (VIEW === "explorer") loadExplorer(); if (VIEW === "overview") loadBriefing(); }
       if (fp.slides !== ssePrev.slides && VIEW === "slides") { loadSlides(); refreshProject(); }
-      if (fp.viz !== ssePrev.viz && VIEW === "viz" && typeof loadViz === "function") loadViz(true);
+      if (fp.viz !== ssePrev.viz && VIEW === "viz" && typeof loadViz === "function") loadViz(false);
       if ((fp.record !== ssePrev.record || fp.feed !== ssePrev.feed) && VIEW === "code" && typeof loadCodeTree === "function") loadCodeTree(true);
       if (fp.chat !== ssePrev.chat && chOpen) loadChat();
       if (fp.storage !== ssePrev.storage && VIEW === "overview") refreshProject();

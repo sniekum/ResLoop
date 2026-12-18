@@ -1,7 +1,7 @@
 // The Slides tab: the reporter's deck about where the project stands (from /api/slides, so it works with no loop
 // running), one slide at a time, with version comparison, standalone HTML export, and print view (?print=slides).
 
-let SL = null, slSig = "", slRepo = null, slIdx = 0, slVer = 0, slLoading = false, slCompare = false, slViewMode = "slides";
+let SL = null, slSig = "", slRepo = null, slIdx = 0, slVer = 0, slLoading = false, slPendingForce = false, slCompare = false, slViewMode = "slides";
 const slFitSent = new Map();
 function reportSlideFit(repo, v, n, slide, res) {
   if (SNAP || !repo || !v || !res) return;
@@ -29,18 +29,28 @@ function splitSlides(text) {   // the same rule as split_slides() in herdr_loop.
 }
 
 async function loadSlides(force = false) {
-  if (!SEL || slLoading) return;
+  if (!SEL) return;
+  if (slLoading) { if (force) slPendingForce = true; return; }
   slLoading = true;
+  slPendingForce = false;
   try {
-    const want = SEL;
+    const want = SEL, seq0 = typeof modelSaveSeq !== "undefined" ? modelSaveSeq : 0;
     if (slRepo !== SEL) { slRepo = SEL; slVer = 0; slCompare = false; slViewMode = "slides"; slIdx = store.get("slide:" + SEL, 0); force = true; }
     const r = await get(`/api/slides?repo=${encodeURIComponent(SEL)}&v=${slVer}`);
     if (want !== SEL || !r || r.ok === false) return;
+    if (typeof modelSaveSeq !== "undefined" && modelSaveSeq !== seq0 && MODEL_CAT && MODEL_CAT.values) {
+      if ("REPORTER_MODEL" in MODEL_CAT.values) r.model_configured = MODEL_CAT.values.REPORTER_MODEL;
+      if ("SLIDES_REVIEW_MODEL" in MODEL_CAT.values) r.review_configured = MODEL_CAT.values.SLIDES_REVIEW_MODEL;
+      slPendingForce = true;
+    }
     const live = ST && ST.running ? ST.state.slides : null;
     const sig = JSON.stringify([r, live, !!(ST && ST.running)]);
     if (!force && sig === slSig) return;
     slSig = sig; SL = r; renderSlides();
-  } catch (e) { } finally { slLoading = false; }
+  } catch (e) { } finally {
+    slLoading = false;
+    if (slPendingForce && SEL && VIEW === "slides") { slPendingForce = false; loadSlides(true); }
+  }
 }
 function resetSlides() { SL = null; slSig = ""; slRepo = null; slCompare = false; slViewMode = "slides"; $("#slides").innerHTML = ""; }
 
@@ -268,10 +278,10 @@ function renderSlides() {
       ${n ? `<button data-ask="slide" data-askid="${slIdx}">Ask Advisor</button><button data-slexport>Export HTML</button><button data-slprint>Print / PDF</button>` : ""}</div>`;
   const autoLbl = SL.model_default ? `Default (${SL.model_default})` : "Default";
   const writerSel = typeof modelSelectHtml === "function"
-    ? `<label class="msel-lbl"><span>Writer</span>${modelSelectHtml("REPORTER_MODEL", SL.model_configured, {ariaLabel: "Overview Slides writer model", autoLabel: autoLbl})}</label>`
+    ? `<span class="msel-lbl"><span>Writer</span>${modelSelectHtml("REPORTER_MODEL", SL.model_configured, {ariaLabel: "Overview Slides writer model", autoLabel: autoLbl})}</span>`
     : "";
   const revSel = typeof modelSelectHtml === "function"
-    ? `<label class="msel-lbl"><span>Reviewer</span>${modelSelectHtml("SLIDES_REVIEW_MODEL", SL.review_configured, {ariaLabel: "Overview Slides reviewer model", autoLabel: "Auto (other provider)"})}</label>`
+    ? `<span class="msel-lbl"><span>Reviewer</span>${modelSelectHtml("SLIDES_REVIEW_MODEL", SL.review_configured, {ariaLabel: "Overview Slides reviewer model", autoLabel: "Auto (other provider)"})}</span>`
     : "";
   const saRnd = (SL.busy && SL.busy.round) || 0;
   const loopRnd = (live && live.round) || 0;

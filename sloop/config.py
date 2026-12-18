@@ -37,6 +37,7 @@ BRIEFING_AFTER_CHECKPOINT = True   # auto-refresh the independent Project Brief 
 BRIEFING_MODEL = ""                # model name from CHAT_MODELS for Project Brief (empty = first installed)
 ADVISOR_MODEL = ""                 # model name from CHAT_MODELS for Research Advisor & record drafting (empty = first installed)
 DATAVIZ_MODEL = ""                 # model name from CHAT_MODELS for DataViz generation (empty = first installed)
+DATAVIZ_REVIEW_MODEL = ""          # model that reviews DataViz figures (empty = an installed one of another kind than the builder)
 PLAIN_AFTER_CHECKPOINT = True      # rewrite the Explorer's changed parts in plain words after every checkpoint
 PLAIN_COLD_READ = True             # review Milestones plain words with a separate blind cold read before accuracy check
 PLAIN_MODEL = ""                   # model name from CHAT_MODELS that writes the Explorer's plain words (empty = first installed)
@@ -105,6 +106,7 @@ MODEL_SETTING_KEYS = (
     "BRIEFING_MODEL",
     "ADVISOR_MODEL",
     "DATAVIZ_MODEL",
+    "DATAVIZ_REVIEW_MODEL",
     "PLAIN_MODEL",
     "PLAIN_REVIEW_MODEL",
     "SLIDES_REVIEW_MODEL",
@@ -150,6 +152,7 @@ EDITABLE_KEYS = (
     "BRIEFING_MODEL",
     "ADVISOR_MODEL",
     "DATAVIZ_MODEL",
+    "DATAVIZ_REVIEW_MODEL",
     "PLAIN_AFTER_CHECKPOINT",
     "PLAIN_COLD_READ",
     "PLAIN_MODEL",
@@ -801,6 +804,7 @@ def editable_config(path: str = None) -> dict:
             "BRIEFING_MODEL": flat_choices,
             "ADVISOR_MODEL": flat_choices,
             "DATAVIZ_MODEL": flat_choices,
+            "DATAVIZ_REVIEW_MODEL": [dict(flat_choices[0], label="Auto (other provider)")] + flat_choices[1:],
             "PLAIN_MODEL": flat_choices,
             "PLAIN_REVIEW_MODEL": [dict(flat_choices[0], label="Auto (other provider)")] + flat_choices[1:],
             "SLIDES_REVIEW_MODEL": [dict(flat_choices[0], label="Auto (other provider)")] + flat_choices[1:],

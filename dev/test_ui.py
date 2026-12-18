@@ -973,6 +973,7 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
           and pg.locator("#settings-dlg [data-setk$='_MODEL']").count() == 0
           and pg.locator("#settings-dlg select[data-model-key='REPORTER_MODEL']").count() == 0
           and pg.locator("#settings-dlg select[data-model-key='SLIDES_REVIEW_MODEL']").count() == 0
+          and pg.locator("#settings-dlg select[data-model-key='DATAVIZ_REVIEW_MODEL']").count() == 0
           and pg.locator("#settings-dlg select[data-model-key='BRIEFING_MODEL']").count() == 0
           and pg.locator("#settings-dlg select[data-model-key='ADVISOR_MODEL']").count() == 0
           and pg.locator("#settings-dlg [data-setk='PLANNER_RESET_EVERY']").count() == 1
@@ -983,6 +984,17 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
           and pg.locator("#settings-dlg [data-setk='DISK_PAUSE_FREE_GB']").count() == 1
           and pg.locator("#settings-storage-btn").is_visible(),
           f"Settings dialog includes the 4 shared Loop agent role pickers + disk guardrails and omits single-surface models ({role_keys})")
+    # Verify boolean settings stack their bold title cleanly above the description text (never smashed inline)
+    bool_ok = pg.evaluate("""() => {
+      const rows = [...document.querySelectorAll('#settings-dlg .set-bool')];
+      return rows.length > 0 && rows.every(r => {
+        const s = r.querySelector('strong'), h = r.querySelector('.hint');
+        if (!s || !h) return false;
+        const sr = s.getBoundingClientRect(), hr = h.getBoundingClientRect();
+        return hr.top >= sr.bottom - 1;
+      });
+    }""")
+    check(bool_ok, "Settings boolean rows stack bold heading cleanly above its description text")
     # Changing a role model in Settings updates its paired effort picker without saving on Cancel
     pg.select_option("#settings-dlg select[data-model-key='CODER_MODEL']", "claude:opus")
     pg.wait_for_selector("#settings-dlg select[data-effort-key='CODER_MODEL']", timeout=5000)
@@ -1220,21 +1232,74 @@ def viz_checks(pg, app: App, toy: Path, out: Path) -> None:
           "manual selected scope passes allowlist and surfaces honest omitted-data notice clearly")
     pg.screenshot(path=str(out / "dataviz-omitted.png"))
 
-    # 5. Switch DATAVIZ_MODEL inline in DataViz composer + conceptual explainer + iframe isolation check
+    # 5. Switch DATAVIZ_MODEL inline in DataViz composer (including from claude:opus@xhigh, effort changes, and while a background poll is active)
+    app.post("/api/config", {"values": {"DATAVIZ_MODEL": "claude:opus@xhigh"}})
     pg.click("#vz-new")
-    pg.wait_for_selector(".vz-create select[data-model-key='DATAVIZ_MODEL']", timeout=10000)
+    pg.evaluate("() => loadViz(true)")
+    pg.wait_for_function("() => (document.querySelector('.vz-create select[data-model-key=\"DATAVIZ_MODEL\"]') || {}).value === 'claude:opus'", timeout=10000)
+    pg.wait_for_function("() => (document.querySelector('.vz-create select[data-effort-key=\"DATAVIZ_MODEL\"]') || {}).value === 'xhigh'", timeout=10000)
+    check(pg.evaluate("() => !document.querySelector('.vz-create select[data-model-key=\"DATAVIZ_MODEL\"]').closest('label')")
+          and pg.locator(".vz-create select[data-model-key='DATAVIZ_REVIEW_MODEL']").count() == 1
+          and pg.evaluate("() => !document.querySelector('.vz-create select[data-model-key=\"DATAVIZ_REVIEW_MODEL\"]').closest('label')"),
+          "DataViz composer exposes Model + Reviewer pickers without <label> wrappers that hijack effort-select clicks")
+    # Simulate an active busy poll while user has the composer open: .vz-main / <select> must NOT be torn down
+    pg.evaluate("() => { document.querySelector('.vz-create select[data-model-key=\"DATAVIZ_MODEL\"]').__sameSel = 1; }")
+    pg.evaluate("() => loadViz(false)")
+    pg.wait_for_timeout(400)
+    check(pg.evaluate("() => !!(document.querySelector('.vz-create select[data-model-key=\"DATAVIZ_MODEL\"]') || {}).__sameSel"),
+          "background DataViz poll preserves the composer <select> DOM node instead of slamming the menu shut")
+    # Switch from claude:opus@xhigh -> agy:gemini-4-neon (retains @xhigh), then change effort -> high, and pick an explicit Reviewer
+    pg.select_option(".vz-create select[data-model-key='DATAVIZ_MODEL']", "agy:gemini-4-neon")
+    pg.wait_for_function("() => (document.querySelector('.vz-create select[data-model-key=\"DATAVIZ_MODEL\"]') || {}).value === 'agy:gemini-4-neon'", timeout=5000)
+    pg.wait_for_function("() => (document.querySelector('.vz-create select[data-effort-key=\"DATAVIZ_MODEL\"]') || {}).value === 'xhigh'", timeout=5000)
+    pg.select_option(".vz-create select[data-effort-key='DATAVIZ_MODEL']", "high")
+    pg.wait_for_function("() => (document.querySelector('.vz-create select[data-effort-key=\"DATAVIZ_MODEL\"]') || {}).value === 'high'", timeout=5000)
+    pg.select_option(".vz-create select[data-model-key='DATAVIZ_REVIEW_MODEL']", "agy:gemini-4-neon")
+    pg.wait_for_function("() => (document.querySelector('.vz-create select[data-model-key=\"DATAVIZ_REVIEW_MODEL\"]') || {}).value === 'agy:gemini-4-neon'", timeout=5000)
+    pg.select_option(".vz-create select[data-effort-key='DATAVIZ_REVIEW_MODEL']", "high")
+    pg.wait_for_function("() => (document.querySelector('.vz-create select[data-effort-key=\"DATAVIZ_REVIEW_MODEL\"]') || {}).value === 'high'", timeout=5000)
+    pg.select_option("#vz-scope-mode", "historical")
+    check(pg.locator(".vz-create select[data-model-key='DATAVIZ_MODEL']").input_value() == "agy:gemini-4-neon"
+          and pg.locator(".vz-create select[data-effort-key='DATAVIZ_MODEL']").input_value() == "high"
+          and pg.locator(".vz-create select[data-model-key='DATAVIZ_REVIEW_MODEL']").input_value() == "agy:gemini-4-neon"
+          and pg.locator(".vz-create select[data-effort-key='DATAVIZ_REVIEW_MODEL']").input_value() == "high"
+          and app.get("/api/config")["values"]["DATAVIZ_MODEL"] == "agy:gemini-4-neon@high"
+          and app.get("/api/config")["values"]["DATAVIZ_REVIEW_MODEL"] == "agy:gemini-4-neon@high",
+          "changing DataViz model, reviewer & effort persists across local re-renders and config")
+    pg.select_option("#vz-scope-mode", "strict")
     pg.select_option(".vz-create select[data-model-key='DATAVIZ_MODEL']", "Codex")
     pg.wait_for_function("() => (document.querySelector('.vz-create select[data-model-key=\"DATAVIZ_MODEL\"]') || {}).value === 'Codex'", timeout=5000)
     pg.wait_for_timeout(300)
+    rev_log = app.tmp / "f" / "viz-review-calls.jsonl"
+    rev_before = len(rev_log.read_text().splitlines()) if rev_log.exists() else 0
     pg.fill("#vz-prompt", "Build a conceptual explainer of direct vs MLP paths")
     pg.click("#vz-go")
     pg.wait_for_selector(".vz-kind-note:has-text('Conceptual explainer')", timeout=30000)
     fr2 = pg.frame_locator("#vz-stage iframe.viz-frame")
     fr2.locator("#iso-status:has-text('isolated:SecurityError')").wait_for(timeout=15000)
     loc_txt = fr2.locator("#loc-status").inner_text()
-    check("about:srcdoc" in loc_txt and app.token not in loc_txt and "Codex" in pg.locator(".vz-meta").inner_text(),
-          f"switching DataViz model inline runs Codex and renders isolated explainer ({loc_txt!r})")
+    rev_calls = [json.loads(l) for l in rev_log.read_text().splitlines()[rev_before:] if l.strip()] if rev_log.exists() else []
+    check("about:srcdoc" in loc_txt and app.token not in loc_txt and "Codex" in pg.locator(".vz-meta").inner_text()
+          and len(rev_calls) >= 1 and rev_calls[-1]["kind"] == "agy" and rev_calls[-1]["model"] == "gemini-4-neon-high",
+          f"switching DataViz model & reviewer inline runs Codex + Gemini reviewer and renders isolated explainer ({loc_txt!r}, {rev_calls})")
     pg.screenshot(path=str(out / "dataviz-explainer.png"))
+
+    # 5b. Inline Model + Reviewer + Regenerate bar inside each visualization view (and no duplicate pickers when Refine is open)
+    pg.wait_for_selector(".vz-genbar [data-vz-regen]", timeout=5000)
+    pg.click("#vz-refine-btn")
+    pg.wait_for_selector("#vz-refine-form", timeout=5000)
+    check(pg.locator(".vz-genbar select[data-model-key='DATAVIZ_MODEL']").count() == 1
+          and pg.locator(".vz-genbar select[data-model-key='DATAVIZ_REVIEW_MODEL']").count() == 1
+          and pg.locator("#viz select[data-model-key='DATAVIZ_MODEL']").count() == 1
+          and pg.locator("#viz select[data-model-key='DATAVIZ_REVIEW_MODEL']").count() == 1,
+          "DataViz visualization view shows inline Model + Reviewer + Regenerate bar with no duplicate pickers in Refine")
+    pg.select_option(".vz-genbar select[data-model-key='DATAVIZ_MODEL']", "Claude Code")
+    pg.wait_for_function("() => (document.querySelector('.vz-genbar select[data-model-key=\"DATAVIZ_MODEL\"]') || {}).value === 'Claude Code'", timeout=5000)
+    pg.click(".vz-genbar [data-vz-regen]")
+    pg.wait_for_selector("#vz-ver", timeout=30000)
+    pg.wait_for_function("() => (document.querySelector('.vz-meta') || {}).innerText.includes('Claude Code')", timeout=15000)
+    check(pg.locator("#vz-ver option").count() == 2 and "Claude Code" in pg.locator(".vz-meta").inner_text(),
+          "Regenerate inside a DataViz visualization rebuilds it as a new version with the newly selected model")
 
     # 6. Ask Advisor on a visualization + Global Search finds DataViz items
     pg.click(".vz-acts [data-ask='viz']")
@@ -1249,7 +1314,7 @@ def viz_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.locator("#search-res .s-hit[data-stab='viz']").first.click()
     pg.wait_for_selector(".vz-head h2:has-text('Experiment accuracy comparison')", timeout=10000)
     check(True, "Global Search indexes DataViz visuals and jumps directly to them")
-    app.post("/api/config", {"values": {"DATAVIZ_MODEL": ""}})
+    app.post("/api/config", {"values": {"DATAVIZ_MODEL": "", "DATAVIZ_REVIEW_MODEL": ""}})
     pg.click("#tab-overview")
 
 

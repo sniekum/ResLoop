@@ -1,8 +1,9 @@
 // The DataViz tab: on-demand interactive data visualizations (verified via read-only extract.py + Plotly)
 // and conceptual visual explainers (sandboxed HTML/SVG/Canvas). Always read-only against the project repo.
-let VZ = null, vzRepo = null, vzSig = "", vzPoll = null;
+let VZ = null, vzRepo = null, vzSig = "", vzSidebarSig = "", vzPoll = null;
 let vzMode = "view", vzSel = null, vzVer = 0, vzDetail = null, vzDetailSig = "";
 let vzRef = null, vzDraftPrompt = "", vzRefineOpen = false, vzFrameKey = "", vzLoading = false;
+let vzPendingReload = false, vzPendingForce = false, vzMainDeferred = false;
 let vzScope = {mode: "strict", experiments: [], files: []}, vzSrcFilter = "";
 let vzRefineScope = {mode: "strict", experiments: [], files: []}, vzRefineFilter = "", vzRefineDraft = "";
 
@@ -61,6 +62,10 @@ function vzAboutDetail(id) {
   if (d.milestone) L.push(`Milestone: ${d.milestone}`);
   if (d.scope && d.scope.mode) L.push(`Data scope: ${vzScopeLabel(d.scope)}`);
   if ((d.warnings || []).length) L.push("Comparability warnings:", ...d.warnings.map(w => `- ${w}`));
+  if (d.review && d.review.pass === false) {
+    L.push(`Reviewer flagged (${d.review.reviewer || "reviewer"}): ${d.review.summary || "See issues below."}`);
+    for (const iss of (d.review.issues || [])) L.push(`- [${iss.area || "Visual"}] ${iss.problem || ""}`);
+  }
   if ((d.omitted || []).length) L.push("Omitted (no comparable data):", ...d.omitted.map(o => `- ${o.item}: ${o.reason}`));
   if (d.prompt) L.push(`Prompt: ${d.prompt}`);
   if ((d.sources || []).length) L.push("Source files:", ...d.sources.map(s => `- \`${s.path}\``));
@@ -189,8 +194,9 @@ function openVizItem(id) {
 }
 
 function resetViz() {
-  VZ = null; vzRepo = null; vzSig = ""; vzSel = null; vzVer = 0;
+  VZ = null; vzRepo = null; vzSig = ""; vzSidebarSig = ""; vzSel = null; vzVer = 0;
   vzDetail = null; vzDetailSig = ""; vzRef = null; vzDraftPrompt = "";
+  vzPendingReload = false; vzPendingForce = false; vzMainDeferred = false;
   vzScope = {mode: "strict", experiments: [], files: []}; vzSrcFilter = "";
   vzRefineScope = {mode: "strict", experiments: [], files: []}; vzRefineFilter = ""; vzRefineDraft = "";
   vzRefineOpen = false; vzFrameKey = ""; vzMode = "view";
@@ -199,15 +205,47 @@ function resetViz() {
 }
 
 // ── loading & polling ──
+function vzCreateSig() {
+  return JSON.stringify({
+    mc: VZ && VZ.model_configured,
+    me: VZ && VZ.model_effective,
+    ok: VZ && VZ.model_ok,
+    rc: VZ && VZ.review_configured,
+    re: VZ && VZ.review_effective,
+    st: VZ && VZ.starters,
+    cat: VZ && VZ.catalog,
+    ref: vzRef,
+    sc: vzScope,
+    fl: vzSrcFilter,
+  });
+}
+
 async function loadViz(force = false) {
-  if (!SEL || vzLoading) return;
+  if (!SEL) return;
+  if (vzLoading) {
+    vzPendingReload = true;
+    if (force) vzPendingForce = true;
+    return;
+  }
   vzLoading = true;
+  vzPendingReload = false;
+  vzPendingForce = false;
   clearTimeout(vzPoll);
   try {
     const repo = SEL;
+    const seq0 = typeof modelSaveSeq !== "undefined" ? modelSaveSeq : 0;
     const r = await get("/api/viz?repo=" + encodeURIComponent(repo));
     if (repo !== SEL || !r || r.ok === false) return;
-    if (vzRepo !== repo) { vzRepo = repo; vzSel = store.get("vz:" + repo, null); vzVer = 0; vzDetail = null; vzFrameKey = ""; force = true; }
+    // If a model change completed while this GET was in flight, never overwrite it with stale server state
+    if (typeof modelSaveSeq !== "undefined" && modelSaveSeq !== seq0) {
+      if (MODEL_CAT && MODEL_CAT.values) {
+        if ("DATAVIZ_MODEL" in MODEL_CAT.values) r.model_configured = MODEL_CAT.values.DATAVIZ_MODEL;
+        if ("DATAVIZ_REVIEW_MODEL" in MODEL_CAT.values) r.review_configured = MODEL_CAT.values.DATAVIZ_REVIEW_MODEL;
+      }
+      vzPendingReload = true;
+      vzPendingForce = true;
+    }
+    if (vzRepo !== repo) { vzRepo = repo; vzSel = store.get("vz:" + repo, null); vzVer = 0; vzDetail = null; vzDetailSig = ""; vzSig = ""; vzSidebarSig = ""; vzFrameKey = ""; force = true; }
     VZ = r;
     const items = VZ.items || [];
     if (vzMode === "view") {
@@ -217,15 +255,37 @@ async function loadViz(force = false) {
         vzSel = items[0].id; vzVer = 0; store.set("vz:" + repo, vzSel);
       }
     }
-    const sig = JSON.stringify(VZ) + "|" + vzMode + "|" + (vzSel || "") + "|" + vzVer + "|" + (vzRefineOpen ? "1" : "0");
     if (vzMode === "view" && vzSel) {
+      // Update sidebar progress independently so background jobs never tear down the main pane / Refine dropdowns
+      renderViz({sidebar: true, main: false, background: !force});
       await loadVizDetail(vzSel, vzVer, force);
-    } else if (force || sig !== vzSig) {
-      vzSig = sig;
-      renderViz();
+    } else {
+      const cSig = vzCreateSig();
+      const mainChanged = force || cSig !== vzSig;
+      if (mainChanged) vzSig = cSig;
+      renderViz({sidebar: true, main: mainChanged, background: !force});
     }
-    if (items.some(x => x.busy)) vzPoll = setTimeout(() => loadViz(true), 1500);
-  } catch (e) { } finally { vzLoading = false; }
+    if (items.some(x => x.busy)) vzPoll = setTimeout(() => loadViz(false), 1500);
+  } catch (e) { } finally {
+    vzLoading = false;
+    if (vzPendingReload && SEL && VIEW === "viz") {
+      const nextForce = vzPendingForce;
+      vzPendingReload = false;
+      vzPendingForce = false;
+      loadViz(nextForce);
+    }
+  }
+}
+
+function vzViewSig(d) {
+  const barMeta = [
+    VZ && VZ.model_configured,
+    VZ && VZ.model_effective,
+    VZ && VZ.model_ok,
+    VZ && VZ.review_configured,
+    vzRefineOpen ? (VZ && VZ.catalog) : null,
+  ];
+  return JSON.stringify([d, vzRefineOpen, barMeta]);
 }
 
 async function loadVizDetail(vid, v = 0, force = false) {
@@ -234,15 +294,15 @@ async function loadVizDetail(vid, v = 0, force = false) {
   try {
     const r = await get(`/api/viz/item?repo=${encodeURIComponent(repo)}&id=${encodeURIComponent(vid)}&v=${encodeURIComponent(v || 0)}`);
     if (repo !== SEL || vid !== vzSel) return;
-    const sig = JSON.stringify(r) + "|" + (vzRefineOpen ? "1" : "0") + "|" + JSON.stringify((VZ && VZ.items) || []);
+    const sig = vzViewSig(r);
     vzDetail = r;
-    if (force || r.busy || sig !== vzDetailSig) {
+    if (force || sig !== vzDetailSig) {
       vzDetailSig = sig;
-      renderViz();
+      renderViz({sidebar: true, main: true, background: !force});
     }
   } catch (e) {
     vzDetail = null;
-    renderViz();
+    renderViz({sidebar: true, main: true, background: !force});
   }
 }
 
@@ -371,8 +431,8 @@ function vizSidebarHtml() {
     const sel = vzMode === "view" && vzSel === it.id;
     const sub = it.busy ? `${it.stage || "Generating…"}${it.pct ? ` (${it.pct}%)` : ""}`
       : [it.milestone, it.kind === "explainer" ? "Explainer" : "", vzAge(it.updated_t)].filter(Boolean).join(" · ");
-    const warnDot = !it.busy && (it.integrity === "warning" || (it.warn_count || 0) > 0)
-      ? `<span class="vz-warn-dot" title="Data comparability or provenance warning"></span>` : "";
+    const warnDot = !it.busy && (it.integrity === "warning" || (it.warn_count || 0) > 0 || it.review_flagged)
+      ? `<span class="vz-warn-dot" title="${esc(it.review_flagged ? (it.review_summary || "Flagged by DataViz reviewer") : "Data comparability or provenance warning")}"></span>` : "";
     return `<button type="button" class="xi${sel ? " sel" : ""}" data-vz-sel="${esc(it.id)}">
       <span class="xt">${esc(it.title || "Untitled visual")}</span>
       <span class="xs">${warnDot}${it.stale ? `<span class="wait-dot" title="Source data changed since this visual was built"></span>` : ""}${it.error && !it.versions ? `<span class="vz-err-dot" title="${esc(it.error)}"></span>` : ""}${esc(sub)}</span>
@@ -397,7 +457,8 @@ function vizComposerHtml() {
   </div>` : "";
   const chips = sugs.length ? `<div class="vz-chips">${sugs.map(s =>
     `<button type="button" class="qchip" data-vz-sug="${esc(s.prompt)}">${esc(s.label)}</button>`).join("")}</div>` : "";
-  const modelSel = !SNAP ? `<label class="msel-lbl"><span>Model</span>${modelSelectHtml("DATAVIZ_MODEL", VZ && VZ.model_configured, {ariaLabel: "DataViz model"})}</label>` : "";
+  const modelSel = !SNAP ? `<span class="msel-lbl"><span>Model</span>${modelSelectHtml("DATAVIZ_MODEL", VZ && VZ.model_configured, {ariaLabel: "DataViz model"})}</span>` : "";
+  const revSel = !SNAP ? `<span class="msel-lbl"><span>Reviewer</span>${modelSelectHtml("DATAVIZ_REVIEW_MODEL", VZ && VZ.review_configured, {ariaLabel: "DataViz reviewer model", autoLabel: "Auto (other provider)"})}</span>` : "";
   return `<div class="vz-create">
     <h2>Create a visualization or visual explainer</h2>
     <p class="hint">Plot real measurements from project files (verified at runtime with plain-language captions and strict comparability checks) or ask for an interactive diagram explaining a mechanism.</p>
@@ -406,10 +467,12 @@ function vizComposerHtml() {
       <textarea id="vz-prompt" rows="4" placeholder="${vzRef ? "Describe what you want to plot or explain from this reference (or pick a suggestion below)" : "e.g. “Compare held-out accuracy across current M1 experiments against the 80% target” or “Build an interactive explainer of the direct vs. MLP path”"}">${esc(vzDraftPrompt)}</textarea>
       ${chips}
       ${vizScopePickerHtml("create", vzScope, vzSrcFilter)}
-      <div class="row end">
-        ${modelSel}
-        <span id="vz-busy" class="busy${modelOk ? "" : " err"}">${modelOk ? "⌘↵ to create" : `${esc(modelLbl)} isn't installed — pick another model.`}</span>
-        <button type="submit" class="primary" id="vz-go"${modelOk ? "" : " disabled"}>Create</button>
+      <div class="row vz-form-foot">
+        <div class="vz-model-row">${modelSel}${revSel}</div>
+        <div class="vz-go-row">
+          <span id="vz-busy" class="busy${modelOk ? "" : " err"}">${modelOk ? "⌘↵ to create" : `${esc(modelLbl)} isn't installed — pick another model.`}</span>
+          <button type="submit" class="primary" id="vz-go"${modelOk ? "" : " disabled"}>Create</button>
+        </div>
       </div>
     </form>
   </div>`;
@@ -464,6 +527,11 @@ function vizViewHtml(d) {
   if (rLink && (!d.milestone || d.ref.kind !== "milestone")) metaBits.push(rLink);
   if (d.model) metaBits.push(`<span>${esc(d.model)}</span>`);
   if (d.t) metaBits.push(`<span>${esc(vzAge(d.t))}</span>`);
+  const rev = d.review && typeof d.review === "object" ? d.review : null;
+  if (!SNAP && !d.busy && rev && rev.pass === false) {
+    const revTip = [rev.summary, ...(rev.issues || []).map(x => `${x.area || "Visual"}: ${x.problem || ""}`)].filter(Boolean).join(" · ");
+    metaBits.push(`<span class="pl-doubt" tabindex="0" data-tip="${esc(revTip || "The DataViz reviewer flagged remaining issues.")}" data-tip-title="DataViz reviewer note">Visual flagged</span>`);
+  }
 
   const verSel = (d.versions || []).length > 1
     ? `<select id="vz-ver" class="vz-ver" aria-label="Version">${d.versions.map(v =>
@@ -500,12 +568,22 @@ function vizViewHtml(d) {
        ${(d.has_spec || d.has_html) ? `<a class="btn-link quiet" href="${esc(exportUrl)}" download>Export HTML</a>` : ""}
        <button type="button" class="quiet danger" data-vz-del="${esc(d.id)}">Delete</button>`;
 
-  const refineModelSel = !SNAP ? `<label class="msel-lbl"><span>Model</span>${modelSelectHtml("DATAVIZ_MODEL", VZ && VZ.model_configured, {ariaLabel: "DataViz model"})}</label>` : "";
+  const modelOk = !VZ || VZ.model_ok !== false;
+  const modelLbl = (VZ && VZ.model_effective) || "configured model";
+  const viewModelSel = !SNAP ? `<span class="msel-lbl"><span>Model</span>${modelSelectHtml("DATAVIZ_MODEL", VZ && VZ.model_configured, {ariaLabel: "DataViz model"})}</span>` : "";
+  const viewRevSel = !SNAP ? `<span class="msel-lbl"><span>Reviewer</span>${modelSelectHtml("DATAVIZ_REVIEW_MODEL", VZ && VZ.review_configured, {ariaLabel: "DataViz reviewer model", autoLabel: "Auto (other provider)"})}</span>` : "";
+  const regenBar = !SNAP ? `<div class="vz-genbar">
+    ${viewModelSel}${viewRevSel}
+    <span class="vz-genbar-acts">
+      ${!modelOk ? `<span class="busy err">${esc(modelLbl)} isn't installed</span>` : ""}
+      <button type="button" data-vz-regen="${esc(d.id)}" title="Rebuild this visualization from scratch with the selected model and reviewer"${(!modelOk || d.busy) ? " disabled" : ""}>Regenerate</button>
+    </span>
+  </div>` : "";
   const refineBox = vzRefineOpen && !d.busy ? `<form id="vz-refine-form" class="vz-refine">
     <textarea id="vz-refine-text" rows="2" placeholder="Describe how to adjust this visual (or just change Data scope / sources below and press Update visual)">${esc(vzRefineDraft)}</textarea>
     ${vizScopePickerHtml("refine", vzRefineScope, vzRefineFilter)}
-    <div class="row end">${refineModelSel}<span id="vz-refine-busy" class="busy">⌘↵ to update</span>
-      <button type="submit" class="primary" id="vz-refine-go">Update visual</button></div>
+    <div class="row end"><span id="vz-refine-busy" class="busy">⌘↵ to update</span>
+      <button type="submit" class="primary" id="vz-refine-go"${modelOk ? "" : " disabled"}>Update visual</button></div>
   </form>` : "";
 
   let stageHtml;
@@ -541,10 +619,12 @@ function vizViewHtml(d) {
   const provHint = (d.sources || []).length
     ? ` — ${d.sources.length} file${d.sources.length === 1 ? "" : "s"} audited${d.has_extract ? " · verified by extract.py" : ""}`
     : d.kind === "explainer" ? " — illustrative visual explainer" : "";
+  const revRow = rev ? `<div class="vz-prov-row"><span class="lbl">Review${rev.reviewer ? ` (${esc(rev.reviewer)})` : ""}:</span> ${esc(rev.summary || (rev.pass === false ? "Flagged remaining issues." : "Passed review."))}${(rev.issues || []).length ? `<ul class="vz-rev-issues">${rev.issues.map(x => `<li><strong>${esc(x.area || "Visual")}:</strong> ${esc(x.problem || "")}${x.fix ? ` <span class="hint">(${esc(x.fix)})</span>` : ""}</li>`).join("")}</ul>` : ""}</div>` : "";
   const provDrawer = (!d.busy && (d.has_spec || d.has_html)) ? `<details class="vz-prov">
     <summary>Data &amp; provenance<span class="hint">${esc(provHint)}</span></summary>
     <div class="vz-prov-body">
       ${d.prompt ? `<div class="vz-prov-row"><span class="lbl">Prompt:</span> ${esc(d.prompt)}</div>` : ""}
+      ${revRow}
       ${srcList}
       ${d.has_extract ? `<div class="row" style="margin:6px 0"><button type="button" data-vz-rerun="${esc(d.id)}">Re-run data (no LLM)</button><span class="hint">Re-executes the saved read-only extraction script against current files under the same data scope.</span></div>` : ""}
       ${vizTableHtml(d.table)}
@@ -560,6 +640,7 @@ function vizViewHtml(d) {
       </div>
       <div class="vz-acts">${acts}</div>
     </div>
+    ${regenBar}
     ${warnBanner}
     ${omitNote}
     ${staleBar}
@@ -571,13 +652,52 @@ function vizViewHtml(d) {
   </div>`;
 }
 
-function renderViz() {
+function renderViz({sidebar = true, main = true, background = false} = {}) {
   const box = $("#viz");
   if (!box) return;
-  if (!SEL) { box.innerHTML = ""; return; }
-  // Preserve active input focus and caret across re-renders
+  if (!SEL) { box.innerHTML = ""; vzSidebarSig = ""; return; }
+  const layout = box.querySelector(":scope > .vz-layout");
+  const sbEl = layout && layout.querySelector(":scope > .vz-list");
+  const mainEl = layout && layout.querySelector(":scope > .vz-main");
+
+  if (!layout || !sbEl || !mainEl) {
+    const sbHtml = vizSidebarHtml();
+    const mainHtml = vzMode === "create" ? vizComposerHtml() : vizViewHtml(vzDetail);
+    vzSidebarSig = sbHtml;
+    if (vzMode === "create") vzSig = vzCreateSig();
+    else if (vzDetail) vzDetailSig = vzViewSig(vzDetail);
+    vzMainDeferred = false;
+    box.innerHTML = `<div class="xp vz-layout">${sbHtml}<div class="xdetail vz-main">${mainHtml}</div></div>`;
+    if (vzMode === "view" && vzDetail && !vzDetail.busy && (vzDetail.has_spec || vzDetail.has_html)) {
+      vzFrameKey = "";
+      mountVizFrame(vzDetail);
+    }
+    markTerms(box.querySelector(".vz-explain"));
+    return;
+  }
+
+  if (sidebar) {
+    const sbHtml = vizSidebarHtml();
+    if (sbHtml !== vzSidebarSig) {
+      vzSidebarSig = sbHtml;
+      const tmp = document.createElement("div");
+      tmp.innerHTML = sbHtml;
+      if (tmp.firstElementChild) sbEl.replaceWith(tmp.firstElementChild);
+    }
+  }
+  if (!main) return;
+
+  // Never tear down .vz-main while the user has a <select> dropdown open/focused inside it
   const activeEl = document.activeElement;
-  const focusId = activeEl && box.contains(activeEl) && activeEl.id ? activeEl.id : "";
+  if (activeEl && mainEl.contains(activeEl) && activeEl.tagName === "SELECT"
+      && (background || activeEl.closest(".mpick"))) {
+    vzMainDeferred = true;
+    return;
+  }
+  vzMainDeferred = false;
+
+  // Preserve active input focus and caret across re-renders
+  const focusId = activeEl && mainEl.contains(activeEl) && activeEl.id ? activeEl.id : "";
   const selA = (focusId && typeof activeEl.selectionStart === "number") ? activeEl.selectionStart : 0;
   const selB = (focusId && typeof activeEl.selectionEnd === "number") ? activeEl.selectionEnd : 0;
   if ($("#vz-prompt")) vzDraftPrompt = $("#vz-prompt").value;
@@ -586,7 +706,9 @@ function renderViz() {
   // Keep existing iframe intact if the exact same frame key is still active
   const existingFrame = (vzMode === "view" && vzDetail && !vzDetail.busy) ? $("#vz-stage iframe.viz-frame") : null;
   const keepKey = existingFrame && vzFrameKey === `${SEL}|${vzDetail.id}|${vzDetail.v}|${vzDetail.t}|${vzDark() ? "dark" : "light"}`;
-  box.innerHTML = `<div class="xp vz-layout">${vizSidebarHtml()}<div class="xdetail vz-main">${mainHtml}</div></div>`;
+  if (vzMode === "create") vzSig = vzCreateSig();
+  else if (vzDetail) vzDetailSig = vzViewSig(vzDetail);
+  mainEl.innerHTML = mainHtml;
   if (focusId) {
     const el = document.getElementById(focusId);
     if (el) { el.focus(); if (typeof el.setSelectionRange === "function") try { el.setSelectionRange(selA, selB); } catch (e) {} }
@@ -600,7 +722,7 @@ function renderViz() {
       mountVizFrame(vzDetail);
     }
   }
-  markTerms(box.querySelector(".vz-explain"));
+  markTerms(mainEl.querySelector(".vz-explain"));
 }
 
 // ── actions ──
@@ -726,6 +848,13 @@ document.addEventListener("click", async (e) => {
     loadViz(true);
     return;
   }
+  if (b.dataset.vzRegen) {
+    b.disabled = true;
+    const r = await post("/api/viz", {repo: SEL, op: "regenerate", id: b.dataset.vzRegen});
+    if (r.ok) { vzVer = 0; vzRefineOpen = false; vzFrameKey = ""; loadViz(true); }
+    else { b.disabled = false; tell("Couldn't regenerate", `<p>${esc(r.msg || "Regeneration failed.")}</p>`); }
+    return;
+  }
   if (b.dataset.vzRerun) {
     b.disabled = true;
     const r = await post("/api/viz", {repo: SEL, op: "rerun", id: b.dataset.vzRerun, v: vzVer});
@@ -784,6 +913,18 @@ document.addEventListener("change", (e) => {
     if (t.checked) { if (!list.includes(val)) list.push(val); }
     else { const idx = list.indexOf(val); if (idx >= 0) list.splice(idx, 1); }
     renderViz();
+  }
+});
+
+document.addEventListener("focusout", (e) => {
+  if (vzMainDeferred && e.target && e.target.tagName === "SELECT" && e.target.closest("#viz .vz-main")) {
+    setTimeout(() => {
+      if (!vzMainDeferred) return;
+      const cur = document.activeElement;
+      if (cur && cur.tagName === "SELECT" && cur.closest("#viz .vz-main")) return;
+      vzMainDeferred = false;
+      renderViz({sidebar: false, main: true, background: false});
+    }, 0);
   }
 });
 

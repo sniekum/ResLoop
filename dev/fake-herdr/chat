@@ -351,12 +351,46 @@ if "# Explain term" in prompt:
     else:
         print(json.dumps({"conversation_id": sid, "status": "SUCCESS", "response": reply}))
     sys.exit(0)
-if "# Sloop DataViz" in prompt or "## Refinement requested by the researcher" in prompt or "Before showing this visualization to the researcher, fix these automatic check issues:" in prompt:
+if "# DataViz review (read-only)" in prompt:
+    needs_rev = "needs-viz-review" in prompt.lower() and "(revised)" not in prompt.lower()
+    rev = {
+        "pass": not needs_rev,
+        "accuracy": 3 if needs_rev else 5,
+        "clarity": 3 if needs_rev else 5,
+        "comparability": 5,
+        "summary": "Clarify the target bar in the caption." if needs_rev else "Accurate data extraction, honest comparability, and clear plain-language labels.",
+        "issues": [{"area": "caption", "problem": "Target threshold is mentioned without context.", "fix": "State the 85% target bar clearly in the caption."}] if needs_rev else [],
+    }
+    with open(fd / "viz-review-calls.jsonl", "a") as f:
+        f.write(json.dumps({
+            "kind": kind, "model": model_arg, "effort": effort_arg,
+            "session": session, "cwd": os.getcwd(), "pass": rev["pass"],
+        }) + "\n")
+    reply = "```json\n" + json.dumps(rev) + "\n```"
+    sid = session or str(uuid.uuid4())
+    if kind == "claude":
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": reply, "session_id": sid}))
+    elif kind == "codex":
+        for e in ({"type": "thread.started", "thread_id": sid}, {"type": "turn.started"},
+                  {"type": "item.completed", "item": {"id": "item_1", "type": "agent_message", "text": reply, "phase": "final_answer"}},
+                  {"type": "turn.completed"}):
+            print(json.dumps(e))
+    else:
+        print(json.dumps({"conversation_id": sid, "status": "SUCCESS", "response": reply}))
+    sys.exit(0)
+if (
+    "# Sloop DataViz" in prompt
+    or "## Refinement requested by the researcher" in prompt
+    or "Before showing this visualization to the researcher, fix these automatic check issues:" in prompt
+    or ("## Reviewer feedback to address" in prompt and "viz-meta" in prompt)
+):
+    is_revise = "## Reviewer feedback to address" in prompt
     with open(fd / "viz-calls.jsonl", "a") as f:
         f.write(json.dumps({
             "kind": kind, "model": model_arg, "effort": effort_arg, "session": session, "cwd": os.getcwd(),
             "refine": "## Refinement requested" in prompt,
             "repair": "fix these automatic check issues:" in prompt,
+            "review_revise": is_revise,
             "scope_selected": "Only selected sources" in prompt,
         }) + "\n")
     sid = session or str(uuid.uuid4())
@@ -395,7 +429,8 @@ if "# Sloop DataViz" in prompt or "## Refinement requested by the researcher" in
         is_ref = "## Refinement requested" in prompt
         want_omit = "missing comparable" in user_part
         title = (
-            "Experiment accuracy comparison (refined)" if is_ref
+            "Experiment accuracy comparison (revised)" if is_revise
+            else "Experiment accuracy comparison (refined)" if is_ref
             else "Current M1 accuracy with incomplete comparison omitted" if want_omit
             else "Experiment accuracy comparison"
         )

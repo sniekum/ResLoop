@@ -12,16 +12,22 @@ const sigOf = (v) => JSON.stringify(v);
 function setHtml(el, html) { if (el.dataset.sig !== html) { el.dataset.sig = html; el.innerHTML = html; return true; } return false; }
 
 // ── Independent Project Brief (synthesized progress, sticking points, overruled concerns, coming next) ──
-let BR = null, brSig = "", brRepo = null, brLastT = 0, brLoading = false, brPoll = null;
+let BR = null, brSig = "", brRepo = null, brLastT = 0, brLoading = false, brPendingForce = false, brPoll = null;
 async function loadBriefing(force = false) {
-  if (!SEL || brLoading) return;
+  if (!SEL) return;
+  if (brLoading) { if (force) brPendingForce = true; return; }
   brLoading = true;
+  brPendingForce = false;
   clearTimeout(brPoll);
   try {
-    const want = SEL;
+    const want = SEL, seq0 = typeof modelSaveSeq !== "undefined" ? modelSaveSeq : 0;
     if (brRepo !== SEL) { brRepo = SEL; brSig = ""; brLastT = 0; force = true; }
     const r = await get(`/api/briefing?repo=${encodeURIComponent(SEL)}`);
     if (want !== SEL || !r) return;
+    if (typeof modelSaveSeq !== "undefined" && modelSaveSeq !== seq0 && MODEL_CAT && MODEL_CAT.values) {
+      if ("BRIEFING_MODEL" in MODEL_CAT.values) r.model_configured = MODEL_CAT.values.BRIEFING_MODEL;
+      brPendingForce = true;
+    }
     const bt = (r.brief && r.brief.t) || 0;
     const briefUpdated = bt && bt !== brLastT;
     if (briefUpdated) brLastT = bt;
@@ -29,7 +35,10 @@ async function loadBriefing(force = false) {
     if (force || sig !== brSig) { brSig = sig; BR = r; renderBriefing(); }
     if (briefUpdated) ensureGlossary(SEL, true);
     if (r.busy && VIEW === "overview") brPoll = setTimeout(() => loadBriefing(false), 1500);
-  } catch (e) {} finally { brLoading = false; }
+  } catch (e) {} finally {
+    brLoading = false;
+    if (brPendingForce && SEL && VIEW === "overview") { brPendingForce = false; loadBriefing(true); }
+  }
 }
 function resetBriefing() {
   clearTimeout(brPoll); BR = null; brSig = ""; brRepo = null; brLastT = 0;

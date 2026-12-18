@@ -652,6 +652,53 @@ def unit(code: Path) -> None:
         )
         check(len(vl_bad["failures"]) >= 3 and not vl_ok["failures"],
               f"lint_viz_text blocks snake_case/paths/IDs/missing how_to_read and passes plain chart text ({vl_bad['failures']}, {vl_ok})")
+        # DataViz second-model review: auto-picks another provider, supports 1 warm-session revision round, updates progress steps
+        vp_rev = H.viz_progress("review", has_reviewer=True)
+        vp_rev2 = H.viz_progress("review2", has_reviewer=True, revised=True, prev_pct=vp_rev["pct"])
+        check(any(s["key"] == "review" and s["state"] == "active" for s in vp_rev["steps"])
+              and any(s["key"] == "revise" for s in vp_rev2["steps"])
+              and vp_rev2["pct"] > vp_rev["pct"],
+              f"viz_progress includes Review and Revise steps with monotonic pct ({vp_rev}, {vp_rev2})")
+        fb_txt = H.format_viz_review_feedback({"summary": "Missing context.", "issues": [{"area": "caption", "problem": "Vague", "fix": "Add target bar."}]})
+        check("Reviewer feedback to address" in fb_txt and "Add target bar." in fb_txt,
+              "format_viz_review_feedback formats reviewer issues cleanly")
+        vfake = Path(tempfile.mkdtemp(prefix="rl-vrev-"))
+        old_path_env = os.environ.get("PATH", "")
+        old_xdg_state = os.environ.get("XDG_STATE_HOME")
+        old_fake_dir = os.environ.get("FAKE_DIR")
+        try:
+            os.environ["PATH"] = f"{code / 'fake-herdr'}{os.pathsep}{old_path_env}"
+            os.environ["XDG_STATE_HOME"] = str(vfake / "state")
+            os.environ["FAKE_DIR"] = str(vfake / "fake")
+            (vfake / "fake").mkdir(parents=True, exist_ok=True)
+            H._config.update_user_config({"DATAVIZ_MODEL": "claude:opus", "DATAVIZ_REVIEW_MODEL": ""})
+            b_mod, r_mod = H.viz_models()
+            check(b_mod and r_mod and b_mod["kind"] == "claude" and r_mod["kind"] != "claude",
+                  f"viz_models auto-selects a reviewer from a different provider than the builder ({b_mod}, {r_mod})")
+            it_rev, chosen_rev, err_rev = H.create_viz_job(vtmp, "Plot M1 accuracy (needs-viz-review)")
+            check(bool(it_rev) and not err_rev, f"create_viz_job creates a DataViz review test job ({err_rev})")
+            run_res = H.run_viz_job(vtmp, it_rev["id"], "Plot M1 accuracy (needs-viz-review)", chosen_rev, env=dict(os.environ))
+            item_after = H.viz_item_view(vtmp, it_rev["id"])
+            vcalls = [json.loads(l) for l in (vfake / "fake" / "viz-calls.jsonl").read_text().splitlines() if l.strip()]
+            rcalls = [json.loads(l) for l in (vfake / "fake" / "viz-review-calls.jsonl").read_text().splitlines() if l.strip()]
+            check(run_res.get("ok") and len(vcalls) == 2 and vcalls[1]["review_revise"] and bool(vcalls[1]["session"])
+                  and len(rcalls) == 2 and rcalls[0]["kind"] != "claude" and not rcalls[0]["pass"] and rcalls[1]["pass"]
+                  and bool(rcalls[1]["session"]) and (item_after.get("review") or {}).get("pass") is True
+                  and (item_after.get("review") or {}).get("rounds") == 2
+                  and "(revised)" in item_after.get("title", ""),
+                  f"DataViz reviewer runs on another provider, triggers 1 warm-session revision, and confirms pass ({vcalls}, {rcalls}, {item_after.get('review')})")
+        finally:
+            H._config.update_user_config({"DATAVIZ_MODEL": "", "DATAVIZ_REVIEW_MODEL": ""})
+            os.environ["PATH"] = old_path_env
+            if old_xdg_state is None:
+                os.environ.pop("XDG_STATE_HOME", None)
+            else:
+                os.environ["XDG_STATE_HOME"] = old_xdg_state
+            if old_fake_dir is None:
+                os.environ.pop("FAKE_DIR", None)
+            else:
+                os.environ["FAKE_DIR"] = old_fake_dir
+            shutil.rmtree(vfake, ignore_errors=True)
         tr = H.code_tree(vtmp)
         tpaths = [f["path"] for f in tr["files"]]
         check("src/eval.py" in tpaths and ".env" not in tpaths and ".herdr-loop/results.jsonl" not in tpaths,
