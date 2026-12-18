@@ -396,6 +396,43 @@ def unit(code: Path) -> None:
     pq_none = H.parse_question_options(opt_none)
     check([o["recommended"] for o in pq_none["options"]] == [False, False],
           "parse_question_options tags zero options when none is recommended")
+    # A rewritten brief can have numbered setup questions and one heading per actual choice.
+    headed = (
+        "## Decision needed\n### Two questions for you\n1. Which machine?\n2. When should we start?\n\n---\n"
+        "### Option 1: Start locally now (recommended)\n- Lock the inputs.\n  1. Verify the lock.\n"
+        "### Option 2: Review locally first\n- Wait for signoff.\n"
+        "### Option 3: Use the cluster\n- Keep the laptop free.\n"
+        "### What the reviewers say\nThe reviewers agree.\n"
+        "### Recommendation\n**Option 1:** Start locally now.\n- Choose Option 3 if the laptop is busy."
+    )
+    ph = H.parse_question_options(headed)
+    check([(o["key"], o["title"], o["recommended"]) for o in ph["options"]] == [
+              ("1", "Start locally now", True), ("2", "Review locally first", False), ("3", "Use the cluster", False)]
+          and "When should we start?" in ph["preamble"] and "Verify the lock" in ph["options"][0]["detail"]
+          and ph["options"][2]["detail"] == "- Keep the laptop free."
+          and ph["team_stance"] == "The reviewers agree." and ph["recommendation"].startswith("**Option 1:**")
+          and "Use the cluster" not in ph["extra"],
+          "option headings own their details and leave questions, reviewer comments and recommendations outside cards")
+    letters = H.parse_question_options("### Choices\n#### **Option A:** Start\nFirst.\n"
+                                       "#### Option B — Wait\nSecond.\n### Recommendation\nOption B is safer.")
+    check([(o["key"], o["title"], o["recommended"]) for o in letters["options"]]
+          == [("A", "Start", False), ("B", "Wait", True)], "lettered option headings work inside Choices")
+    check(not H.parse_question_options(headed.replace("Option 3:", "Option 1:"))["options"]
+          and not H.parse_question_options("### Options\n1. First\n1. Second")["options"],
+          "duplicate choice labels never produce clickable answers")
+    check(not H.parse_question_options("### Two questions for you\n1. When?\n2. Where?\n"
+                                       "### Recommendation\n**Option 1:** Start locally.")["options"],
+          "a fallback scan never combines setup questions with recommendation prose")
+    planner = types.SimpleNamespace(agents={"planner": types.SimpleNamespace(role="planner", team=None)})
+    saved = {"agent": "planner", "question": "### Options\n1. Now (recommended)\n2. Later\n3. Cluster",
+             "plain_question": headed}
+    ctx = H.Loop.request_context(planner, saved)
+    check(ctx["plain_question"] == headed and ctx["parsed"]["options"][2]["title"] == "Use the cluster",
+          "a saved rewrite with matching choices keeps the plain-language cards")
+    saved["plain_question"] = headed.replace("Option 3:", "Option 1:")
+    ctx = H.Loop.request_context(planner, saved)
+    check(not ctx["plain_question"] and ctx["parsed"]["options"][2]["title"] == "Cluster",
+          "stored rewrites with ambiguous choices fall back to the original question")
     # Zero truncation & full section extraction (preamble, long crux, long option title >140 chars, team stance, rec, extra)
     long_crux = ("We must decide whether to freeze the evaluation gate before running the second behavior on unseen prompts. " * 5).strip()
     long_title = "Keep the existing eighty-five percent stability gate completely unchanged across both held-out behaviors before any retrospective adjustment at the end of the milestone"
@@ -1043,6 +1080,14 @@ def unit(code: Path) -> None:
             rw_dropped = PL.rewrite_request_plain(repo, messy_req, kind="question", call=lambda *a: ("Just a short paragraph with no options.", ""))
             check(not rw_dropped["rewritten"] and rw_dropped["text"] == messy_req,
                   "rewrite_request_plain fails open to original text if the rewrite accidentally drops options")
+            for labels in ("11", "13", "21", "123"):
+                changed = "### Options\n" + "\n".join(f"{key}. **Choice {key}**" for key in labels)
+                rw = PL.rewrite_request_plain(repo, messy_req, call=lambda *args: (changed, ""))
+                check(not rw["rewritten"] and rw["text"] == messy_req,
+                      f"rewritten choices {labels} cannot replace original choices 12")
+            changed = cleaned_req + "\n### Recommendation\nChoose Option 2."
+            rw = PL.rewrite_request_plain(repo, messy_req, call=lambda *args: (changed, ""))
+            check(not rw["rewritten"] and rw["text"] == messy_req, "a rewrite cannot invent a recommendation")
             check(PL.strip_status_prefix("Supported. Three seeds agree.") == "Three seeds agree."
                   and PL.strip_status_prefix("Met — all tests pass.") == "All tests pass."
                   and PL.strip_status_prefix("Supported.") == ""

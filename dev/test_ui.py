@@ -1665,6 +1665,20 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
           and req_chk["cruxCount"] == 1 and req_chk["titleCount"] == 1 and not req_chk["hasEllipsis"]
           and req_chk["hasStance"] and req_chk["hasRec"],
           f"structured Request shows ONE complete untruncated copy with hidden .qtext and collapsed raw wording ({req_chk})")
+    check(pg.evaluate("""() => {
+      const el = document.createElement("div");
+      const q = {id: "q99", agent: "planner", question: "Three original choices", since: Date.now() / 1000,
+        parsed: {options: ["1", "2", "3"].map(key => ({key, label: "Option " + key, title: "Route " + key}))}};
+      buildQuestion(el, q);
+      updateQuestion(el, q);
+      el.querySelectorAll(".opt-card")[2].click();
+      if (el.querySelector("textarea").value !== "Option 3: Route 3") return false;
+      q.parsed.options[2].key = "1";
+      q.parsed.options[2].label = "Option 1";
+      updateQuestion(el, q);
+      return !el.querySelector("[data-optsend]") && !el.querySelector(".qtext").hidden
+          && el.querySelector(".qtext").textContent.includes(q.question);
+    }"""), "a third card selects Option 3 and duplicate labels from older coordinators disable card sending")
 
     # scheduled triggers & watchpoints: custom watchpoint modal, Explorer milestone trigger, Schedule menu preset
     pg.click("#schedmenu > summary")

@@ -63,7 +63,7 @@ from .record import (
 from .slides_lint import lint_summary
 from .slides_story import record_story_file, story_file, story_problems, write_story
 from .slides_feed import (
-    parse_question_options,
+    question_for_display,
     run_slides_pipeline,
     slides_reviewer_model,
 )
@@ -3224,10 +3224,9 @@ class Loop(CardsMixin):
         return s
 
     def request_context(self, q: dict) -> dict:
-        display_q = q.get("plain_question") or q.get("question", "")
-        out = dict({k: q.get(k) for k in ("id", "agent", "reason", "question", "plain_question", "file", "since")},
-                   thread=q.get("thread", []),
-                   parsed=parse_question_options(display_q))
+        plain, parsed = question_for_display(q.get("question", ""), q.get("plain_question"))
+        out = dict({k: q.get(k) for k in ("id", "agent", "reason", "question", "file", "since")},
+                   thread=q.get("thread", []), plain_question=plain, parsed=parsed)
         a = self.agents.get(q["agent"].replace("-", ".", 1)) if q["agent"] != "planner" else self.agents["planner"]
         out["role"] = a.role if a else ""
         out["report"] = read_text(self.repo / q["file"])[:12000] if q.get("file") else ""

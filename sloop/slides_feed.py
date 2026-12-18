@@ -1887,9 +1887,10 @@ def _classify_q_heading(title: str) -> str:
         return "crux"
     if norm in ("options", "the options", "choices", "decision options"):
         return "options"
-    if norm in ("where the team stands", "team stance", "team views", "team position", "team alignment"):
+    if norm in ("where the team stands", "team stance", "team views", "team position", "team alignment",
+                "what the reviewers say", "reviewer feedback"):
         return "team_stance"
-    if norm in ("recommendation", "our recommendation", "recommended option", "recommended path"):
+    if norm in ("recommendation", "our recommendation", "recommended option", "recommended path", "what we recommend"):
         return "recommendation"
     return "other"
 
@@ -1903,7 +1904,8 @@ def parse_question_options(text: str) -> dict:
         return {"preamble": "", "crux": "", "options_intro": "", "options": [],
                 "team_stance": "", "recommendation": "", "extra": ""}
 
-    sec_re = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
+    sec_re = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
+    option_heading = re.compile(r"^Option\s+([A-H1-9])\b\s*[:.)\-–—]?\s*(.*)$", re.I)
     pat = re.compile(
         r"^(?:\s*[-*]\s*|\s*)?(?:\*\*)?(?:Option\s+([A-H1-9])|([1-9])[.)]|([A-H])[.)])(?:\*\*)?\s*[:\-–—.]?\s*(.+)$",
         re.I,
@@ -1913,24 +1915,29 @@ def parse_question_options(text: str) -> dict:
         re.I,
     )
 
-    # Split into heading blocks to preserve every section in reading order
-    preamble_lines, blocks = [], []
-    cur_blk = None
+    # Keep each heading's scope. A numbered list in the introduction or a mention in
+    # the recommendation must never become a sibling of an explicitly headed choice.
+    blocks = [{"hashes": "", "title": "", "kind": "preamble", "lines": []}]
     for line in src.splitlines():
         hm = sec_re.match(line)
         if hm:
-            cur_blk = {"hashes": hm.group(1), "title": hm.group(2).strip(),
-                       "kind": _classify_q_heading(hm.group(2).strip()), "lines": []}
-            blocks.append(cur_blk)
-        elif cur_blk is not None:
-            cur_blk["lines"].append(line)
-        else:
-            preamble_lines.append(line)
+            hashes, title = hm.groups()
+            choice = option_heading.match(title.replace("**", ""))
+            kind = "option" if choice else _classify_q_heading(title)
+            prev = blocks[-1]
+            if not (prev["kind"] == "option" and len(hashes) > len(prev["hashes"]) and kind == "other"):
+                blocks.append({"hashes": hashes, "title": title, "kind": kind, "choice": choice, "lines": []})
+                continue
+        blocks[-1]["lines"].append(line)
 
-    preamble_parts = ["\n".join(preamble_lines).strip()] if "\n".join(preamble_lines).strip() else []
-    crux_parts, stance_parts, rec_parts, extra_parts = [], [], [], []
+    preamble_parts, crux_parts, stance_parts, rec_parts, extra_parts = [], [], [], [], []
     options, opt_intro_lines = [], []
-    opt_block_idx = next((i for i, b in enumerate(blocks) if b["kind"] == "options"), None)
+    has_headings = any(b["kind"] == "option" for b in blocks)
+    has_section = has_headings or any(b["kind"] == "options" for b in blocks)
+
+    def option(key: str, title: str, detail: str) -> dict:
+        key = key.upper()
+        return {"label": f"Option {key}", "key": key, "title": title, "detail": detail, "recommended": False}
 
     def parse_opt_lines(lines: list, allow_trailing_prose: bool) -> tuple:
         opts, intro, inline_rec, inline_stance, trailing = [], [], [], [], []
@@ -1967,9 +1974,7 @@ def parse_question_options(text: str) -> dict:
             if m and inline_mode is None:
                 if base_indent is None:
                     base_indent = indent
-                label = (m.group(1) or m.group(2) or m.group(3) or "").upper()
-                title, detail = _split_option_head(m.group(4))
-                cur = {"label": f"Option {label}", "key": label, "title": title, "detail": detail, "recommended": False}
+                cur = option(m.group(1) or m.group(2) or m.group(3), *_split_option_head(m.group(4)))
                 opts.append(cur)
                 blank_after_cur = False
                 continue
@@ -1998,68 +2003,44 @@ def parse_question_options(text: str) -> dict:
             "\n".join(trailing).strip(),
         )
 
-    if opt_block_idx is not None:
-        for i, b in enumerate(blocks):
-            body = "\n".join(b["lines"]).strip()
-            if b["kind"] == "crux" and body:
-                crux_parts.append(body)
-            elif b["kind"] == "team_stance" and body:
-                stance_parts.append(body)
-            elif b["kind"] == "recommendation" and body:
-                rec_parts.append(body)
-            elif b["kind"] == "options":
-                parsed_o, intro, i_st, i_rc, trail = parse_opt_lines(b["lines"], allow_trailing_prose=False)
-                options.extend(parsed_o)
+    sections = {"crux": crux_parts, "team_stance": stance_parts, "recommendation": rec_parts}
+    for b in blocks:
+        kind, body = b["kind"], "\n".join(b["lines"]).strip()
+        if kind in sections:
+            if body:
+                sections[kind].append(body)
+            continue
+        if kind == "option":
+            key, title = b["choice"].groups()
+            if not title:
+                title, _, body = body.partition("\n")
+            options.append(option(key, title.strip("* "), body.strip()))
+            continue
+        if kind == "options" and has_headings:
+            if body:
+                opt_intro_lines.append(body)
+            continue
+        # For an unheaded list, require the choices to come from one block. Never
+        # rescan the entire brief, which would also pick up reviewer and recommendation text.
+        fallback = not has_section and not options and not re.search(r"\bquestions?\b", b["title"], re.I)
+        if kind == "options" or fallback:
+            opts, intro, stance, recommendation, trail = parse_opt_lines(b["lines"], allow_trailing_prose=fallback)
+            if kind == "options" or len(opts) >= 2:
+                options.extend(opts)
                 if intro:
-                    opt_intro_lines.append(intro)
-                if i_st:
-                    stance_parts.append(i_st)
-                if i_rc:
-                    rec_parts.append(i_rc)
+                    (preamble_parts if fallback else opt_intro_lines).append(intro)
+                if stance:
+                    stance_parts.append(stance)
+                if recommendation:
+                    rec_parts.append(recommendation)
                 if trail:
                     extra_parts.append(trail)
-            elif body:
-                sec_md = f"{b['hashes']} {b['title']}\n{body}"
-                if i < opt_block_idx:
-                    preamble_parts.append(sec_md)
-                else:
-                    extra_parts.append(sec_md)
-    else:
-        # No explicit ### Options heading: scan preamble or unheaded blocks for inline options
-        for b in blocks:
-            body = "\n".join(b["lines"]).strip()
-            if b["kind"] == "crux" and body:
-                crux_parts.append(body)
-            elif b["kind"] == "team_stance" and body:
-                stance_parts.append(body)
-            elif b["kind"] == "recommendation" and body:
-                rec_parts.append(body)
-            elif body:
-                extra_parts.append(f"{b['hashes']} {b['title']}\n{body}")
-        parsed_o, intro, i_st, i_rc, trail = parse_opt_lines(preamble_lines, allow_trailing_prose=True)
-        if len(parsed_o) >= 2:
-            options = parsed_o
-            preamble_parts = [intro] if intro else []
-            if i_st:
-                stance_parts.append(i_st)
-            if i_rc:
-                rec_parts.append(i_rc)
-            if trail:
-                extra_parts.insert(0, trail)
-        elif not options:
-            # Fallback: options might live inside an unrecognized heading block
-            parsed_o, intro, i_st, i_rc, trail = parse_opt_lines(src.splitlines(), allow_trailing_prose=True)
-            if len(parsed_o) >= 2:
-                options = parsed_o
-                preamble_parts = [intro] if intro else []
-                if i_st and not stance_parts:
-                    stance_parts.append(i_st)
-                if i_rc and not rec_parts:
-                    rec_parts.append(i_rc)
-                if trail:
-                    extra_parts = [trail]
+                continue
+        section_md = f"{b['hashes']} {b['title']}\n{body}".strip()
+        if section_md:
+            (extra_parts if options else preamble_parts).append(section_md)
 
-    if len(options) < 2:
+    if len(options) < 2 or len({o["key"] for o in options}) != len(options) or any(not o["title"] for o in options):
         options = []
 
     crux = "\n\n".join(p for p in crux_parts if p).strip()
@@ -2165,6 +2146,19 @@ def parse_question_options(text: str) -> dict:
         "recommendation": rec,
         "extra": extra,
     }
+
+
+def question_for_display(original: str, rewritten: str) -> tuple:
+    """Use a rewrite only when its selectable answers still match the original, including saved requests."""
+    def choices(brief):
+        return [(o["key"], o["recommended"]) for o in brief["options"]]
+
+    raw = parse_question_options(original)
+    if rewritten:
+        plain = parse_question_options(rewritten)
+        if choices(raw) == choices(plain):
+            return rewritten, plain
+    return None, raw
 
 
 def briefing_since(repo: Path, since: float = 0.0) -> dict:

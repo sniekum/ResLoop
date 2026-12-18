@@ -361,7 +361,9 @@ function buildQuestion(el, q) {
 function updateQuestion(el, q) {
   el.querySelector(".since").textContent = "waiting " + ago(q.since);
   const displayQ = q.plain_question || q.question || "";
-  const parsed = q.parsed || {}, opts = parsed.options || [];
+  const parsed = q.parsed || {}, candidates = parsed.options || [];
+  // Older coordinators can still send duplicate choices. Show the full brief without ambiguous buttons.
+  const opts = new Set(candidates.map(o => o.key)).size === candidates.length ? candidates : [];
   const ms = q.milestone ? ` toward <button class="link" data-xms="${esc(q.milestone)}">${esc(q.milestone)}${q.milestone_title ? " " + esc(q.milestone_title) : ""}</button>` : "";
   const ctxEl = el.querySelector(".ctx");
   const showReason = q.reason && q.reason.trim() !== displayQ.trim() && q.reason.trim() !== (parsed.crux || "").trim();
@@ -391,6 +393,7 @@ function updateQuestion(el, q) {
     if (parsed.extra) parts.push(`<div class="prose opt-extra">${md(parsed.extra)}</div>`);
     if (setHtml(optBox, parts.join(""))) markTerms(optBox);
   } else {
+    setHtml(optBox, "");
     if (setHtml(qtextEl, md(displayQ))) markTerms(qtextEl);
   }
   const rawBox = el.querySelector(".raw-req-box");

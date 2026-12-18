@@ -1033,7 +1033,7 @@ def rewrite_request_plain(
     """Lint an incoming agent question or milestone proposal; ONLY if lint flags internal clutter (file paths,
     hashes, IDs, `snake_case`, undefined jargon/coined compounds, or number dumps), run one fast read-only
     plain-language rewrite using the Milestones writer model. Fails open to original text on any error."""
-    from .slides_feed import parse_question_options
+    from .slides_feed import question_for_display
 
     raw = str(text or "").strip()
     if not raw:
@@ -1073,13 +1073,10 @@ def rewrite_request_plain(
     m = re.match(r"^```(?:markdown|md)?\s*\n(.*?)\n```\s*$", rewritten, re.S | re.I)
     if m:
         rewritten = m.group(1).strip()
-    # Guardrail for structured questions: never drop options when rewriting!
     if kind == "question":
-        orig_opts = parse_question_options(raw).get("options") or []
-        if len(orig_opts) >= 2:
-            new_opts = parse_question_options(rewritten).get("options") or []
-            if len(new_opts) < len(orig_opts):
-                return {"rewritten": False, "text": raw, "issues": issues}
+        rewritten, _ = question_for_display(raw, rewritten)
+        if not rewritten:
+            return {"rewritten": False, "text": raw, "issues": issues}
     return {"rewritten": True, "text": rewritten[:12000], "issues": issues, "model": writer["name"]}
 
 
