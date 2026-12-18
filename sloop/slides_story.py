@@ -1,18 +1,24 @@
-"""What the reporter writes the Overview Slides from (SLIDES_PLAN.md: the story packet, Phase 0).
-
-`build_inputs()` writes `.herdr-loop/slides/inputs.md` before each slides update. It holds the milestones, findings
-and claims in the plain words a second model checked for the Explorer (sloop/plain.py), each with its status; the
-claims whose status changed since the last version of the deck, with their exact wording; the project's terms; and
-the Project Brief's big picture and what's coming next. The reporter writes slide text from this file and goes to the
-raw record (CLAIMS.md, results.jsonl, changes.md) only to check an exact number. Where an item has no current plain
-version, the file gives the record's own words and says so."""
+"""Overview Slides story layer (SLIDES_PLAN.md, Phases 0–1):
+- Story packet (`build_inputs()` -> `.herdr-loop/slides/inputs.md`): checked plain words from `plain.json`, claim-status
+  firmness rules, changes since the last version, project terms, story contract, and the Project Brief's big picture.
+- Story contract (`slides/story.md`, copied to `research/slides/story.md` with the deck): stable audience, main point,
+  key findings, spine, running examples, term decisions, out-of-scope boundaries, and slide budget.
+- Storyline (`slides/storyline.json`): headlines-only ghost deck with stable slide ids, evidence links, and concepts,
+  checked for schema, evidence validity, key-finding coverage, and concept teaching order (Python port of SlideSage's
+  `scripts/check-dag.mjs`, MIT, Copyright (c) 2026 Ved Raut; see rules/THIRD_PARTY.md).
+- Narrative critic (`critique_storyline()`): adapted from RehgLab/ArcDeck's outline critic & judge (MIT) plus the
+  pyramid title-only test, checking the headlines-only storyline against `story.md` before HTML is written."""
 from __future__ import annotations
 
+import hashlib
+import json
+import re
 import time
 from pathlib import Path
 
 from . import config as cfg
-from .util import Paths, clip_words, heading_body, jsonl_dicts, load_json, read_text, strip_markers
+from .slides_lint import section_key, section_label
+from .util import Paths, clip_words, heading_body, jsonl_dicts, load_json, objective_file, read_text, save_json, strip_markers
 
 STATUS_USE = [
     ("supported", "State it directly, without making it stronger."),
@@ -22,10 +28,670 @@ STATUS_USE = [
 ]
 TERMS_MAX = 150   # the project's own terms; the built-in core glossary is left out
 
+STORY_HEADINGS = (
+    "Readers",
+    "The audience question",
+    "The main point",
+    "Key findings",
+    "The spine",
+    "Running examples",
+    "Terms",
+    "Keep out of the main story",
+    "Slide budget",
+)
+_SLIDE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+CRITIC_PROMPT = """# Narrative critic (read-only)
+
+You are critiquing the headlines-only storyline for an Overview Slides research deck BEFORE any HTML is written.
+**Do NOT create, modify, or delete any file.** Read only the story contract and storyline provided below.
+
+Evaluate the storyline strictly against the story contract and these five standards:
+1. **Main point & key findings:** Does the storyline clearly deliver the contract's main point and cover every key finding without overlap?
+2. **Section balance & scope:** Is emphasis proportional to the slide budget, and are all out-of-scope / engineering-plumbing items kept out of the main story?
+3. **Narrative flow & transitions:** Does the storyline follow the spine and does each slide motivate the next without abrupt jumps?
+4. **No redundancy or chronological clutter:** Are Progress slides organized by findings (not experiment-by-experiment in time order), with no repeated slides?
+5. **Title-only test:** Read ONLY the slide headlines from Slide 1 to the end (ignoring slide bodies). Does the sequence of headlines tell one clear, persuasive research story?
+
+Reply with ONLY one fenced ```json block:
+```json
+{
+  "decision": "pass",
+  "score": 4.5,
+  "summary": "One concise sentence on whether the storyline is ready.",
+  "title_only_story": "In 2–3 plain sentences, summarize the argument you infer from the headlines alone.",
+  "fixes": [
+    {
+      "priority": 1,
+      "severity": "high",
+      "slide": "slide-id-or-section",
+      "issue": "What breaks the story or violates the contract",
+      "fix": "Concrete edit (reorder, merge, split, cut, or rewrite headline)"
+    }
+  ]
+}
+```
+Set `"decision": "revise"` if there is any high-severity problem (missing key finding, out-of-scope foregrounding, weak/topic-label headlines, broken flow, or score below 4.0); otherwise `"pass"` (`fixes` may be `[]`)."""
+
 
 def inputs_file(repo: Path) -> Path:
     return Paths(repo).slides / "inputs.md"
 
+
+def story_file(repo: Path) -> Path:
+    return Paths(repo).slides / "story.md"
+
+
+def record_story_file(repo: Path) -> Path:
+    return Paths(repo).record / "slides" / "story.md"
+
+
+def story_state_file(repo: Path) -> Path:
+    return Paths(repo).slides / "story-state.json"
+
+
+def storyline_file(repo: Path) -> Path:
+    return Paths(repo).slides / "storyline.json"
+
+
+def read_story(repo: Path) -> str:
+    """Read `.herdr-loop/slides/story.md`, seeding from `research/slides/story.md` if present."""
+    sf = story_file(repo)
+    txt = read_text(sf)
+    if txt.strip():
+        return txt
+    rsf = record_story_file(repo)
+    rtxt = read_text(rsf)
+    if rtxt.strip():
+        try:
+            sf.parent.mkdir(parents=True, exist_ok=True)
+            sf.write_text(rtxt)
+        except OSError:
+            pass
+        return rtxt
+    return ""
+
+
+def parse_story(text: str) -> dict:
+    """Parse `story.md` into fixed sections, missing headings, main point, key finding ids, and term decisions."""
+    raw = str(text or "")
+    sections, missing = {}, []
+    for h in STORY_HEADINGS:
+        body = heading_body(raw, h)
+        sections[h] = body.strip()
+        if not sections[h]:
+            missing.append(h)
+    # Extract explicit finding ids like `f-id` or `finding:id` from Key findings
+    kf_ids = []
+    for m in re.finditer(r"`(?:finding:)?([a-z0-9][a-z0-9_-]{1,60})`", sections.get("Key findings", ""), re.I):
+        fid = m.group(1).strip()
+        if fid and fid not in kf_ids:
+            kf_ids.append(fid)
+    # Parse Terms lines: "- **term** (teach|replace|cut): ..." or "- term — teach: ..."
+    terms = []
+    for ln in sections.get("Terms", "").splitlines():
+        s = re.sub(r"^\s*[-*•]\s*", "", ln).strip()
+        if not s:
+            continue
+        m = re.match(
+            r"^(?:\*\*)?([^:*—–()]+?)(?:\*\*)?\s*(?:\((teach|replace|cut)\)|[:—–-]\s*(teach|replace|cut)\b)?\s*[:—–-]?\s*(.*)$",
+            s,
+            re.I,
+        )
+        if m:
+            term = m.group(1).strip(" `*")
+            policy = (m.group(2) or m.group(3) or "teach").strip().lower()
+            note = m.group(4).strip()
+            if term:
+                terms.append({"term": term, "policy": policy, "note": note})
+    return {
+        "raw": raw,
+        "sections": sections,
+        "missing": missing,
+        "main_point": " ".join(sections.get("The main point", "").split()),
+        "key_findings": kf_ids,
+        "terms": terms,
+        "out_of_scope": sections.get("Keep out of the main story", ""),
+    }
+
+
+def story_problems(text: str) -> list:
+    """Return human-readable problems with a story contract (empty list when valid)."""
+    if not str(text or "").strip():
+        return ["story.md is empty."]
+    parsed = parse_story(text)
+    if parsed["missing"]:
+        return [f"Missing or empty section(s) in story.md: {', '.join(parsed['missing'])}."]
+    return []
+
+
+def story_record_fingerprint(repo: Path) -> dict:
+    """Compact fingerprint of the record elements that justify revising `story.md`:
+    objective text, milestone statuses, and live finding set & statuses."""
+    from .record import record_view
+
+    root = Path(repo)
+    rd = root / cfg.RECORD_DIR
+    obj = " ".join(read_text(objective_file(rd)).split())
+    obj_hash = hashlib.sha1(obj.encode("utf-8")).hexdigest()[:12]
+    rv = record_view(root)
+    ms = {m["id"]: str(m.get("status") or "planned") for m in (rv.get("milestones") or []) if m.get("id")}
+    fds = {
+        fid: str(f.get("status") or "emerging")
+        for fid, f in sorted((rv.get("findings") or {}).items())
+        if isinstance(f, dict) and not f.get("dropped")
+    }
+    return {"objective": obj_hash, "milestones": ms, "findings": fds}
+
+
+def story_needs_revision(repo: Path, rebuild: bool = False) -> tuple:
+    """Whether `story.md` should be written or revised: (needs_bool, plain_reason)."""
+    root = Path(repo)
+    cur_story = read_story(root)
+    if not cur_story.strip():
+        return True, "no story contract exists yet"
+    st = load_json(story_state_file(root), {}) or {}
+    if rebuild and not st.get("human_edited"):
+        return True, "full regeneration requested"
+    fp = story_record_fingerprint(root)
+    prev_fp = st.get("fingerprint") if isinstance(st.get("fingerprint"), dict) else None
+    if not prev_fp:
+        if st.get("human_edited"):
+            return False, "keeping the human-edited story contract"
+        return True, "story contract hasn't been synced to the record yet"
+    changed = []
+    if prev_fp.get("objective") != fp["objective"]:
+        changed.append("scientific objective changed")
+    if prev_fp.get("milestones") != fp["milestones"]:
+        changed.append("milestone status changed")
+    if prev_fp.get("findings") != fp["findings"]:
+        changed.append("findings changed")
+    if changed:
+        return True, "; ".join(changed)
+    if st.get("human_edited"):
+        return False, "keeping the human-edited story contract"
+    return False, "objective, milestone statuses, and findings are unchanged; reusing story.md"
+
+
+def record_story_state(repo: Path, human_edited: bool = False) -> dict:
+    """Save the current record fingerprint (and whether the human edited `story.md`)."""
+    root = Path(repo)
+    sf = story_state_file(root)
+    sf.parent.mkdir(parents=True, exist_ok=True)
+    prev = load_json(sf, {}) or {}
+    state = {
+        "fingerprint": story_record_fingerprint(root),
+        "t": time.time(),
+        "human_edited": bool(human_edited or prev.get("human_edited")),
+    }
+    if human_edited:
+        state["edited_t"] = time.time()
+    elif prev.get("edited_t"):
+        state["edited_t"] = prev["edited_t"]
+    save_json(sf, state)
+    return state
+
+
+def write_story(repo: Path, text: str, human_edited: bool = False, strict: bool = False) -> Path:
+    """Save `slides/story.md` and update `story-state.json`."""
+    clean = str(text or "").strip()
+    if strict:
+        probs = story_problems(clean)
+        if probs:
+            raise ValueError(" ".join(probs))
+    sf = story_file(repo)
+    sf.parent.mkdir(parents=True, exist_ok=True)
+    sf.write_text(clean + "\n")
+    record_story_state(repo, human_edited=human_edited)
+    return sf
+
+
+# ─────────────────────────────── storyline (ghost deck) ───────────────────────────────
+
+def load_storyline(repo: Path, v: int = 0) -> dict:
+    """Load `slides/storyline.json` (or `versions/vNNN.storyline.json` if `v` > 0). Returns {} if missing/invalid."""
+    p = Paths(repo)
+    if v:
+        f = p.slides / "versions" / f"v{int(v):03d}.storyline.json"
+        if f.exists():
+            d = load_json(f, {})
+            return d if isinstance(d, dict) else {}
+    d = load_json(storyline_file(repo), {})
+    return d if isinstance(d, dict) else {}
+
+
+def save_storyline(repo: Path, data: dict) -> Path:
+    f = storyline_file(repo)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    save_json(f, data if isinstance(data, dict) else {})
+    return f
+
+
+def parse_storyline_json(text: str) -> dict:
+    """Extract a storyline JSON dict from raw text or fenced ```storyline / ```json blocks."""
+    raw = str(text or "")
+    cands = re.findall(r"```(?:storyline|json)\s*\n(.*?)\n\s*```", raw, re.S | re.I)
+    for cand in [*reversed(cands), raw]:
+        try:
+            d = json.loads(cand)
+        except ValueError:
+            continue
+        if isinstance(d, dict) and isinstance(d.get("slides"), list):
+            return d
+    return {}
+
+
+def extract_story_and_storyline(raw: str) -> tuple:
+    """Extract (story_md, storyline_dict) from a standalone model reply with ```story and ```storyline/```json blocks."""
+    txt = str(raw or "")
+    story_md = ""
+    sm = re.search(r"```(?:story|story\.md)\s*\n(.*?)\n\s*```", txt, re.S | re.I)
+    if sm:
+        story_md = sm.group(1).strip()
+    else:
+        mm = re.search(r"```(?:markdown|md)\s*\n(.*?)\n\s*```", txt, re.S | re.I)
+        if mm and "## The main point" in mm.group(1):
+            story_md = mm.group(1).strip()
+    storyline = parse_storyline_json(txt)
+    return story_md, storyline
+
+
+def concept_order_problems(storyline: dict) -> list:
+    """Verify concept prerequisites are acyclic AND every non-assumed concept is taught before or on the slide
+    that depends on or uses it. Python port of SlideSage's `scripts/check-dag.mjs` (MIT, Ved Raut) extended to `uses`."""
+    if not isinstance(storyline, dict):
+        return []
+    concepts = storyline.get("concepts") or []
+    slides = storyline.get("slides") or []
+    if not concepts:
+        return []
+
+    problems = []
+    prereq = {}
+    assumed = set()
+    skip_teach = set()
+    for c in concepts:
+        if not isinstance(c, dict):
+            continue
+        cid = str(c.get("id") or "").strip()
+        if not cid:
+            continue
+        needs = c.get("needs") if c.get("needs") is not None else (c.get("prerequisites") or [])
+        prereq[cid] = [str(x).strip() for x in (needs or []) if str(x).strip()]
+        if c.get("assumed"):
+            assumed.add(cid)
+        if str(c.get("policy") or "teach").strip().lower() in ("replace", "cut"):
+            skip_teach.add(cid)
+
+    # 1) Cycle detection & unknown prerequisite check (3-color DFS, matching SlideSage's check-dag.mjs)
+    WHITE, GRAY, BLACK = 0, 1, 2
+    color = {k: WHITE for k in prereq}
+    cycles = []
+
+    def dfs(u: str, path: list) -> bool:
+        color[u] = GRAY
+        for v in prereq.get(u, []):
+            if v not in prereq:
+                problems.append(f'Concept "{u}" lists unknown prerequisite "{v}".')
+                continue
+            if color[v] == GRAY:
+                cycles.append(" → ".join([*path, u, v]))
+                return True
+            if color[v] == WHITE and dfs(v, [*path, u]):
+                return True
+        color[u] = BLACK
+        return False
+
+    for k in list(prereq):
+        if color[k] == WHITE:
+            dfs(k, [])
+    for cyc in cycles:
+        problems.append(f"Concept prerequisite cycle: {cyc}.")
+
+    # 2) Teaching order: prerequisites taught before or on the slide teaching their dependent
+    first_taught = {}
+    for idx, s in enumerate(slides):
+        if not isinstance(s, dict):
+            continue
+        for c in s.get("teaches") or []:
+            cs = str(c).strip()
+            if cs and cs not in first_taught:
+                first_taught[cs] = idx
+
+    for cid, needs in prereq.items():
+        if cid not in first_taught:
+            continue
+        for p in needs:
+            if p in assumed or p in skip_teach:
+                continue
+            if p not in first_taught:
+                problems.append(
+                    f'Concept "{cid}" (slide {first_taught[cid] + 1}) needs "{p}", which is never taught '
+                    '(teach it earlier or mark it "assumed": true).'
+                )
+            elif first_taught[p] > first_taught[cid]:
+                problems.append(
+                    f'Concept "{p}" is taught (slide {first_taught[p] + 1}) AFTER "{cid}" '
+                    f'(slide {first_taught[cid] + 1}) which needs it.'
+                )
+
+    # 3) Uses order: no slide uses a declared non-assumed concept before the slide that teaches it
+    for idx, s in enumerate(slides):
+        if not isinstance(s, dict):
+            continue
+        sid = str(s.get("id") or f"slide-{idx + 1}")
+        for u in s.get("uses") or []:
+            us = str(u).strip()
+            if not us or us in assumed or us in skip_teach:
+                continue
+            if us not in first_taught:
+                problems.append(
+                    f'Slide {idx + 1} ("{sid}") uses concept "{us}", which is never taught '
+                    '(teach it on an earlier slide or mark it "assumed": true).'
+                )
+            elif first_taught[us] > idx:
+                problems.append(
+                    f'Slide {idx + 1} ("{sid}") uses concept "{us}" before slide {first_taught[us] + 1} teaches it.'
+                )
+    return problems
+
+
+def _check_evidence_ref(ref: str, live_findings: set, live_claims: set, retracted_claims: set,
+                        live_results: set, milestones: set) -> tuple:
+    """Validate one evidence reference string. Returns (level, message) where level is '', 'error', or 'warning'."""
+    s = str(ref or "").strip()
+    if not s:
+        return "", ""
+    if ":" in s:
+        kind, ident = s.split(":", 1)
+        kind, ident = kind.strip().lower(), ident.strip()
+        if kind == "finding":
+            return ("", "") if ident in live_findings else ("error", f'unknown finding "{ident}"')
+        if kind == "claim":
+            if ident in live_claims:
+                return "", ""
+            if ident in retracted_claims:
+                return "warning", f'retracted claim "{ident}" (mention only to explain a retraction)'
+            return "error", f'unknown claim "{ident}"'
+        if kind == "result":
+            return ("", "") if ident in live_results else ("error", f'unknown result "{ident}"')
+        if kind == "milestone":
+            return ("", "") if ident in milestones else ("error", f'unknown milestone "{ident}"')
+    # Bare id fallback
+    if s in live_findings or s in live_claims or s in live_results or s in milestones:
+        return "", ""
+    if s in retracted_claims:
+        return "warning", f'retracted claim "{s}" (mention only to explain a retraction)'
+    return "error", f'unknown evidence "{s}"'
+
+
+def check_storyline(storyline: dict, rv: dict = None, results: list = None, story_text: str = "") -> dict:
+    """Validate `storyline.json` schema, teaching order, evidence links, and key-finding coverage.
+    Returns {"ok": bool, "errors": [...], "warnings": [...]}."""
+    errors, warnings = [], []
+    if not isinstance(storyline, dict) or not storyline:
+        return {"ok": False, "errors": ["Storyline is missing or not valid JSON."], "warnings": []}
+
+    if not str(storyline.get("main_point") or "").strip():
+        errors.append('Storyline is missing a non-empty "main_point".')
+
+    slides = storyline.get("slides")
+    if not isinstance(slides, list) or not slides:
+        errors.append('Storyline has no "slides" list.')
+        return {"ok": False, "errors": errors, "warnings": warnings}
+
+    seen_ids = set()
+    covered_findings = set()
+    live_findings, live_claims, retracted_claims, milestones = set(), set(), set(), set()
+    if isinstance(rv, dict):
+        for fid, f in (rv.get("findings") or {}).items():
+            if isinstance(f, dict) and not f.get("dropped"):
+                live_findings.add(str(fid))
+        for cid, c in (rv.get("claims") or {}).items():
+            if isinstance(c, dict):
+                if c.get("status") == "retracted":
+                    retracted_claims.add(str(cid))
+                else:
+                    live_claims.add(str(cid))
+        for m in rv.get("milestones") or []:
+            if isinstance(m, dict) and m.get("id"):
+                milestones.add(str(m["id"]))
+    live_results = {str(r.get("id")) for r in (results or []) if isinstance(r, dict) and r.get("id")}
+    check_ev = isinstance(rv, dict) and bool(rv.get("on"))
+
+    for idx, s in enumerate(slides, 1):
+        if not isinstance(s, dict):
+            errors.append(f"Slide {idx} is not an object.")
+            continue
+        sid = str(s.get("id") or "").strip()
+        if not sid:
+            errors.append(f"Slide {idx} is missing an \"id\".")
+        elif not _SLIDE_ID_RE.match(sid):
+            errors.append(f'Slide {idx} id "{sid}" should be a short lowercase slug (letters, digits, dashes).')
+        elif sid in seen_ids:
+            errors.append(f'Duplicate slide id "{sid}" at slide {idx}.')
+        else:
+            seen_ids.add(sid)
+
+        sec = section_key(str(s.get("section") or ""))
+        if not sec:
+            errors.append(f'Slide {idx} ("{sid or idx}") is missing a valid "section".')
+        headline = str(s.get("headline") or "").strip()
+        if not headline:
+            errors.append(f'Slide {idx} ("{sid or idx}") is missing a "headline".')
+
+        # Track finding coverage from id, beat, and evidence
+        for tok in (sid, str(s.get("beat") or "")):
+            for fid in live_findings:
+                if fid == tok or tok.endswith(":" + fid) or tok == "f-" + fid:
+                    covered_findings.add(fid)
+
+        if check_ev:
+            for ref in s.get("evidence") or []:
+                lvl, msg = _check_evidence_ref(ref, live_findings, live_claims, retracted_claims, live_results, milestones)
+                if lvl == "error":
+                    errors.append(f'Slide {idx} ("{sid or headline[:40]}") cites {msg}.')
+                elif lvl == "warning":
+                    warnings.append(f'Slide {idx} ("{sid or headline[:40]}") cites {msg}.')
+                rs = str(ref or "").strip()
+                if rs.startswith("finding:"):
+                    covered_findings.add(rs.split(":", 1)[1].strip())
+                elif rs in live_findings:
+                    covered_findings.add(rs)
+            for num in s.get("numbers") or []:
+                if not isinstance(num, dict):
+                    continue
+                src = str(num.get("src") or "").strip()
+                if src:
+                    lvl, msg = _check_evidence_ref(src, live_findings, live_claims, retracted_claims, live_results, milestones)
+                    if lvl == "error":
+                        errors.append(f'Slide {idx} ("{sid or headline[:40]}") number "{num.get("text", "")}" cites {msg}.')
+                    elif lvl == "warning":
+                        warnings.append(f'Slide {idx} ("{sid or headline[:40]}") number "{num.get("text", "")}" cites {msg}.')
+
+    # Concept DAG & teaching order
+    errors.extend(concept_order_problems(storyline))
+
+    # Key findings coverage: every finding named in story.md's Key findings must have a slide
+    if story_text and live_findings:
+        kf_ids = [fid for fid in parse_story(story_text)["key_findings"] if fid in live_findings]
+        for fid in kf_ids:
+            if fid not in covered_findings:
+                errors.append(f'Key finding "{fid}" from story.md has no slide in storyline.json.')
+
+    return {"ok": len(errors) == 0, "errors": errors, "warnings": warnings}
+
+
+def storyline_structure_signature(storyline: dict) -> list:
+    """Structure fingerprint for deciding whether the narrative critic needs to run on a routine update."""
+    if not isinstance(storyline, dict):
+        return []
+    out = []
+    for s in storyline.get("slides") or []:
+        if isinstance(s, dict):
+            out.append((
+                str(s.get("id") or "").strip(),
+                section_key(str(s.get("section") or "")),
+                " ".join(str(s.get("headline") or "").split()),
+            ))
+    return out
+
+
+def storyline_structure_changed(old_sl: dict, new_sl: dict) -> bool:
+    """True when slides were added, removed, reordered, moved across sections, or had a headline change."""
+    if not old_sl or not isinstance(old_sl, dict) or not old_sl.get("slides"):
+        return True
+    return storyline_structure_signature(old_sl) != storyline_structure_signature(new_sl)
+
+
+def storyline_summary_text(storyline: dict) -> str:
+    """Compact headlines-only rendering of `storyline.json` for the narrative critic (a few hundred words)."""
+    if not isinstance(storyline, dict) or not storyline.get("slides"):
+        return ""
+    L = []
+    mp = str(storyline.get("main_point") or "").strip()
+    if mp:
+        L += [f"Main point: {mp}", ""]
+    concepts = storyline.get("concepts") or []
+    if concepts:
+        cparts = []
+        for c in concepts:
+            if not isinstance(c, dict) or not c.get("id"):
+                continue
+            pol = "assumed" if c.get("assumed") else str(c.get("policy") or "teach")
+            needs = ", ".join(c.get("needs") or c.get("prerequisites") or [])
+            cparts.append(f"{c['id']} ({pol}" + (f"; needs {needs}" if needs else "") + ")")
+        if cparts:
+            L += ["Concepts: " + "; ".join(cparts), ""]
+    L.append("Slides:")
+    for idx, s in enumerate(storyline.get("slides") or [], 1):
+        if not isinstance(s, dict):
+            continue
+        sec = section_label(str(s.get("section") or "")) or "Other"
+        kind = str(s.get("kind") or "content")
+        sid = str(s.get("id") or f"slide-{idx}")
+        head = str(s.get("headline") or "(untitled)")
+        sub = str(s.get("sub") or "").strip()
+        meta = []
+        if s.get("beat"):
+            meta.append(f"beat={s['beat']}")
+        if s.get("teaches"):
+            meta.append("teaches=" + ",".join(str(x) for x in s["teaches"]))
+        if s.get("uses"):
+            meta.append("uses=" + ",".join(str(x) for x in s["uses"]))
+        if s.get("evidence"):
+            meta.append("evidence=" + ",".join(str(x) for x in s["evidence"]))
+        L.append(f"{idx}. [{sid} · {sec} · {kind}] {head}" + (f" — {sub}" if sub else "")
+                 + (f" ({'; '.join(meta)})" if meta else ""))
+    return "\n".join(L)
+
+
+def _critic_json_block(text: str) -> dict:
+    for cand in [*reversed(re.findall(r"```(?:json)?\s*\n(.*?)\n\s*```", text or "", re.S)), text or ""]:
+        try:
+            d = json.loads(cand)
+        except ValueError:
+            continue
+        if isinstance(d, dict):
+            return d
+    return {}
+
+
+def critique_storyline(
+    repo: Path,
+    story_text: str,
+    storyline: dict,
+    reviewer: dict,
+    story_checks: dict = None,
+    env=None,
+    on_proc=None,
+    is_stopped=None,
+    call=None,
+) -> tuple:
+    """Run the headlines-only narrative critic against `story.md` and `storyline.json`.
+    Returns (critic_dict_or_None, error_str)."""
+    from .briefing import _cli_command, _guarded, run_readonly
+
+    root = Path(repo)
+    if not reviewer or not reviewer.get("ok") or not isinstance(storyline, dict) or not storyline.get("slides"):
+        return None, ""
+    checks_lines = []
+    if isinstance(story_checks, dict):
+        if story_checks.get("errors"):
+            checks_lines += ["## Automatic storyline errors (must fix)", *(f"- {e}" for e in story_checks["errors"][:15]), ""]
+        if story_checks.get("warnings"):
+            checks_lines += ["## Automatic storyline warnings", *(f"- {w}" for w in story_checks["warnings"][:10]), ""]
+    prompt = "\n".join([
+        CRITIC_PROMPT,
+        "",
+        "## Story contract (`story.md`)",
+        (story_text or "(no story contract yet)").strip()[:12000],
+        "",
+        "## Headlines-only storyline (`storyline.json`)",
+        storyline_summary_text(storyline)[:18000],
+        "",
+        *checks_lines,
+    ])
+    if call is not None:
+        raw, err = call(reviewer, prompt, root, env, on_proc, is_stopped, "Critiquing the storyline")
+        parsed = raw if isinstance(raw, dict) else _critic_json_block(str(raw or ""))
+    else:
+        cmd = _guarded(_cli_command(reviewer["kind"], reviewer.get("args") or [], prompt, root), root)
+        text, err = run_readonly(reviewer, cmd, root, env, on_proc, is_stopped, "Critiquing the storyline")
+        parsed = _critic_json_block(text)
+    if err or not parsed:
+        return None, err or "The narrative critic didn't return structured JSON."
+    fixes = []
+    for it in (parsed.get("fixes") or [])[:12]:
+        if isinstance(it, dict) and (it.get("issue") or it.get("fix")):
+            fixes.append({
+                "priority": int(it.get("priority") or (len(fixes) + 1)),
+                "severity": str(it.get("severity") or "medium").strip().lower(),
+                "slide": " ".join(str(it.get("slide") or "Storyline").split())[:100],
+                "issue": " ".join(str(it.get("issue") or "").split())[:320],
+                "fix": " ".join(str(it.get("fix") or "").split())[:320],
+            })
+    dec = str(parsed.get("decision") or "").strip().lower()
+    if dec not in ("pass", "revise"):
+        has_high = any(f["severity"] == "high" for f in fixes)
+        dec = "revise" if has_high else "pass"
+    critic = {
+        "decision": dec,
+        "pass": dec == "pass",
+        "score": parsed.get("score"),
+        "summary": " ".join(str(parsed.get("summary") or "").split())[:400],
+        "title_only_story": " ".join(str(parsed.get("title_only_story") or "").split())[:600],
+        "fixes": fixes,
+        "reviewer": reviewer["name"],
+    }
+    return critic, ""
+
+
+def format_critic_feedback(critic: dict = None, story_checks: dict = None) -> str:
+    """Format storyline code checks and narrative critic fixes for the reporter."""
+    L = []
+    errs = (story_checks or {}).get("errors") or []
+    warns = (story_checks or {}).get("warnings") or []
+    if errs:
+        L += ["## Storyline checks to fix before writing HTML", *(f"- {e}" for e in errs[:12]), ""]
+    if warns:
+        L += ["## Storyline notes", *(f"- {w}" for w in warns[:6]), ""]
+    if isinstance(critic, dict) and (not critic.get("pass") or critic.get("fixes")):
+        L.append("## Narrative critic feedback on your storyline")
+        if critic.get("summary"):
+            L.append(f"Overall ({critic.get('decision', 'revise')}): {critic['summary']}")
+        if critic.get("title_only_story"):
+            L.append(f"What a reader inferred from headlines alone: “{critic['title_only_story']}”")
+        for f in (critic.get("fixes") or [])[:10]:
+            sev = f"[{f.get('severity', 'medium')}] " if f.get("severity") else ""
+            L.append(f"- {sev}**{f.get('slide', 'Storyline')}:** {f.get('issue', '')}"
+                     + (f" -> *Fix:* {f['fix']}" if f.get("fix") else ""))
+        L.append("Update `storyline.json` as you fix these points, and build the HTML deck to match the fixed storyline.")
+        L.append("")
+    return "\n".join(L).strip()
+
+
+# ─────────────────────────────── story packet (inputs.md) ───────────────────────────────
 
 def _plain_items(repo: Path, rv: dict) -> dict:
     """The Explorer's plain versions that are still current for their record text, by key (ms:/fd:/cl: + id)."""
@@ -124,6 +790,12 @@ def _build(repo: Path, since: float) -> Path:
          "Retracted claims are left out of this file. Mention one only to explain a retraction that changed what the "
          "project believes.", ""]
 
+    story_txt = read_story(repo).strip()
+    if story_txt:
+        L += ["## The story contract (slides/story.md)", "",
+              "Follow this contract unless a revision was requested. If the human edited it, their wording wins.", "",
+              story_txt, ""]
+
     L += ["## What changed since the last version of the deck", ""]
     if not since:
         L += ["This is the first version of the deck.", ""]
@@ -195,6 +867,17 @@ def _build(repo: Path, since: float) -> Path:
     if unlinked:
         L += ["### Claims not tied to a milestone", *unlinked, ""]
 
+    # Active workstreams in plain outcome terms for Upcoming Work
+    active_sg = [sg for sg in (rv.get("subgoals") or {}).values() if isinstance(sg, dict) and sg.get("status") == "active"]
+    if active_sg:
+        L += ["## Active work right now (in plain outcome terms)", ""]
+        for sg in active_sg:
+            title = _one(sg.get("title") or sg.get("workstream") or "Active work", 140)
+            summ = _one(sg.get("summary") or "", 300)
+            ms_tag = f" ({sg['milestone']})" if sg.get("milestone") else ""
+            L.append(f"- **{title}**{ms_tag}" + (f": {summ}" if summ else ""))
+        L.append("")
+
     terms = [t for t in (glossary_view(repo).get("terms") or []) if t.get("source") != "core"][:TERMS_MAX]
     if terms:
         L += ["## The project's terms", "",
@@ -230,9 +913,9 @@ def inputs_note(repo: Path, f: Path) -> str:
         rel = Path(f).relative_to(Path(repo))
     except ValueError:
         rel = Path(f)
-    return (f"- `{rel}`: **start here.** The milestones, findings and claims in checked plain words, with each "
-            "claim's status and how firmly a slide may state it, what changed since the last deck, the project's "
-            "terms, and the big picture. Write the slides' words from it.")
+    return (f"- `{rel}`: **start here.** The story contract, milestones, findings and claims in checked plain words, "
+            "with each claim's status and how firmly a slide may state it, what changed since the last deck, active "
+            "work in outcome terms, the project's terms, and the big picture. Write the slides' words from it.")
 
 
 def read_inputs(repo: Path) -> str:

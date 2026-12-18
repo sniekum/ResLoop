@@ -1273,7 +1273,12 @@ def unit(code: Path) -> None:
                                  "summary": "Needs clearer takeaway.", "issues": [{"slide": "Deck", "problem": "Vague", "fix": "Add numbers"}]}, "")
                     return ({"pass": True, "clarity": 5, "narrative": 5, "accurate": True, "summary": "Clear and accurate.", "issues": []}, "")
 
-                res_sr = H.generate_slides(sr_repo, rebuild=True, call=fake_sl_call)
+                orig_ss = cfg_mod.SLIDES_STORY
+                try:
+                    cfg_mod.SLIDES_STORY = False
+                    res_sr = H.generate_slides(sr_repo, rebuild=True, call=fake_sl_call)
+                finally:
+                    cfg_mod.SLIDES_STORY = orig_ss
                 sv_sr = H.slides_view(sr_repo)
                 check(res_sr["ok"] and res_sr["sent_back"] == 1 and res_sr["review"]["pass"] is True
                       and res_sr["review"]["rounds"] == 2
@@ -1288,6 +1293,132 @@ def unit(code: Path) -> None:
                       and "lint" in sv_sr["versions"][0],
                       "standalone slides: the reporter starts from inputs.md, gets the whole kit, revises a draft read "
                       "from disk (removed afterwards), and the version keeps the automatic checks")
+
+                # Phase 1: story contract, storyline checks (teaching order + evidence + findings), critic, and unified pipeline
+                st_repo = Path(tempfile.mkdtemp(prefix="sloop-story-"))
+                try:
+                    (st_repo / "research").mkdir()
+                    (st_repo / "research" / "OBJECTIVE.md").write_text("# Scientific objective\n## Question\nDoes X beat Y?\n")
+                    (st_repo / "research" / "MILESTONES.md").write_text(MILESTONES)
+                    (st_repo / "research" / "claims.jsonl").write_text(
+                        json.dumps({"id": "c-good", "milestone": "M1", "statement": "X reaches 90% vs 80%.", "status": "supported", "evidence": [], "history": []}) + "\n"
+                        + json.dumps({"id": "c-ret", "milestone": "M1", "statement": "Old claim.", "status": "retracted", "evidence": [], "history": []}) + "\n"
+                    )
+                    (st_repo / "research" / "findings.jsonl").write_text(
+                        json.dumps({"id": "f-main", "milestone": "M1", "statement": "X beats Y by 10 points.", "why": "Settles M1.", "claims": ["c-good"], "dropped": False}) + "\n"
+                    )
+                    (st_repo / H.LOOP).mkdir(parents=True, exist_ok=True)
+                    (st_repo / H.RESULTS_FILE).write_text(json.dumps({"id": "exp-1", "metrics": {"acc": 0.9}}) + "\n")
+
+                    good_story = (
+                        "# Story contract\n\n"
+                        "## Readers\n- Operator and newcomer (assumed: basic accuracy).\n\n"
+                        "## The audience question\nDoes X beat Y?\n\n"
+                        "## The main point\nX beats Y by 10 points on held-out data.\n\n"
+                        "## Key findings\n- `f-main`: X beats Y by 10 points.\n\n"
+                        "## The spine\n- Once upon a time: Y was the bar.\n- Until finally: X wins.\n\n"
+                        "## Running examples\n- Example A.\n\n"
+                        "## Terms\n- **held-out** (teach): data kept aside during training.\n"
+                        "- **latency** (replace): response time.\n\n"
+                        "## Keep out of the main story\n- Internal script flags.\n\n"
+                        "## Slide budget\n- Main: 1, Progress: 1.\n"
+                    )
+                    check(H.story_problems(good_story) == []
+                          and H.parse_story(good_story)["key_findings"] == ["f-main"]
+                          and len(H.parse_story(good_story)["terms"]) == 2,
+                          "story.md parser reads fixed headings, key finding ids, and per-term policies")
+                    check(bool(H.story_problems("## Readers\nOnly one section.")),
+                          "story_problems flags missing required story contract headings")
+
+                    # story_needs_revision triggers only when objective/milestones/findings change, and respects human edits
+                    need0, _ = H.story_needs_revision(st_repo)
+                    H.write_story(st_repo, good_story, human_edited=False)
+                    need1, _ = H.story_needs_revision(st_repo)
+                    need1_reb, _ = H.story_needs_revision(st_repo, rebuild=True)
+                    H.write_story(st_repo, good_story, human_edited=True)
+                    need_human_reb, _ = H.story_needs_revision(st_repo, rebuild=True)
+                    (st_repo / "research" / "OBJECTIVE.md").write_text("# Scientific objective\n## Question\nDoes X beat Z?\n")
+                    need_obj_chg, r_obj = H.story_needs_revision(st_repo)
+                    check(need0 is True and need1 is False and need1_reb is True
+                          and need_human_reb is False and need_obj_chg is True and "objective" in r_obj,
+                          f"story_needs_revision reuses unchanged contracts, preserves human edits, and triggers on record changes ({need0},{need1},{need1_reb},{need_human_reb},{need_obj_chg})")
+
+                    # Teaching-order check (Python port of SlideSage check-dag.mjs) + uses + evidence + key findings
+                    bad_dag = {
+                        "main_point": "X beats Y.",
+                        "concepts": [
+                            {"id": "a", "needs": ["b"]},
+                            {"id": "b", "needs": ["a"]},
+                            {"id": "c", "needs": ["unknown-p"]},
+                            {"id": "late", "needs": []},
+                        ],
+                        "slides": [
+                            {"id": "s1", "section": "main", "headline": "Intro", "teaches": ["c"], "uses": ["late"], "evidence": ["claim:does-not-exist"]},
+                            {"id": "s2", "section": "progress", "headline": "Result", "teaches": ["late"], "uses": [], "evidence": ["claim:c-ret"]},
+                        ],
+                    }
+                    rv_st = H.record_view(st_repo)
+                    res_st = H.jsonl_dicts(st_repo / H.RESULTS_FILE)
+                    chk_bad = H.check_storyline(bad_dag, rv=rv_st, results=res_st, story_text=good_story)
+                    errs_joined = " | ".join(chk_bad["errors"])
+                    check(not chk_bad["ok"] and "cycle" in errs_joined and "unknown prerequisite" in errs_joined
+                          and "before slide 2 teaches it" in errs_joined and "unknown claim" in errs_joined
+                          and 'Key finding "f-main"' in errs_joined and len(chk_bad["warnings"]) == 1,
+                          f"check_storyline catches cycles, unknown prereqs, early uses, unknown evidence, missing key findings, and warns on retracted claims ({chk_bad})")
+
+                    good_sl = {
+                        "main_point": "X beats Y by 10 points.",
+                        "concepts": [
+                            {"id": "base", "needs": [], "assumed": True, "policy": "teach"},
+                            {"id": "held-out", "needs": ["base"], "assumed": False, "policy": "teach"},
+                        ],
+                        "slides": [
+                            {"id": "cover", "section": "main", "kind": "cover", "headline": "Does X beat Y?", "teaches": ["held-out"], "uses": ["base"], "evidence": []},
+                            {"id": "f-main", "section": "progress", "kind": "content", "headline": "X beats Y by 10 points", "teaches": [], "uses": ["held-out"],
+                             "evidence": ["finding:f-main", "claim:c-good", "result:exp-1"],
+                             "numbers": [{"text": "90%", "vs": "80%", "src": "claim:c-good"}]},
+                        ],
+                    }
+                    chk_good = H.check_storyline(good_sl, rv=rv_st, results=res_st, story_text=good_story)
+                    check(chk_good["ok"] and not chk_good["errors"] and not chk_good["warnings"],
+                          f"check_storyline passes a valid acyclic storyline covering all key findings and live evidence ({chk_good})")
+
+                    # Two-stage standalone pipeline (storyline -> critic -> HTML -> review) + routine update critic gating
+                    p1_calls = []
+
+                    def fake_p1_call(model, prompt, r, env, on_proc, is_stopped, what):
+                        if "# Overview Slides storyline (read-only)" in prompt:
+                            p1_calls.append("storyline")
+                            return ("```story\n" + good_story + "```\n```storyline\n" + json.dumps(good_sl) + "\n```", "")
+                        if "# Narrative critic (read-only)" in prompt:
+                            p1_calls.append("critic")
+                            return ({"decision": "pass", "score": 4.7, "summary": "Coherent arc.", "title_only_story": "X beats Y by 10 points.", "fixes": []}, "")
+                        if "# Slides review (read-only)" in prompt:
+                            p1_calls.append("review")
+                            return ({"pass": True, "clarity": 5, "narrative": 5, "accurate": True, "summary": "Great.", "issues": []}, "")
+                        p1_calls.append("html")
+                        bump_txt = "v2 body" if "v1" in prompt else "v1 body"
+                        return (
+                            '<section class="slide cover" data-section="main" data-slide-id="cover"><h1>Does X beat Y?</h1></section>\n'
+                            f'<section class="slide" data-section="progress" data-slide-id="f-main"><h2>X beats Y by 10 points</h2><p>{bump_txt}</p></section>',
+                            "",
+                        )
+
+                    # Fresh Regenerate: must run storyline -> critic -> html -> review
+                    r_p1 = H.generate_slides(st_repo, rebuild=True, call=fake_p1_call)
+                    check(r_p1["ok"] and p1_calls == ["storyline", "critic", "html", "review"]
+                          and (st_repo / H.LOOP / "slides" / "story.md").exists()
+                          and (st_repo / H.LOOP / "slides" / "storyline.json").exists()
+                          and (st_repo / H.LOOP / "slides" / "versions" / "v001.storyline.json").exists()
+                          and (r_p1.get("critic") or {}).get("decision") == "pass",
+                          f"Phase 1 Regenerate runs two-stage storyline -> critic -> html -> review and saves story artifacts ({p1_calls})")
+                    # Routine update with unchanged storyline structure: must skip storyline turn AND skip critic!
+                    p1_calls.clear()
+                    r_p1_routine = H.generate_slides(st_repo, request="Clarify one bullet", rebuild=False, call=fake_p1_call)
+                    check(r_p1_routine["ok"] and p1_calls == ["html", "review"],
+                          f"routine slides update with unchanged storyline structure runs one writer turn and skips narrative critic ({p1_calls})")
+                finally:
+                    shutil.rmtree(st_repo, ignore_errors=True)
             finally:
                 shutil.rmtree(sr_repo, ignore_errors=True)
 
@@ -1929,8 +2060,11 @@ def run_with_record(tmp: Path, code: Path, py: str) -> None:
     check(len(starts) == 1 and "agy" in starts[0]["args"], "the reporter is one agent, of the configured kind")
     check(text(rd / "slides" / "deck.html").startswith('<section class="slide cover"')
           and "research/slides/deck.html" in r.git("log", "--name-only", "--format=", "--", "research/slides")
-          and (p / ".herdr-loop" / "slides" / "versions" / "v001.html").exists(),
-          "the deck is HTML, with its versions, and it's committed with the record")
+          and "research/slides/story.md" in r.git("log", "--name-only", "--format=", "--", "research/slides")
+          and (p / ".herdr-loop" / "slides" / "storyline.json").exists()
+          and (p / ".herdr-loop" / "slides" / "versions" / "v001.html").exists()
+          and (p / ".herdr-loop" / "slides" / "versions" / "v001.storyline.json").exists(),
+          "the deck and story contract are committed with the record, with versioned HTML and storylines")
     check(any(e.get("kind") == "slides" for e in jsonl(p / ".herdr-loop" / "feed.jsonl")), "the feed has the slides")
     fixes = [c for c in r.calls() if c.get("event") == "record_fix"]
     coder_fixes = [c for c in fixes if c["who"] == "t1-coder"]

@@ -21,6 +21,8 @@ These files are the judgment part of the agents' rulebook: how they write for yo
 | `claims.md` | What counts as a claim, curbing evidence clutter, and separating proposer from certifier (project record only) |
 | `milestones.md` | How the planner treats milestones and ties findings to `"Done when"` criteria (project record only) |
 | `objective-and-milestones.md` | How to write the scientific objective (including running examples) and milestones (project record only) |
-| `reporter.md` | How the reporter builds the deck: a research story in categories with dividers, about 12–18 slides early on and 20–32 for a mature project, plus an optional Appendix (in the reporter's task card) |
+| `reporter.md` | How the reporter builds the deck: findings-based story in categories with dividers, about 12–18 slides early on and 20–32 for a mature project, plus an optional Appendix (in the reporter's task card) |
+| `slides-story.md` | How the reporter writes the story contract (`story.md`) and headlines-only storyline (`storyline.json`) before HTML |
 | `slides-kit.html` | The slides' building blocks (including `.poe`/`.surprise` and `.traj`), styled by `web/deck.css` |
+| `THIRD_PARTY.md` | Licenses, copyrights, and adaptations for upstream skills and code used in the slides rules and checks |
 | `setup.md` | How the model in the app's objective-and-milestones editor helps you set them up or change them |

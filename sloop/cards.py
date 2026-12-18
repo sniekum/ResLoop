@@ -11,7 +11,7 @@ from .prompts import marker_lines, rules_dir
 from .record import placed_claims
 from .slides_feed import format_slides_review_feedback
 from .slides_lint import format_lint_feedback, lint_deck
-from .slides_story import inputs_file
+from .slides_story import inputs_file, story_file, storyline_file
 from .storage import disk_notice_for_agent, repo_prior_work
 from .util import Agent, clip_words, jsonl_dicts, mtime, objective_file, read_marker, read_text
 
@@ -513,10 +513,74 @@ class CardsMixin:
         ]
         return "\n".join(L) + "\n"
 
-    def reporter_card(self, a: Agent, fresh: bool, requests: list, out: Path, rebuild: bool = False,
-                      review_feedback: dict = None) -> str:
+    def reporter_story_card(
+        self,
+        a: Agent,
+        fresh: bool,
+        requests: list,
+        out: Path,
+        story_needed: bool = True,
+        story_reason: str = "",
+        rebuild: bool = False,
+    ) -> str:
+        """Stage 1 reporter card (SLIDES_STORY): write or update `story.md` and `storyline.json` before HTML."""
         R = lambda p: self.R(a, p)
         rd = self.repo / cfg.RECORD_DIR
+        inputs = inputs_file(self.repo)
+        sf, slf = story_file(self.repo), storyline_file(self.repo)
+        L = [
+            "# Plan the slides storyline" + (" (from scratch)" if rebuild else ""),
+            "",
+            f"_Task card from herdr_loop.py, {time.strftime('%Y-%m-%d %H:%M')}. You are the **REPORTER** of an "
+            "automated research loop. Plan the story contract and headlines-only storyline BEFORE writing any HTML._",
+            "",
+        ]
+        if fresh:
+            L += ["**Fresh context.** This is your first task, or your context was just reset.", ""]
+        story_rules = self.rules.get("slides_story") or ""
+        if story_rules:
+            L += ["## Story & storyline rules", story_rules, ""]
+        L += ["## Read"]
+        if inputs.exists():
+            L.append(f"- `{R(inputs)}`: **start here.** The milestones, findings and claims in checked plain words, "
+                     "claim status firmness rules, what changed since the last deck, active work in outcome terms, "
+                     "the project's terms, and the big picture.")
+        L += [
+            f"- `{R(objective_file(rd))}`: the project's scientific objective (for running examples and terms)",
+            f"- `{R(rd / 'MILESTONES.md')}` and `{R(rd / 'CLAIMS.md')}`: for verifying exact finding/claim ids",
+            f"- `{R(self.p.results)}`: experiment ids, if referenced in `evidence` or `numbers`",
+        ]
+        if sf.exists():
+            L.append(f"- `{R(sf)}`: the current story contract"
+                     + (" (reuse it unchanged — the human or record didn't require a rewrite)" if not story_needed else ""))
+        if slf.exists():
+            L.append(f"- `{R(slf)}`: the previous storyline (preserve stable slide ids where the topic is the same)")
+        L.append("")
+        if requests:
+            L += ["## The human asked for these changes"] + ["> " + r.replace("\n", "\n> ") + "\n" for r in requests]
+        L += [
+            "## Do (do NOT write `deck.html` yet)",
+            (f"1. Write or update `{R(sf)}` using every fixed `##` heading in the story rules above"
+             + (f" ({story_reason})." if story_reason else ".")
+             if story_needed else
+             f"1. Keep `{R(sf)}` unchanged ({story_reason or 'story inputs unchanged'})."),
+            f"2. Write the complete headlines-only outline to `{R(slf)}` as valid JSON (`main_point`, `concepts`, `slides`), "
+            "checking that concept prerequisites have no cycles, every used concept is taught earlier or marked `assumed`, "
+            "every `evidence`/`src` names a live finding, claim or result, and every key finding has its own slide.",
+            "3. Change nothing else yet (don't write `deck.html`, don't touch the record or code, and don't commit).",
+            "",
+        ]
+        L += self.write_block(a, out, "STORY", [
+            "`## For the human`: 1–2 short lines summarizing the main point and storyline structure."
+        ])
+        return "\n".join(L) + "\n"
+
+    def reporter_card(self, a: Agent, fresh: bool, requests: list, out: Path, rebuild: bool = False,
+                      review_feedback: dict = None, critic_feedback: str = "", story_needed: bool = False,
+                      story_reason: str = "") -> str:
+        R = lambda p: self.R(a, p)
+        rd = self.repo / cfg.RECORD_DIR
+        story_on = bool(getattr(cfg, "SLIDES_STORY", True))
         head = ("# Revise the slides from reviewer feedback" if review_feedback
                 else "# Regenerate the slides from scratch" if rebuild else "# Update the slides")
         L = [head, "",
@@ -525,13 +589,23 @@ class CardsMixin:
         if fresh:
             L += ["**Fresh context.** This is your first task, or your context was just reset.", ""]
         inputs = inputs_file(self.repo)
-        L += ["## Your rules", self.rules["reporter"], "", "## Writing for the human", self.rules["writing"], "",
-              "## Read"]
+        sf, slf = story_file(self.repo), storyline_file(self.repo)
+        L += ["## Your rules", self.rules["reporter"], ""]
+        if story_on and self.rules.get("slides_story"):
+            L += ["## Story & storyline rules", self.rules["slides_story"], ""]
+        L += ["## Writing for the human", self.rules["writing"], "", "## Read"]
         if inputs.exists():
-            L.append(f"- `{R(inputs)}`: **start here.** The milestones, findings and claims in plain words a second "
-                     "model checked for a reader from outside the field, with each claim's status and how firmly a "
-                     "slide may state it; what changed since the last deck; the project's terms; and the big picture. "
-                     "Write the slides' words from it, not from the record's own wording below.")
+            L.append(f"- `{R(inputs)}`: **start here.** The story contract, milestones, findings and claims in plain "
+                     "words a second model checked for a reader from outside the field, with each claim's status and "
+                     "how firmly a slide may state it; what changed since the last deck; active work in outcome terms; "
+                     "the project's terms; and the big picture. Write the slides' words from it, not from the record's "
+                     "own wording below.")
+        if story_on and sf.exists():
+            L.append(f"- `{R(sf)}`: the authoritative story contract"
+                     + (f" (revise it first: {story_reason})" if story_needed else " (reuse it unchanged)"))
+        if story_on and slf.exists():
+            L.append(f"- `{R(slf)}`: the headlines-only storyline — keep every slide's `data-slide-id`, section, and "
+                     "order in sync with it")
         L += [f"- `{R(objective_file(rd))}`: the project's scientific objective",
               f"- `{R(rd / 'MILESTONES.md')}`: the milestones and their status",
               f"- `{R(rd / 'CLAIMS.md')}`: the claims and their evidence (`{R(rd / 'claims.jsonl')}` has each one's "
@@ -540,14 +614,16 @@ class CardsMixin:
               f"- `{R(self.p.slides / 'changes.md')}`: what happened since the last version of the deck, as the "
               "agents recorded it (for exact numbers and details, not for wording)",
               f"- `{R(self.p.deck)}`: the deck so far" + ("" if self.p.deck.exists() else " (it doesn't exist yet)"), ""]
+        if critic_feedback:
+            L += [critic_feedback, ""]
         if review_feedback:
             L += [format_slides_review_feedback(review_feedback), ""]
         elif rebuild:
             L += ["## Full regeneration requested",
                   "The researcher asked to **regenerate the entire slide deck from scratch** from the current project "
                   "record. Rewrite the deck cleanly as a cohesive story following every rule above (narrative arc, "
-                  "`data-section` categories, section dividers, figures, and up-to-date numbers) rather than making "
-                  "minimal patches to old slides.", ""]
+                  "`data-section` categories, `data-slide-id` ids, section dividers, figures, and up-to-date numbers) "
+                  "rather than making minimal patches to old slides.", ""]
         if requests:
             L += ["## The human asked for these changes"] + ["> " + r.replace("\n", "\n> ") + "\n" for r in requests]
         checks = format_lint_feedback(lint_deck(read_text(self.p.deck)), "## Automatic checks on the deck so far") \
@@ -555,9 +631,17 @@ class CardsMixin:
         if checks:
             L += [checks, ""]
         kit = rules_dir() / "slides-kit.html"
+        story_fmt = (
+            [f"- Keep `{R(slf)}` updated to match the final slides (`id`, `section`, `kind`, `headline`, `sub`, "
+             "`beat`, `teaches`, `uses`, `evidence`, `numbers`, `layout`), and put the matching `data-slide-id=\"...\"` "
+             "attribute on every `<section class=\"slide\">`."
+             + (f" Update `{R(sf)}` too ({story_reason})." if story_needed else "")]
+            if story_on else []
+        )
         L += ["## The deck's format",
               f"- One HTML file: `{R(self.p.deck)}`. Write it in place. It holds only `<section class=\"slide\" "
-              "data-section=\"...\">` elements, one per slide, not a whole page: no `<html>`, `<head>` or `<style>`.",
+              "data-section=\"...\" data-slide-id=\"...\">` elements, one per slide, not a whole page: no `<html>`, `<head>` or `<style>`.",
+              *story_fmt,
               "- **Required slide categories (`data-section`):** put `data-section=\"main\"` (Main Story), "
               "`data-section=\"method\"` (Technical Explanations), `data-section=\"progress\"` (Progress & Experiments), "
               "`data-section=\"upcoming\"` (Upcoming Work), or `data-section=\"appendix\"` (optional Appendix) on EVERY "
@@ -570,9 +654,9 @@ class CardsMixin:
               "flows of steps, callouts, takeaway notes, big numbers, bars against a target, tables, claim status chips, "
               "Predict->Observe->Explain (`.poe`, `.surprise`), research trajectory timelines (`.traj`), and drawings. "
               "Read it before you write, and use its classes only: the app drops any other class, every `style` except "
-              "the kit's `--v` and `--t` values, every `data-*` attribute except `data-section`, and anything active "
-              "(scripts, event handlers, forms, frames).",
-              "- Each content slide has an `<h2>` title, unique in the deck (the app tracks what changed by title), and "
+              "the kit's `--v` and `--t` values, every `data-*` attribute except `data-section` and `data-slide-id`, "
+              "and anything active (scripts, event handlers, forms, frames).",
+              "- Each content slide has an `<h2>` title, unique in the deck, and "
               "usually a `<p class=\"sub\">` subtitle under it. The first slide is the cover, `<section "
               "class=\"slide cover\" data-section=\"main\">`, titled by its `<h1>`. Section dividers use `<section "
               "class=\"slide divider ...\">` with a `<div class=\"band\">` and `<h1>`. The app adds the category badge, "

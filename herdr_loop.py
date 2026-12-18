@@ -129,6 +129,7 @@ from sloop.slides_feed import (  # noqa: E402, F401
     parse_question_options,
     resolve_reporter_model,
     review_slides_deck,
+    run_slides_pipeline,
     slides_busy_file,
     slides_diff,
     slides_models,
@@ -145,8 +146,25 @@ from sloop.slides_lint import (  # noqa: E402, F401
     parse_slides,
 )
 from sloop.slides_story import (  # noqa: E402, F401
+    STORY_HEADINGS,
     build_inputs,
+    check_storyline,
+    concept_order_problems,
+    critique_storyline,
+    format_critic_feedback,
     inputs_file,
+    load_storyline,
+    parse_story,
+    read_story,
+    record_story_file,
+    save_storyline,
+    story_file,
+    story_needs_revision,
+    story_problems,
+    storyline_file,
+    storyline_structure_changed,
+    storyline_summary_text,
+    write_story,
 )
 from sloop.util import (  # noqa: E402, F401
     Agent,

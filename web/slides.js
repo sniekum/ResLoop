@@ -71,11 +71,15 @@ function renderSlides() {
   const saStage = SL.busy && SL.busy.stage;
   const loopStage = live && live.stage;
   const status = saBusy
-    ? (saStage === "reviewing" ? `Reviewing the slides${SL.busy.reviewer ? " with " + SL.busy.reviewer : ""}…`
+    ? (saStage === "storyline" ? `Planning the story${SL.busy.model ? " with " + SL.busy.model : ""}…`
+      : saStage === "critiquing" ? `Critiquing the storyline${SL.busy.reviewer ? " with " + SL.busy.reviewer : ""}…`
+      : saStage === "reviewing" ? `Reviewing the slides${SL.busy.reviewer ? " with " + SL.busy.reviewer : ""}…`
       : saStage === "revising" ? `Revising the slides${SL.busy.model ? " with " + SL.busy.model : ""}…`
       : `Regenerating the slides${SL.busy.model ? " with " + SL.busy.model : ""}…`)
     : loopBusy
-      ? (loopStage === "reviewing" ? `Reviewing the slides${live.reviewer ? " with " + live.reviewer : ""}…`
+      ? (loopStage === "storyline" ? "Planning the slides story…"
+        : loopStage === "critiquing" ? `Critiquing the storyline${live.reviewer ? " with " + live.reviewer : ""}…`
+        : loopStage === "reviewing" ? `Reviewing the slides${live.reviewer ? " with " + live.reviewer : ""}…`
         : loopStage === "revising" ? "Revising the slides from reviewer feedback…"
         : "The reporter is updating the slides…")
     : loopQueued ? "An update is waiting to start."
@@ -100,10 +104,14 @@ function renderSlides() {
     ? `<label class="msel-lbl"><span>Reviewer</span>${modelSelectHtml("SLIDES_REVIEW_MODEL", SL.review_configured, {ariaLabel: "Overview Slides reviewer model", autoLabel: "Auto (other provider)"})}</label>`
     : "";
   const saStageTxt = !saBusy ? ""
+    : saStage === "storyline" ? `Planning story${SL.busy.model ? ` (${esc(SL.busy.model)})` : ""}…`
+    : saStage === "critiquing" ? `Critiquing storyline${SL.busy.reviewer ? ` (${esc(SL.busy.reviewer)})` : ""}…`
     : saStage === "reviewing" ? `Reviewing${SL.busy.reviewer ? ` (${esc(SL.busy.reviewer)})` : ""}…`
     : saStage === "revising" ? `Revising${SL.busy.model ? ` (${esc(SL.busy.model)})` : ""}…`
     : `Regenerating${SL.busy.model ? ` (${esc(SL.busy.model)})` : ""}…`;
   const loopStageTxt = !(loopBusy || loopQueued) ? ""
+    : loopStage === "storyline" ? "Planning story…"
+    : loopStage === "critiquing" ? `Critiquing storyline${live.reviewer ? ` (${esc(live.reviewer)})` : ""}…`
     : loopStage === "reviewing" ? `Reviewing slides${live.reviewer ? ` (${esc(live.reviewer)})` : ""}…`
     : loopStage === "revising" ? "Revising slides…"
     : loopBusy ? "Updating slides…" : "Update queued…";

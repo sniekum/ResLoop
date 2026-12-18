@@ -50,6 +50,67 @@ elif kind == "codex":
     prompt, session = args[-1], (args[-2] if "resume" in args else "")   # ... [resume ... SESSION] PROMPT
 else:
     prompt, session = opt("-p"), opt("--conversation")
+if "# Narrative critic (read-only)" in prompt:
+    critic = {
+        "decision": "pass",
+        "score": 4.6,
+        "summary": "Storyline delivers the main point with clean teaching order.",
+        "title_only_story": "The project tests whether the new loss beats a clean held-out baseline and finds it reaches 0.90.",
+        "fixes": [],
+    }
+    with open(fd / "slides-critic-calls.jsonl", "a") as f:
+        f.write(json.dumps({"kind": kind, "model": model_arg, "effort": effort_arg, "cwd": os.getcwd(), "decision": critic["decision"]}) + "\n")
+    reply = "```json\n" + json.dumps(critic) + "\n```"
+    sid = str(uuid.uuid4())
+    if kind == "claude":
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": reply, "session_id": sid}))
+    elif kind == "codex":
+        for e in ({"type": "thread.started", "thread_id": sid}, {"type": "turn.started"},
+                  {"type": "item.completed", "item": {"id": "item_1", "type": "agent_message", "text": reply, "phase": "final_answer"}},
+                  {"type": "turn.completed"}):
+            print(json.dumps(e))
+    else:
+        print(json.dumps({"conversation_id": sid, "status": "SUCCESS", "response": reply}))
+    sys.exit(0)
+if "# Overview Slides storyline (read-only)" in prompt:
+    story_txt = (
+        "# Story contract\n\n"
+        "## Readers\n- Operator and adjacent-field newcomer (assumed: basic supervised training).\n\n"
+        "## The audience question\nDoes the new loss beat the baseline on held-out data?\n\n"
+        "## The main point\nThe new loss raises held-out accuracy from 0.81 to 0.90 over a verified baseline.\n\n"
+        "## Key findings\n- Clean baseline evaluation backs the comparison.\n\n"
+        "## The spine\n- Once upon a time: models lacked a clean bar.\n- Every day: results were noisy.\n"
+        "- One day: we tested a new loss.\n- Because of that: held-out accuracy climbed to 0.90.\n"
+        "- Until finally: ablations verify the mechanism.\n\n"
+        "## Running examples\n- Toy held-out split comparing 0.81 vs 0.90.\n\n"
+        "## Terms\n- **held-out data** (teach): examples kept aside during training.\n\n"
+        "## Keep out of the main story\n- Internal script flags.\n\n"
+        "## Slide budget\n- Main: 1, Progress: 1.\n"
+    )
+    sl_obj = {
+        "main_point": "The new loss raises held-out accuracy from 0.81 to 0.90.",
+        "concepts": [{"id": "held-out", "label": "held-out data", "needs": [], "assumed": False, "policy": "teach"}],
+        "slides": [
+            {"id": "cover", "section": "main", "kind": "cover", "headline": "The question",
+             "sub": "Fresh deck regenerated from the record.", "beat": "spine:one-day",
+             "teaches": ["held-out"], "uses": [], "evidence": [], "numbers": [], "layout": "cover"},
+            {"id": "where-things-stand", "section": "progress", "kind": "content", "headline": "Where things stand",
+             "sub": "Freshly regenerated standalone deck.", "beat": "spine:because-1",
+             "teaches": [], "uses": ["held-out"], "evidence": [], "numbers": [], "layout": "cards"},
+        ],
+    }
+    reply = "```story\n" + story_txt + "```\n\n```storyline\n" + json.dumps(sl_obj, indent=2) + "\n```\n"
+    sid = str(uuid.uuid4())
+    if kind == "claude":
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": reply, "session_id": sid}))
+    elif kind == "codex":
+        for e in ({"type": "thread.started", "thread_id": sid}, {"type": "turn.started"},
+                  {"type": "item.completed", "item": {"id": "item_1", "type": "agent_message", "text": reply, "phase": "final_answer"}},
+                  {"type": "turn.completed"}):
+            print(json.dumps(e))
+    else:
+        print(json.dumps({"conversation_id": sid, "status": "SUCCESS", "response": reply}))
+    sys.exit(0)
 if "# Slides review (read-only)" in prompt:
     needs_rev = "needs-polish" in prompt and "(revised)" not in prompt
     rev = {

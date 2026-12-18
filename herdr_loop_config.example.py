@@ -36,6 +36,7 @@ AGENT_ARGS = {
 # REPORTER = {"kind": "agy", "args": []}
 # SLIDES_AFTER_CHECKPOINT = True   # also update the slides after every checkpoint, not only when you ask
 # SLIDES_PLAIN_WAIT_SEC = 900       # after a checkpoint, the slides wait at most this long for the plain words
+# SLIDES_STORY = True               # keep a story contract (story.md) and storyline (storyline.json) before writing HTML
 
 # Models for Sloop's read-only surfaces (all configurable in Settings; empty = first installed tool in CHAT_MODELS,
 # or e.g. "Antigravity", "Claude Code", "Codex"):

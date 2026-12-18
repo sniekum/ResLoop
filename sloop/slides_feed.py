@@ -14,7 +14,23 @@ from . import config as cfg
 from .prompts import load_rules, rules_dir
 from .record import parse_milestones
 from .slides_lint import compact_lint, deck_text, format_lint_feedback, lint_deck
-from .slides_story import build_inputs, inputs_note
+from .slides_story import (
+    build_inputs,
+    check_storyline,
+    critique_storyline,
+    extract_story_and_storyline,
+    format_critic_feedback,
+    inputs_note,
+    load_storyline,
+    read_story,
+    record_story_state,
+    save_storyline,
+    story_file,
+    story_needs_revision,
+    storyline_file,
+    storyline_structure_changed,
+    write_story,
+)
 from .util import (
     Paths,
     clip_words,
@@ -334,6 +350,219 @@ def review_slides_deck(
     return rev, ""
 
 
+def run_slides_pipeline(
+    repo: Path,
+    *,
+    rebuild: bool,
+    requests: list,
+    reasons: list,
+    writer_name: str,
+    reviewer: dict,
+    story_step,
+    html_step,
+    on_stage=None,
+    on_feed=None,
+    is_stopped=None,
+    env=None,
+    on_proc=None,
+    call=None,
+    changes_text: str = "",
+    write_draft_for_review: bool = False,
+) -> dict:
+    """Unified Overview Slides pipeline shared by Loop.update_slides() and standalone generate_slides().
+
+    Steps (when `SLIDES_STORY` is on):
+      1. Build `slides/inputs.md` (story packet) and check whether `story.md` needs revision.
+      2. On first deck / Regenerate: Stage 1 writes `story.md` + `storyline.json`, runs deterministic checks and
+         the narrative critic; Stage 2 writes HTML addressing any critic fixes.
+         On routine updates: one writer turn updates storyline + HTML together, then runs the narrative critic
+         only if the storyline structure changed.
+      3. Run the slides reviewer (up to `SLIDES_REWRITES` revision rounds).
+      4. Save `deck.html`, `versions/vNNN.html`, `versions/vNNN.storyline.json`, `versions.jsonl`, and feed entry.
+    With `SLIDES_STORY = False`, steps 2 and storyline checks are skipped and the pipeline matches Phase 0."""
+    from .record import record_view
+
+    root = Path(repo)
+    p = Paths(root)
+    p.slides.mkdir(parents=True, exist_ok=True)
+    if not p.deck.exists() and p.record_deck.exists():
+        p.deck.write_text(read_text(p.record_deck))
+    prev = newest(p.deck, p.deck_md)
+    before = read_text(prev) if prev else ""
+    vs = jsonl_dicts(p.deck_versions)
+    since = vs[-1]["t"] if vs else 0
+    if changes_text:
+        (p.slides / "changes.md").write_text(changes_text)
+
+    prev_sl = load_storyline(root)
+    inputs = build_inputs(root, since)
+    story_on = bool(getattr(cfg, "SLIDES_STORY", True))
+    story_needed, story_reason = story_needs_revision(root, rebuild=rebuild) if story_on else (False, "")
+    two_stage = bool(story_on and story_step is not None and (rebuild or not before.strip() or not prev_sl.get("slides")))
+    rv = record_view(root) if story_on else {}
+    results = jsonl_dicts(p.results) if story_on else []
+    stopped = lambda: bool(is_stopped and is_stopped())  # noqa: E731
+
+    def stage(name: str, rev_name: str = "", rnd: int = 0) -> None:
+        if on_stage:
+            on_stage(name, rev_name, rnd)
+
+    critic, story_checks, critic_fb = None, None, ""
+    draft_f = p.slides / "draft.html"
+    after, note, err, review, sent_back = "", "", "", None, 0
+    try:
+        # Stage 1: story contract + storyline + deterministic checks + narrative critic (first deck & Regenerate)
+        if two_stage and not stopped():
+            stage("storyline", "", 0)
+            story_step({
+                "inputs": inputs, "story_needed": story_needed, "story_reason": story_reason,
+                "rebuild": rebuild, "requests": requests,
+            })
+            if stopped():
+                return {"ok": False, "stopped": True, "unchanged": False, "error": ""}
+            if story_file(root).exists():
+                inputs = build_inputs(root, since) or inputs
+            cur_sl = load_storyline(root)
+            if cur_sl.get("slides"):
+                story_checks = check_storyline(cur_sl, rv=rv, results=results, story_text=read_story(root))
+                if reviewer and not stopped():
+                    stage("critiquing", reviewer["name"], 0)
+                    critic, _ = critique_storyline(
+                        root, read_story(root), cur_sl, reviewer, story_checks=story_checks,
+                        env=env, on_proc=on_proc, is_stopped=is_stopped, call=call,
+                    )
+                critic_fb = format_critic_feedback(critic, story_checks)
+
+        if stopped():
+            return {"ok": False, "stopped": True, "unchanged": False, "error": ""}
+
+        # Stage 2: write HTML deck
+        stage("writing", (reviewer or {}).get("name", ""), 0)
+        after, note, err = html_step({
+            "round": 0, "inputs": inputs, "before": before, "draft": "",
+            "review": None, "critic": critic, "story_checks": story_checks, "critic_feedback": critic_fb,
+            "story_needed": (story_needed and not two_stage), "story_reason": story_reason,
+            "rebuild": rebuild, "requests": requests, "draft_file": draft_f,
+        })
+        if stopped():
+            return {"ok": False, "stopped": True, "unchanged": False, "error": ""}
+        if not after.strip() or (not rebuild and after == before):
+            return {"ok": False, "stopped": False, "unchanged": True, "error": err or ""}
+
+        # On routine updates (single writer turn), check storyline and run critic only if structure changed
+        if story_on and not two_stage:
+            cur_sl = load_storyline(root)
+            if cur_sl.get("slides"):
+                story_checks = check_storyline(cur_sl, rv=rv, results=results, story_text=read_story(root))
+                if reviewer and not stopped() and storyline_structure_changed(prev_sl, cur_sl):
+                    stage("critiquing", reviewer["name"], 0)
+                    critic, _ = critique_storyline(
+                        root, read_story(root), cur_sl, reviewer, story_checks=story_checks,
+                        env=env, on_proc=on_proc, is_stopped=is_stopped, call=call,
+                    )
+                    critic_fb = format_critic_feedback(critic, story_checks)
+
+        # Stage 3: independent review + revision loop
+        if reviewer and not stopped():
+            for rnd in range(SLIDES_REWRITES + 1):
+                if stopped():
+                    break
+                stage("reviewing", reviewer["name"], rnd + 1)
+                if write_draft_for_review:
+                    draft_f.write_text(after + "\n")
+                    hpath = str(draft_f.relative_to(root))
+                else:
+                    hpath = str(p.deck.relative_to(root))
+                rev, _ = review_slides_deck(
+                    root, after, reviewer, requests=requests, env=env,
+                    on_proc=on_proc, is_stopped=is_stopped, call=call, html_path=hpath,
+                )
+                if not rev or stopped():
+                    break
+                rev["rounds"] = rnd + 1
+                review = rev
+                critic_fail = bool(rnd == 0 and not two_stage and critic and not critic.get("pass"))
+                if (rev["pass"] and not critic_fail) or rnd == SLIDES_REWRITES:
+                    break
+                sent_back += 1
+                stage("revising", reviewer["name"], rnd + 1)
+                if write_draft_for_review:
+                    draft_f.write_text(after + "\n")
+                rev_after, rev_note, _ = html_step({
+                    "round": rnd + 1, "inputs": inputs, "before": before, "draft": after,
+                    "review": rev, "critic": critic if critic_fail else None,
+                    "story_checks": story_checks if critic_fail else None,
+                    "critic_feedback": critic_fb if critic_fail else "",
+                    "story_needed": False, "story_reason": "", "rebuild": False,
+                    "requests": requests, "draft_file": draft_f,
+                })
+                if stopped():
+                    break
+                if rev_after.strip():
+                    after = rev_after
+                if rev_note:
+                    note = rev_note
+    finally:
+        if write_draft_for_review:
+            try:
+                draft_f.unlink()
+            except OSError:
+                pass
+
+    if after.strip() and not stopped():
+        p.deck.write_text(after.rstrip() + "\n")
+        ver = (vs[-1]["v"] if vs else 0) + 1
+        (p.slides / "versions").mkdir(exist_ok=True)
+        (p.slides / "versions" / f"v{ver:03d}.html").write_text(after.rstrip() + "\n")
+        if story_on:
+            if story_file(root).exists():
+                record_story_state(root)
+            cur_sl = load_storyline(root)
+            if cur_sl.get("slides"):
+                save_json(p.slides / "versions" / f"v{ver:03d}.storyline.json", cur_sl)
+        lint = lint_deck(after)
+        compact_critic = None
+        if isinstance(critic, dict):
+            compact_critic = {
+                k: critic[k] for k in ("decision", "pass", "score", "summary", "title_only_story", "reviewer")
+                if k in critic
+            }
+            if critic.get("fixes"):
+                compact_critic["fixes"] = critic["fixes"][:8]
+        entry = dict(
+            slides_diff(before, after),
+            v=ver,
+            t=time.time(),
+            reasons=list(reasons),
+            requests=list(requests),
+            note=note,
+            slides=len(split_slides(after)),
+            lint=compact_lint(lint),
+            **({"model": writer_name} if writer_name else {}),
+            **({"critic": compact_critic} if compact_critic else {}),
+            **({"review": review} if review else {}),
+        )
+        with p.deck_versions.open("a") as f:
+            f.write(json.dumps(entry) + "\n")
+        feed_item = dict({k: entry[k] for k in ("v", "changed", "added", "removed", "requests")}, kind="slides")
+        if on_feed:
+            on_feed(feed_item)
+        else:
+            try:
+                p.root.mkdir(parents=True, exist_ok=True)
+                with p.feed.open("a") as f:
+                    f.write(json.dumps(dict(feed_item, t=entry["t"])) + "\n")
+            except OSError:
+                pass
+        return {
+            "ok": True, "v": ver, "slides": entry["slides"], "model": writer_name,
+            "entry": entry, "lint": lint, "review": review, "critic": compact_critic,
+            "story_checks": story_checks, "sent_back": sent_back,
+        }
+
+    return {"ok": False, "stopped": stopped(), "unchanged": False, "error": err or ""}
+
+
 def generate_slides(
     repo: Path,
     request: str = "",
@@ -344,7 +573,7 @@ def generate_slides(
     is_stopped=None,
     call=None,
 ) -> dict:
-    """Standalone read-only Overview Slides generation + independent reviewer revision loop
+    """Standalone read-only Overview Slides generation + storyline/critic/review loop
     (works even when the loop is stopped). Writes the resulting HTML deck + version history."""
     from .briefing import _cli_command, _guarded, run_readonly
 
@@ -359,20 +588,71 @@ def generate_slides(
 
     rules = load_rules()
     rd = root / cfg.RECORD_DIR
-    kit = rules_dir() / "slides-kit.html"
-    kit_text = read_text(kit)
-    p.slides.mkdir(parents=True, exist_ok=True)
-    if not p.deck.exists() and p.record_deck.exists():
-        p.deck.write_text(read_text(p.record_deck))
-    prev = newest(p.deck, p.deck_md)
-    before = read_text(prev) if prev else ""
-    vs = jsonl_dicts(p.deck_versions)
-    inputs = build_inputs(root, vs[-1]["t"] if vs else 0)   # inputs.md: what the reporter writes the slides from
-    draft_f = p.slides / "draft.html"   # a revision round's earlier draft, read from disk rather than the prompt
+    kit_text = read_text(rules_dir() / "slides-kit.html")
     req_clean = str(request or "").strip()[:4000]
     requests_list = [req_clean] if req_clean else []
+    busy_f, err_f = slides_busy_file(root), slides_err_file(root)
+    trigger = "regenerate" if rebuild else "change"
+    story_on = bool(getattr(cfg, "SLIDES_STORY", True))
 
-    def build_prompt(draft_html: str = "", feedback: dict = None) -> str:
+    def invoke_writer(prompt: str, what: str) -> tuple:
+        if call is not None:
+            raw, err = call(chosen, prompt, root, env, on_proc, is_stopped, what)
+            return str(raw or ""), err
+        cmd = _guarded(_cli_command(chosen["kind"], chosen.get("args") or [], prompt, root), root)
+        return run_readonly(chosen, cmd, root, env, on_proc, is_stopped, what)
+
+    def story_step(ctx: dict) -> None:
+        inputs = ctx["inputs"]
+        sf, slf = story_file(root), storyline_file(root)
+        L = [
+            "# Overview Slides storyline (read-only)",
+            "",
+            "You are the **REPORTER** planning the story contract and headlines-only storyline BEFORE writing slide HTML.",
+            "**You can read files in this project folder, but NEVER create, modify, or delete any file.** Output the requested fenced blocks directly in your reply.",
+            "",
+        ]
+        if rules.get("slides_story"):
+            L += ["## Story & storyline rules", rules["slides_story"], ""]
+        L += [
+            "## Read from disk",
+            *([inputs_note(root, inputs)] if inputs_note(root, inputs) else []),
+            f"- `{objective_file(rd).relative_to(root)}`: the project's scientific objective",
+            f"- `{cfg.RECORD_DIR}/MILESTONES.md` and `{cfg.RECORD_DIR}/CLAIMS.md`: milestones, findings, and claims",
+            f"- `{cfg.RESULTS_FILE}`: experiment ids, if cited",
+            *([f"- `{sf.relative_to(root)}`: current story contract"] if sf.exists() else []),
+            *([f"- `{slf.relative_to(root)}`: previous storyline (keep stable slide ids)"] if slf.exists() else []),
+            "",
+        ]
+        if req_clean:
+            L += ["## Requested change from the researcher", "> " + req_clean.replace("\n", "\n> "), ""]
+        L += ["## Output format"]
+        if ctx["story_needed"]:
+            L.append("- First, a fenced ```story block containing the complete `story.md` with every required `##` heading"
+                     + (f" ({ctx['story_reason']})." if ctx.get("story_reason") else "."))
+        else:
+            L.append("- Reuse the existing `story.md` unchanged (no ```story block needed).")
+        L += [
+            "- A fenced ```storyline block containing valid JSON (`main_point`, `concepts`, `slides`) with stable slide ids, valid sections, acyclic taught-before-used concepts, and live finding/claim/result evidence.",
+            "- Do NOT output slide HTML yet.",
+            "",
+        ]
+        text, _ = invoke_writer("\n".join(L), "Planning the slides storyline")
+        s_md, sl_obj = extract_story_and_storyline(text)
+        if s_md and (ctx["story_needed"] or not read_story(root).strip()):
+            write_story(root, s_md, human_edited=False)
+        if sl_obj.get("slides"):
+            save_storyline(root, sl_obj)
+
+    def html_step(ctx: dict) -> tuple:
+        inputs = ctx["inputs"]
+        rnd = ctx["round"]
+        draft_html = ctx["draft"]
+        feedback = ctx["review"]
+        critic_fb = ctx["critic_feedback"]
+        draft_f = ctx["draft_file"]
+        sf, slf = story_file(root), storyline_file(root)
+        prev = newest(p.deck, p.deck_md)
         L = [
             "# Overview Slides (read-only generation)",
             "",
@@ -382,11 +662,17 @@ def generate_slides(
             "## Your rules",
             rules.get("reporter", ""),
             "",
+        ]
+        if story_on and rules.get("slides_story"):
+            L += ["## Story & storyline rules", rules["slides_story"], ""]
+        L += [
             "## Writing for the human",
             rules.get("writing", ""),
             "",
             "## Read from disk",
             *([inputs_note(root, inputs)] if inputs_note(root, inputs) else []),
+            *([f"- `{sf.relative_to(root)}`: the story contract"] if story_on and sf.exists() else []),
+            *([f"- `{slf.relative_to(root)}`: the storyline (match every slide's `data-slide-id`, section, and order)"] if story_on and slf.exists() else []),
             f"- `{objective_file(rd).relative_to(root)}`: the project's scientific objective",
             f"- `{cfg.RECORD_DIR}/MILESTONES.md`: the milestones and their status",
             f"- `{cfg.RECORD_DIR}/CLAIMS.md` and `{cfg.RECORD_DIR}/claims.jsonl`: findings, claims, and evidence",
@@ -401,11 +687,13 @@ def generate_slides(
                 "## Full regeneration requested",
                 "Build a fresh, cohesive slide deck from scratch from the current project record rather than patching old slides.",
                 "Organize every slide under `data-section` categories (`main`, `method`, `progress`, `upcoming`, optional `appendix`) "
-                "with section divider slides (`<section class=\"slide divider teal|sage|amber|slate\" data-section=\"...\">`) between categories.",
+                "with `data-slide-id` matching `storyline.json` and section divider slides between categories.",
                 "",
             ]
         if req_clean:
             L += ["## Requested change from the researcher", "> " + req_clean.replace("\n", "\n> "), ""]
+        if critic_fb:
+            L += [critic_fb, ""]
         if draft_html and feedback:
             draft_f.write_text(draft_html + "\n")
             L += [
@@ -417,112 +705,72 @@ def generate_slides(
                 f"It's in `{draft_f.relative_to(root)}`. Read all of it first, then reply with the complete revised deck.",
                 "",
             ]
-        elif not rebuild and prev and prev.exists() and is_html_deck(before):
-            L += [format_lint_feedback(lint_deck(before), "## Automatic checks on the existing deck"), ""]
+        elif not rebuild and prev and prev.exists() and is_html_deck(ctx["before"]):
+            L += [format_lint_feedback(lint_deck(ctx["before"]), "## Automatic checks on the existing deck"), ""]
         L += [
             "## Output format",
-            "- Reply with a series of `<section class=\"slide\" data-section=\"...\">...</section>` elements (no `<html>`, `<head>`, `<body>`, or `<style>`).",
-            "- Put `data-section=\"main\"`, `\"method\"`, `\"progress\"`, `\"upcoming\"`, or `\"appendix\"` (or `\"slug:Label\"`) on EVERY `<section>`.",
+            "- Reply with a series of `<section class=\"slide\" data-section=\"...\" data-slide-id=\"...\">...</section>` elements (no `<html>`, `<head>`, `<body>`, or `<style>`).",
+            "- Put `data-section=\"main\"`, `\"method\"`, `\"progress\"`, `\"upcoming\"`, or `\"appendix\"` (or `\"slug:Label\"`) and `data-slide-id=\"...\"` on EVERY `<section>`.",
             "- Use only classes from the slide kit below, unique `<h2>` titles on content slides, `<section class=\"slide cover\" data-section=\"main\">` first, "
             "inline `<svg viewBox=\"...\">` for drawings, `<img src=\"/path/in/repo.png\">` for repo images, and `<a href=\"#M1\">M1</a>` / `<a href=\"#claim-id\">...</a>` links.",
+            *(["- If you changed the outline, also include an updated fenced ```storyline JSON block."] if story_on else []),
             "- Optionally end with a brief `## Note` section (1–3 bullets) summarizing what changed.",
             "",
         ]
         if kit_text:
             L += ["## Slide kit reference (`slides-kit.html`)", "```html", kit_text, "```", ""]
-        return "\n".join(L)
+        text, err = invoke_writer("\n".join(L), "Revising the slides" if rnd else "Slides")
+        if story_on and text:
+            s_md, sl_obj = extract_story_and_storyline(text)
+            if s_md and ctx.get("story_needed"):
+                write_story(root, s_md, human_edited=False)
+            if sl_obj.get("slides"):
+                save_storyline(root, sl_obj)
+        cand = extract_slides_html(text) if text else ""
+        return cand, (_extract_slides_note(text) if cand else ""), err
 
-    busy_f, err_f = slides_busy_file(root), slides_err_file(root)
-    trigger = "regenerate" if rebuild else "change"
-    stopped = lambda: bool(is_stopped and is_stopped())  # noqa: E731
-    after, note, err, review, sent_back = "", "", "", None, 0
+    def on_stage(st_name: str, rev_name: str, rnd: int) -> None:
+        save_json(busy_f, {
+            "pid": os.getpid(), "t": time.time(), "model": chosen["name"],
+            "reviewer": rev_name or (reviewer or {}).get("name", ""),
+            "trigger": trigger, "stage": st_name, "round": rnd,
+        })
+
     try:
-        for rnd in range(SLIDES_REWRITES + 1):
-            if stopped():
-                break
-            save_json(busy_f, {
-                "pid": os.getpid(), "t": time.time(), "model": chosen["name"],
-                "reviewer": (reviewer or {}).get("name", ""),
-                "trigger": trigger, "stage": "revising" if rnd else "writing", "round": rnd + 1,
-            })
-            prompt = build_prompt(after, review) if rnd else build_prompt()
-            if call is not None:
-                text, err = call(chosen, prompt, root, env, on_proc, is_stopped, "Slides")
-                text = str(text or "")
-            else:
-                cmd = _guarded(_cli_command(chosen["kind"], chosen.get("args") or [], prompt, root), root)
-                text, err = run_readonly(chosen, cmd, root, env, on_proc, is_stopped, "Slides")
-            if stopped():
-                break
-            cand = extract_slides_html(text) if text else ""
-            if cand:
-                after = cand
-                note = _extract_slides_note(text) or note
-            elif not after:
-                break
-            else:
-                break  # keep earlier valid draft if revision call failed
-            if not reviewer or stopped():
-                break
-            save_json(busy_f, {
-                "pid": os.getpid(), "t": time.time(), "model": chosen["name"],
-                "reviewer": reviewer["name"], "trigger": trigger, "stage": "reviewing", "round": rnd + 1,
-            })
-            draft_f.write_text(after + "\n")
-            rev, _ = review_slides_deck(
-                root, after, reviewer, requests=requests_list, env=env,
-                on_proc=on_proc, is_stopped=is_stopped, call=call, html_path=str(draft_f.relative_to(root)),
-            )
-            if not rev or stopped():
-                break
-            rev["rounds"] = rnd + 1
-            review = rev
-            if rev["pass"] or rnd == SLIDES_REWRITES:
-                break
-            sent_back += 1
-    finally:
-        for f in (busy_f, draft_f):
-            try:
-                f.unlink()
-            except OSError:
-                pass
-
-    if after and not stopped():
-        p.deck.write_text(after + "\n")
-        ver = (vs[-1]["v"] if vs else 0) + 1
-        (p.slides / "versions").mkdir(exist_ok=True)
-        (p.slides / "versions" / f"v{ver:03d}.html").write_text(after + "\n")
-        reasons = ["you asked to regenerate" if rebuild else "you asked"]
-        entry = dict(
-            slides_diff(before, after),
-            v=ver,
-            t=time.time(),
-            reasons=reasons,
+        res = run_slides_pipeline(
+            root,
+            rebuild=rebuild,
             requests=requests_list,
-            note=note,
-            slides=len(split_slides(after)),
-            lint=compact_lint(lint_deck(after)),
-            model=chosen["name"],
-            **({"review": review} if review else {}),
+            reasons=["you asked to regenerate" if rebuild else "you asked"],
+            writer_name=chosen["name"],
+            reviewer=reviewer,
+            story_step=story_step if story_on else None,
+            html_step=html_step,
+            on_stage=on_stage,
+            is_stopped=is_stopped,
+            env=env,
+            on_proc=on_proc,
+            call=call,
+            write_draft_for_review=True,
         )
-        with p.deck_versions.open("a") as f:
-            f.write(json.dumps(entry) + "\n")
+    finally:
         try:
-            p.root.mkdir(parents=True, exist_ok=True)
-            with p.feed.open("a") as f:
-                f.write(json.dumps(dict({k: entry[k] for k in ("v", "changed", "added", "removed", "requests")},
-                                        kind="slides", t=entry["t"])) + "\n")
+            busy_f.unlink()
         except OSError:
             pass
+
+    if res.get("ok"):
         try:
             err_f.unlink()
         except OSError:
             pass
-        return {"ok": True, "v": ver, "slides": entry["slides"], "model": chosen["name"],
-                "review": review, "sent_back": sent_back}
+        return {
+            "ok": True, "v": res["v"], "slides": res["slides"], "model": chosen["name"],
+            "review": res.get("review"), "critic": res.get("critic"), "sent_back": res.get("sent_back", 0),
+        }
 
-    was_stopped = stopped()
-    msg = "" if was_stopped else (err or "The model didn't return any <section> slides.")
+    was_stopped = bool(res.get("stopped"))
+    msg = "" if was_stopped else (res.get("error") or "The model didn't return any <section> slides.")
     if msg:
         save_json(err_f, {"t": time.time(), "error": msg, "model": chosen["name"]})
     return {"ok": False, "error": msg, "stopped": was_stopped}

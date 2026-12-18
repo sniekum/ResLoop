@@ -60,15 +60,12 @@ from .record import (
     set_milestone_field,
     set_milestone_status,
 )
-from .slides_lint import compact_lint, lint_deck, lint_summary
-from .slides_story import build_inputs
+from .slides_lint import lint_summary
+from .slides_story import record_story_file, story_file
 from .slides_feed import (
-    SLIDES_REWRITES,
     parse_question_options,
-    review_slides_deck,
-    slides_diff,
+    run_slides_pipeline,
     slides_reviewer_model,
-    split_slides,
 )
 from .storage import (
     check_volume_free,
@@ -92,7 +89,6 @@ from .util import (
     loop_key,
     mtime,
     new_health,
-    newest,
     notify_os,
     parse_notes_blocks,
     parse_notes_items,
@@ -1366,6 +1362,11 @@ class Loop(CardsMixin):
             md_deck = self.p.record_deck.with_name("deck.md")
             if md_deck.exists():
                 md_deck.unlink()
+        story_txt = read_text(story_file(self.repo))
+        rec_story = record_story_file(self.repo)
+        if story_txt.strip() and read_text(rec_story) != story_txt:
+            rec_story.parent.mkdir(parents=True, exist_ok=True)
+            rec_story.write_text(story_txt)
         md = render_claims_md(list(claims.values()), parse_milestones(ms_text), list(findings.values()))
         if read_text(self.p.claims_md) != md:
             self.p.claims_md.write_text(md)
@@ -1746,83 +1747,89 @@ class Loop(CardsMixin):
 
     def update_slides(self, reqs: list) -> None:
         a = self.ensure_reporter()
-        self.p.slides.mkdir(parents=True, exist_ok=True)
-        if not self.p.deck.exists() and self.p.record_deck.exists():
-            shutil.copy2(self.p.record_deck, self.p.deck)
-        prev = newest(self.p.deck, self.p.deck_md)
-        before, vs = (read_text(prev) if prev else ""), jsonl_dicts(self.p.deck_versions)
-        (self.p.slides / "changes.md").write_text(self.deck_changes(vs[-1]["t"] if vs else 0))
-        build_inputs(self.repo, vs[-1]["t"] if vs else 0)   # inputs.md: what the reporter writes the slides from
+        vs = jsonl_dicts(self.p.deck_versions)
+        changes_text = self.deck_changes(vs[-1]["t"] if vs else 0)
         with self.lock:
             self.st["deck_seq"] = self.st.get("deck_seq", 0) + 1
             n = self.st["deck_seq"]
             self.save()
-        card, out = self.p.slides / f"u{n:03d}.task.md", self.p.slides / f"u{n:03d}.report.md"
         requests = [r["request"] for r in reqs if r.get("request")]
+        reasons = [r["reason"] for r in reqs]
         rebuild = any(r.get("fresh") for r in reqs)
         if rebuild:
             with self.lock:
                 if "reporter" in self.st["agents"]:
                     self.st["agents"]["reporter"]["fresh"] = True
                     self.save()
-        self.marker_turn(a, card, lambda f: self.reporter_card(a, f, requests, out, rebuild=rebuild), out, "DECK",
-                         "UNCHANGED", "regenerating the slides" if rebuild else "updating the slides")
-        after = read_text(self.p.deck)
-        note = strip_markers(section(read_text(out), "For the human"))[:3000]
-        if not after.strip() or after == before:
-            self.ev("the reporter left the slides as they were")
-            return
-        # Independent read-only slides review + revision loop (mirrors sloop/plain.py)
-        review, sent_back = None, 0
         reviewer, _, _ = slides_reviewer_model(a.kind)
-        if reviewer and not self.exiting.is_set() and not self.stop_req.is_set():
-            for rnd in range(SLIDES_REWRITES + 1):
-                with self.lock:
-                    self.deck_stage = "reviewing"
-                    self.deck_reviewer = reviewer["name"]
-                    self.save()
-                rev, _ = review_slides_deck(
-                    self.repo, after, reviewer, requests=requests,
-                    is_stopped=lambda: self.exiting.is_set() or self.stop_req.is_set(),
-                    html_path=str(self.p.deck.relative_to(self.repo)),
-                )
-                if not rev or self.exiting.is_set() or self.stop_req.is_set():
-                    break
-                rev["rounds"] = rnd + 1
-                review = rev
-                if rev["pass"] or rnd == SLIDES_REWRITES:
-                    break
-                sent_back += 1
-                with self.lock:
-                    self.deck_stage = "revising"
-                    self.save()
-                rcard = self.p.slides / f"u{n:03d}-r{rnd + 1}.task.md"
-                rout = self.p.slides / f"u{n:03d}-r{rnd + 1}.report.md"
-                self.marker_turn(
-                    a, rcard,
-                    lambda f, rv=rev, ro=rout: self.reporter_card(a, f, requests, ro, rebuild=False, review_feedback=rv),
-                    rout, "DECK", "UNCHANGED", "revising the slides",
-                )
-                revised = read_text(self.p.deck)
-                if revised.strip():
-                    after = revised
-                rnote = strip_markers(section(read_text(rout), "For the human"))[:3000]
-                if rnote:
-                    note = rnote
-        ver = (vs[-1]["v"] if vs else 0) + 1
-        (self.p.slides / "versions").mkdir(exist_ok=True)
-        (self.p.slides / "versions" / f"v{ver:03d}.html").write_text(after)
-        lint = lint_deck(after)
-        entry = dict(slides_diff(before, after), v=ver, t=time.time(), reasons=[r["reason"] for r in reqs],
-                     requests=requests, note=note, slides=len(split_slides(after)), lint=compact_lint(lint),
-                     **({"review": review} if review else {}))
-        with self.p.deck_versions.open("a") as f:
-            f.write(json.dumps(entry) + "\n")
-        self.feed_add(dict({k: entry[k] for k in ("v", "changed", "added", "removed", "requests")}, kind="slides"))
+
+        def on_stage(stage_name: str, rev_name: str, rnd: int) -> None:
+            with self.lock:
+                self.deck_stage = stage_name
+                if rev_name:
+                    self.deck_reviewer = rev_name
+                self.save()
+
+        def story_step(ctx: dict) -> None:
+            scard = self.p.slides / f"u{n:03d}-story.task.md"
+            sout = self.p.slides / f"u{n:03d}-story.report.md"
+            self.marker_turn(
+                a, scard,
+                lambda f: self.reporter_story_card(
+                    a, f, requests, sout,
+                    story_needed=ctx["story_needed"], story_reason=ctx["story_reason"], rebuild=ctx["rebuild"],
+                ),
+                sout, "STORY", "UNCHANGED", "planning the slides storyline",
+            )
+
+        def html_step(ctx: dict) -> tuple:
+            rnd = ctx["round"]
+            if rnd == 0:
+                card, out = self.p.slides / f"u{n:03d}.task.md", self.p.slides / f"u{n:03d}.report.md"
+                lbl = "regenerating the slides" if ctx["rebuild"] else "updating the slides"
+            else:
+                card, out = self.p.slides / f"u{n:03d}-r{rnd}.task.md", self.p.slides / f"u{n:03d}-r{rnd}.report.md"
+                lbl = "revising the slides"
+            self.marker_turn(
+                a, card,
+                lambda f: self.reporter_card(
+                    a, f, requests, out, rebuild=ctx["rebuild"],
+                    review_feedback=ctx["review"], critic_feedback=ctx["critic_feedback"],
+                    story_needed=ctx["story_needed"], story_reason=ctx["story_reason"],
+                ),
+                out, "DECK", "UNCHANGED", lbl,
+            )
+            after = read_text(self.p.deck)
+            note = strip_markers(section(read_text(out), "For the human"))[:3000]
+            return after, note, ""
+
+        res = run_slides_pipeline(
+            self.repo,
+            rebuild=rebuild,
+            requests=requests,
+            reasons=reasons,
+            writer_name="",
+            reviewer=reviewer,
+            story_step=story_step if getattr(cfg, "SLIDES_STORY", True) else None,
+            html_step=html_step,
+            on_stage=on_stage,
+            on_feed=self.feed_add,
+            is_stopped=lambda: self.exiting.is_set() or self.stop_req.is_set(),
+            changes_text=changes_text,
+            write_draft_for_review=False,
+        )
+        if not res.get("ok"):
+            if res.get("unchanged"):
+                self.ev("the reporter left the slides as they were")
+            return
+        entry = res["entry"]
+        ver = res["v"]
+        review = res.get("review")
+        sent_back = res.get("sent_back", 0)
         rev_msg = (f"; reviewed by {review['reviewer']}"
                    + (f" ({sent_back} revision{'s' if sent_back != 1 else ''})" if sent_back else "")
                    + ("" if review.get("pass") else ", flagged")) if review else ""
-        checks = lint_summary(lint)
+        checks = lint_summary(res["lint"])
         self.ev(f"the reporter updated the slides (version {ver}: {len(entry['changed'])} changed, "
                 f"{len(entry['added'])} new, {len(entry['removed'])} removed{rev_msg})"
                 + (f"; checks: {checks}" if checks else ""))

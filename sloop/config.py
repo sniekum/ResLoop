@@ -31,6 +31,7 @@ REPORTER_MODEL = ""                # model/effort override for Overview Slides w
 SLIDES_REVIEW_MODEL = ""           # model that reviews Overview Slides (empty = an installed model of another kind)
 SLIDES_AFTER_CHECKPOINT = True     # the reporter updates the slides after every checkpoint (and whenever you ask)
 SLIDES_PLAIN_WAIT_SEC = 900        # after a checkpoint, the slides wait this long at most for the plain words to finish
+SLIDES_STORY = True                # plan Overview Slides from a story contract (story.md) and storyline (storyline.json)
 BRIEFING_AFTER_CHECKPOINT = True   # auto-refresh the independent Project Brief after every checkpoint
 BRIEFING_MODEL = ""                # model name from CHAT_MODELS for Project Brief (empty = first installed)
 ADVISOR_MODEL = ""                 # model name from CHAT_MODELS for Research Advisor & record drafting (empty = first installed)
@@ -141,6 +142,7 @@ EDITABLE_KEYS = (
     "CODER_RESET_TURNS",
     "REVIEWER_RESET_TURNS",
     "SLIDES_AFTER_CHECKPOINT",
+    "SLIDES_STORY",
     "BRIEFING_AFTER_CHECKPOINT",
     "BRIEFING_MODEL",
     "ADVISOR_MODEL",
@@ -1180,6 +1182,7 @@ MARKERS = {
     "ASSESSMENT": ["ON_TRACK", "DRIFTING", "STUCK", "NEEDS_HUMAN"],
     "PLAN": ["CONTINUE", "COMPLETE", "NEEDS_HUMAN"],
     "DECK": ["UPDATED", "UNCHANGED"],
+    "STORY": ["UPDATED", "UNCHANGED"],
 }
 MARKER_HINTS = {
     "DIRECTIVE_DONE": "your directive's 'Done when' criteria are met; cite the evidence",
@@ -1193,7 +1196,7 @@ DEFAULT_REMINDER = 'Follow "Writing for the human" in PROTOCOL.md.'
 RULE_FILES = {"everyone": "everyone.md", "writing": "writing.md", "planner": "planner.md", "coder": "coder.md",
               "bugs": "bug-reviewer.md", "science": "science-reviewer.md", "claims": "claims.md",
               "milestones": "milestones.md", "goals_milestones": "objective-and-milestones.md", "reporter": "reporter.md",
-              "setup": "setup.md"}
+              "slides_story": "slides-story.md", "setup": "setup.md"}
 ORDER_ACTIONS = ("stop", "pause", "notify", "checkpoint")
 ORDER_EVENTS = ("next_checkpoint", "directive_done", "step_done", "milestone_done")
 EVENT_TEXT = {"next_checkpoint": "at the next checkpoint", "directive_done": "when a team next finishes its directive",

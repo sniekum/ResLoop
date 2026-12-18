@@ -216,26 +216,85 @@ def sh(*cmd):
     return subprocess.run(list(cmd), cwd=cwd, capture_output=True, text=True)
 
 
-DEFAULT = {"STATUS": "STEP_DONE", "VERDICT": "OK", "ASSESSMENT": "ON_TRACK", "PLAN": "CONTINUE", "DECK": "UPDATED"}
-DECK = """<section class="slide cover" data-section="main">
+DEFAULT = {"STATUS": "STEP_DONE", "VERDICT": "OK", "ASSESSMENT": "ON_TRACK", "PLAN": "CONTINUE", "DECK": "UPDATED", "STORY": "UPDATED"}
+STORY_MD = """# Story contract
+
+## Readers
+- Operator: checks in between other work for belief changes and next calls.
+- Newcomer: a researcher from an adjacent field. Assumed knowledge: basic supervised training and accuracy.
+
+## The audience question
+Does the new loss beat the baseline on held-out data?
+
+## The main point
+The baseline establishes an honest reference on held-out data, and the new loss improves accuracy to 0.90.
+
+## Key findings
+- Held-out baseline accuracy is trustworthy and gives a fair comparison bar.
+
+## The spine
+- **Once upon a time:** Standard training evaluated models without a clean held-out bar.
+- **Every day:** Improvements were hard to trust without a clean baseline.
+- **One day:** We tested whether a new loss beats the baseline on held-out data.
+- **Because of that:** We built a clean baseline and checked held-out accuracy.
+- **Because of that:** The new loss lifted held-out accuracy from 0.81 to 0.90.
+- **Until finally:** We run the planned ablation next to verify which term drives the gain.
+
+## Running examples
+- Toy held-out evaluation split comparing baseline (0.81) against the new loss (0.90).
+
+## Terms
+- **held-out data** (teach): examples kept aside during training so accuracy reflects generalization.
+
+## Keep out of the main story
+- Internal run scripts, raw log paths, and loop bookkeeping.
+
+## Slide budget
+- Main Story: 1 · Technical Explanations: 1 · Progress & Experiments: 2 · Upcoming Work: 1.
+"""
+STORYLINE_OBJ = {
+    "main_point": "The new loss raises held-out accuracy from 0.81 to 0.90 over a trustworthy baseline.",
+    "concepts": [
+        {"id": "held-out", "label": "held-out data", "needs": [], "assumed": False, "policy": "teach"},
+    ],
+    "slides": [
+        {"id": "cover", "section": "main", "kind": "cover", "headline": "The question",
+         "sub": "Does the new loss beat the baseline on held-out data?", "beat": "spine:one-day",
+         "teaches": ["held-out"], "uses": [], "evidence": [], "numbers": [], "layout": "cover"},
+        {"id": "method-how", "section": "method", "kind": "content", "headline": "How it works",
+         "sub": "From data to a verdict", "beat": "spine:because-1",
+         "teaches": [], "uses": ["held-out"], "evidence": [], "numbers": [], "layout": "flow"},
+        {"id": "where-things-stand", "section": "progress", "kind": "content", "headline": "Where things stand",
+         "sub": "Current status on the baseline claim", "beat": "key:baseline",
+         "teaches": [], "uses": ["held-out"], "evidence": [], "numbers": [], "layout": "cards"},
+        {"id": "the-numbers", "section": "progress", "kind": "content", "headline": "The numbers",
+         "sub": "Baseline vs new loss accuracy", "beat": "spine:because-2",
+         "teaches": [], "uses": ["held-out"], "evidence": [],
+         "numbers": [{"text": "0.90", "vs": "0.81 baseline", "src": ""}], "layout": "table"},
+        {"id": "roadmap", "section": "upcoming", "kind": "content", "headline": "Roadmap",
+         "sub": "Milestones ahead", "beat": "spine:until-finally",
+         "teaches": [], "uses": [], "evidence": [], "numbers": [], "layout": "flow"},
+    ],
+}
+DECK = """<section class="slide cover" data-section="main" data-slide-id="cover">
   <div class="band"><p class="kicker">Research briefing</p><h1>The question</h1>
     <p class="sub">Does the new loss $\\mathcal{L}_{new}$ beat the baseline on held-out data?</p></div>
   <p>See <a href="#M1">M1</a>.</p>
 </section>
 
-<section class="slide" data-section="method">
+<section class="slide" data-section="method" data-slide-id="method-how">
   <h2>How it works</h2>
   <p class="sub">From data to a verdict</p>
   <div class="flow"><div class="box teal"><h3>Data</h3></div><div class="box navy"><h3>Model</h3></div><div class="box sage"><h3>Better?</h3></div></div>
   <svg viewBox="0 0 200 40"><defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z"/></marker></defs><line x1="10" y1="20" x2="190" y2="20" stroke="#087F8C" marker-end="url(#arr)"/></svg>
 </section>
 
-<section class="slide" data-section="progress">
+<section class="slide" data-section="progress" data-slide-id="where-things-stand">
   <h2>Where things stand</h2>
   <ul><li>Update {n}.</li><li>The baseline claim <a href="#claim-base-acc">base-acc</a> is in the record.</li></ul>
 </section>
 
-<section class="slide" data-section="progress">
+<section class="slide" data-section="progress" data-slide-id="the-numbers">
   <h2>The numbers</h2>
   <div class="cols">
     <table><thead><tr><th>Method</th><th class="num">Accuracy</th></tr></thead>
@@ -244,7 +303,7 @@ DECK = """<section class="slide cover" data-section="main">
   </div>
 </section>
 
-<section class="slide" data-section="upcoming">
+<section class="slide" data-section="upcoming" data-slide-id="roadmap">
   <h2>Roadmap</h2>
   <div class="flow"><div class="box"><a href="#M1">M1</a><h3>A trustworthy baseline</h3></div><div class="box"><a href="#M2">M2</a><h3>An ablation</h3></div></div>
 </section>
@@ -271,7 +330,15 @@ if m:
         logcall({"event": "message", "who": who, "msg": msg, "fresh": "Fresh context" in card})
         out(agent())
     outrel = re.search(r"^- `([^`]+)`(?:, with:|\.)$", card, re.M).group(1)
-    key = re.search(r"^\s{4}(STATUS|VERDICT|ASSESSMENT|PLAN|DECK):", card, re.M).group(1)
+    key = re.search(r"^\s{4}(STATUS|VERDICT|ASSESSMENT|PLAN|DECK|STORY):", card, re.M).group(1)
+    if role == "reporter" and key == "STORY":
+        story_p = ".herdr-loop/slides/story.md"
+        if not (cwd / story_p).exists() or "Keep `" not in card:
+            write(story_p, STORY_MD)
+        write(".herdr-loop/slides/storyline.json", json.dumps(STORYLINE_OBJ, indent=2) + "\n")
+        logcall({"event": "story", "fresh": "Fresh context" in card})
+        write(outrel, "## For the human\n- Planned the story contract and 5-slide storyline.\nSTORY: UPDATED\n")
+        out(agent())
     if role == "reporter":  # write or update the deck; a request from the human becomes its own slide
         n = bump("deck")
         deckp = re.search(r"One HTML file: `([^`]+)`", card).group(1)
@@ -280,10 +347,15 @@ if m:
             if "## The human asked for these changes" in card else []
         old = (cwd / deckp).read_text() if (cwd / deckp).exists() else ""
         prev = re.search(r"(?s)<section class=\"slide\"[^>]*>\s*<h2>Your request</h2>.*?</section>", old)
+        sl = json.loads(json.dumps(STORYLINE_OBJ))
         if asks or prev:
-            deck += ("\n<section class=\"slide\" data-section=\"upcoming\">\n  <h2>Your request</h2>\n  <ul>" + "".join(f"<li>{x}</li>" for x in asks)
+            deck += ("\n<section class=\"slide\" data-section=\"upcoming\" data-slide-id=\"your-request\">\n  <h2>Your request</h2>\n  <ul>" + "".join(f"<li>{x}</li>" for x in asks)
                      + "</ul>\n</section>\n") if asks else "\n" + prev.group(0) + "\n"
+            sl["slides"].append({"id": "your-request", "section": "upcoming", "kind": "content",
+                                 "headline": "Your request", "sub": "Requested update", "beat": "human",
+                                 "teaches": [], "uses": [], "evidence": [], "numbers": [], "layout": "cards"})
         write(deckp, deck)
+        write(".herdr-loop/slides/storyline.json", json.dumps(sl, indent=2) + "\n")
         logcall({"event": "deck", "n": n, "asks": asks, "fresh": "Fresh context" in card})
         write(outrel, f"## For the human\n- Updated the deck (update {n}).\nDECK: UPDATED\n")
         out(agent())
