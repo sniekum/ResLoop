@@ -167,6 +167,7 @@ from sloop.slides_story import (  # noqa: E402, F401
     story_file,
     story_needs_revision,
     story_problems,
+    story_template,
     storyline_file,
     storyline_structure_changed,
     storyline_summary_text,

@@ -61,7 +61,7 @@ from .record import (
     set_milestone_status,
 )
 from .slides_lint import lint_summary
-from .slides_story import record_story_file, story_file
+from .slides_story import record_story_file, story_file, story_problems, write_story
 from .slides_feed import (
     parse_question_options,
     run_slides_pipeline,
@@ -3295,6 +3295,16 @@ class Loop(CardsMixin):
                                     fresh=fresh, human=True)
                 yield ok("The reporter is regenerating the slides from scratch." if fresh
                          else ("The reporter will update the slides" + (" with your change." if msg_args else ".")))
+            elif cmd == "story_save":
+                if not self.record_on():
+                    raise ValueError("the story contract needs a project record (research/MILESTONES.md)")
+                text = args[0] if args else ""
+                probs = story_problems(text)
+                if probs:
+                    raise ValueError(" ".join(probs))
+                write_story(self.repo, text, human_edited=True, strict=True)
+                self.request_slides("you edited the story", fresh=True, human=True)
+                yield ok("Saved the story contract and queued a fresh slides update.")
             elif cmd == "note_remove":
                 if len(args) >= 2 and args[0] == "paused":
                     yield ok(self.remove_note(int(args[1]), which="paused"))

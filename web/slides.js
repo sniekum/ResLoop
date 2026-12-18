@@ -1,7 +1,7 @@
 // The Slides tab: the reporter's deck about where the project stands (from /api/slides, so it works with no loop
 // running), one slide at a time, with version comparison, standalone HTML export, and print view (?print=slides).
 
-let SL = null, slSig = "", slRepo = null, slIdx = 0, slVer = 0, slLoading = false, slCompare = false;
+let SL = null, slSig = "", slRepo = null, slIdx = 0, slVer = 0, slLoading = false, slCompare = false, slViewMode = "slides";
 const slWhen = (t) => t ? new Date(t * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"}) : "";
 
 const slHtml = (r) => r && r.format === "html";
@@ -25,7 +25,7 @@ async function loadSlides(force = false) {
   slLoading = true;
   try {
     const want = SEL;
-    if (slRepo !== SEL) { slRepo = SEL; slVer = 0; slCompare = false; slIdx = store.get("slide:" + SEL, 0); force = true; }
+    if (slRepo !== SEL) { slRepo = SEL; slVer = 0; slCompare = false; slViewMode = "slides"; slIdx = store.get("slide:" + SEL, 0); force = true; }
     const r = await get(`/api/slides?repo=${encodeURIComponent(SEL)}&v=${slVer}`);
     if (want !== SEL || !r || r.ok === false) return;
     const live = ST && ST.running ? ST.state.slides : null;
@@ -34,7 +34,7 @@ async function loadSlides(force = false) {
     slSig = sig; SL = r; renderSlides();
   } catch (e) { } finally { slLoading = false; }
 }
-function resetSlides() { SL = null; slSig = ""; slRepo = null; slCompare = false; $("#slides").innerHTML = ""; }
+function resetSlides() { SL = null; slSig = ""; slRepo = null; slCompare = false; slViewMode = "slides"; $("#slides").innerHTML = ""; }
 
 function slidePlainLines(s) {
   const txt = s && s.sec ? s.sec.textContent : (s && s.text) || "";
@@ -110,6 +110,103 @@ function changesSinceVersion(versions, seenV, latestV) {
   return {fromV: seenV, toV: latestV, belief, added, evidence, keys: new Set(byKey.keys())};
 }
 
+function storyMainPoint(storyText) {
+  const m = String(storyText || "").match(/^##\s+The main point\s*\n+([\s\S]*?)(?=\n##\s|$)/im);
+  return m ? m[1].replace(/\s+/g, " ").trim() : "";
+}
+function renderStorylineHtml(slides) {
+  const sl = SL && SL.storyline && Array.isArray(SL.storyline.slides) && SL.storyline.slides.length ? SL.storyline : null;
+  const mainPt = (sl && sl.main_point) || storyMainPoint(SL && SL.story) || "";
+  const conceptLabels = {};
+  if (sl && Array.isArray(sl.concepts)) {
+    for (const c of sl.concepts) if (c && c.id) conceptLabels[c.id] = c.label || c.id;
+  }
+  const secMeta = (raw) => {
+    const k = String(raw || "").split(":")[0].trim().toLowerCase();
+    const map = {
+      main: {key: "main", label: "Main Story", color: "navy"},
+      story: {key: "main", label: "Main Story", color: "navy"},
+      method: {key: "method", label: "Technical Explanations", color: "teal"},
+      technical: {key: "method", label: "Technical Explanations", color: "teal"},
+      progress: {key: "progress", label: "Progress & Experiments", color: "sage"},
+      experiments: {key: "progress", label: "Progress & Experiments", color: "sage"},
+      upcoming: {key: "upcoming", label: "Upcoming Work", color: "amber"},
+      future: {key: "upcoming", label: "Upcoming Work", color: "amber"},
+      appendix: {key: "appendix", label: "Appendix", color: "slate"},
+    };
+    if (String(raw || "").includes(":")) {
+      const lbl = String(raw).split(":").slice(1).join(":").trim();
+      return {key: k || "other", label: lbl || raw, color: (map[k] && map[k].color) || "slate"};
+    }
+    return map[k] || {key: k || "other", label: raw || "Slides", color: "slate"};
+  };
+  const items = sl
+    ? (() => {
+        const covered = new Set();
+        const out = sl.slides.map((entry, idx) => {
+          const matchIdx = slideIdxFor(slides, {id: entry.id, title: entry.headline});
+          if (matchIdx >= 0) covered.add(matchIdx);
+          return {
+            n: matchIdx >= 0 ? matchIdx + 1 : idx + 1,
+            targetIdx: matchIdx,
+            headline: entry.headline || `Slide ${idx + 1}`,
+            sub: entry.sub || "",
+            teaches: (entry.teaches || []).map(id => conceptLabels[id] || id),
+            sec: secMeta(entry.section),
+          };
+        });
+        slides.forEach((s, idx) => {
+          if (!covered.has(idx)) {
+            out.push({n: idx + 1, targetIdx: idx, headline: s.title, sub: "", teaches: [],
+                      sec: s.section || {key: "other", label: "Slides", color: "slate"}});
+          }
+        });
+        return out;
+      })()
+    : slides.map((s, idx) => ({
+        n: idx + 1,
+        targetIdx: idx,
+        headline: s.title,
+        sub: "",
+        teaches: [],
+        sec: s.section || {key: "other", label: "Slides", color: "slate"},
+      }));
+  const groups = [];
+  for (const it of items) {
+    if (!groups.length || groups[groups.length - 1].key !== it.sec.key) {
+      groups.push({key: it.sec.key, label: it.sec.label, color: it.sec.color, items: []});
+    }
+    groups[groups.length - 1].items.push(it);
+  }
+  const groupsHtml = groups.map(g => `<div class="sl-st-sec slsec-${esc(g.color)}">
+    <div class="slsec-h"><span class="slsec-dot"></span><span>${esc(g.label)}</span></div>
+    <ol class="sl-st-list">${g.items.map(it => `<li class="sl-st-item">
+      <span class="sln">${it.n}</span>
+      <div class="sl-st-body">
+        ${it.targetIdx >= 0 ? `<button type="button" class="link sl-st-link" data-sl="${it.targetIdx}">${esc(it.headline)}</button>` : `<strong>${esc(it.headline)}</strong>`}
+        ${it.sub ? `<p class="sl-st-sub">${esc(it.sub)}</p>` : ""}
+        ${it.teaches.length ? `<div class="sl-st-teaches">Introduces: ${it.teaches.map(esc).join(", ")}</div>` : ""}
+      </div>
+    </li>`).join("")}</ol>
+  </div>`).join("");
+  const acts = SNAP ? "" : `<div class="sl-st-acts">
+    <button type="button" data-slstory-edit>Edit story</button>
+    <button type="button" class="quiet" data-slexport-quiz>Export HTML + “Check yourself” quiz</button>
+  </div>`;
+  const contractHtml = SL && SL.story
+    ? `<details class="sl-st-contract"><summary>Show story contract (<code>story.md</code>)</summary><div class="prose">${md(SL.story)}</div></details>`
+    : "";
+  return `<div class="sl-storyline">
+    <div class="sl-st-head">
+      <div><h2>Storyline</h2><p class="hint">Read the whole argument in a minute. Click any headline to open its slide.</p></div>
+      ${acts}
+    </div>
+    ${mainPt ? `<div class="sl-st-main"><span class="hint">Main point</span>${esc(mainPt)}</div>` : ""}
+    ${groupsHtml}
+    ${contractHtml}
+  </div>`;
+}
+
 function renderSlides() {
   const box = $("#slides");
   if (!SL) { box.innerHTML = ""; return; }
@@ -164,10 +261,15 @@ function renderSlides() {
   const revFlagChip = !SNAP && curRev && curRev.pass === false
     ? `<span class="pl-doubt" tabindex="0" data-tip="${esc(revFlagTip || "The slides reviewer flagged remaining issues.")}" data-tip-title="Slides reviewer note">Deck flagged</span>`
     : "";
+  const viewToggle = n ? `<div class="sl-view-toggle" role="group" aria-label="View mode">
+      <button type="button" data-slview="slides" aria-pressed="${slViewMode === "slides" ? "true" : "false"}">Slides</button>
+      <button type="button" data-slview="storyline" aria-pressed="${slViewMode === "storyline" ? "true" : "false"}">Storyline</button>
+    </div>` : "";
   const tools = `<div class="sltool">
       <select id="sl-ver" aria-label="Version"><option value="0">Latest</option>${SL.versions.map(x => `<option value="${x.v}"${x.v === slVer ? " selected" : ""}>Version ${x.v}, ${esc(slWhen(x.t))}</option>`).join("")}</select>
+      ${viewToggle}
       <span class="hint grow">${esc(status)}${revFlagChip ? " " + revFlagChip : ""}</span>
-      ${canCompare ? `<button data-slcmp class="${slCompare ? "primary" : ""}">${slCompare ? "Hide diff" : `Compare with v${SL.v - 1}`}</button>` : ""}
+      ${slViewMode === "slides" && canCompare ? `<button data-slcmp class="${slCompare ? "primary" : ""}">${slCompare ? "Hide diff" : `Compare with v${SL.v - 1}`}</button>` : ""}
       ${n ? `<button data-ask="slide" data-askid="${slIdx}">Ask Advisor</button><button data-slexport>Export HTML</button><button data-slprint>Print / PDF</button>` : ""}</div>`;
   const autoLbl = SL.model_default ? `Default (${SL.model_default})` : "Default";
   const writerSel = typeof modelSelectHtml === "function"
@@ -267,7 +369,9 @@ function renderSlides() {
   box.dataset.idx = slIdx;
 
   let view;
-  if (slCompare && prevMatch) {
+  if (slViewMode === "storyline") {
+    view = renderStorylineHtml(slides);
+  } else if (slCompare && prevMatch) {
     view = `<div class="slcmp">
       <div class="slcmp-col"><div class="slcmp-lbl">Previous (v${SL.v - 1})</div>${SL.prev_format === "html" ? `<div class="dslot-prev"></div>` : `<div class="stage"><div class="slide prose">${md(prevMatch.text, {repo: SEL, base: ""})}</div></div>`}</div>
       <div class="slcmp-col"><div class="slcmp-lbl">Current (v${SL.v})</div>${slHtml(SL) ? `<div class="dslot"></div>` : `<div class="stage"><div class="slide prose">${md(s.text, {repo: SEL, base: ""})}</div></div>`}</div>
@@ -303,22 +407,30 @@ function renderSlides() {
   }
   const navSec = s && s.section ? `<span class="slnav-sec slsec-${esc(s.section.color)}">${esc(s.section.label)}</span>` : "";
 
+  const navBar = slViewMode === "slides"
+    ? `<div class="row slnav"><button data-slgo="-1"${slIdx ? "" : " disabled"}>← Previous</button>${navSec}<span class="hint">${slIdx + 1} of ${n}</span><button data-slgo="1"${slIdx < n - 1 ? "" : " disabled"}>Next →</button></div>`
+    : "";
   box.innerHTML = `<div class="sl"><nav class="sllist">${listHtml}</nav>
       <div class="slmain">${tools}${genBar}${sinceLead}${chg}
         ${view}
-        <div class="row slnav"><button data-slgo="-1"${slIdx ? "" : " disabled"}>← Previous</button>${navSec}<span class="hint">${slIdx + 1} of ${n}</span><button data-slgo="1"${slIdx < n - 1 ? "" : " disabled"}>Next →</button></div>
+        ${navBar}
       </div></div>`;
-  if (slHtml(SL)) {
-    const st = deckStage(s, {repo: SEL, n: slIdx + 1, total: n, foot: deckFooter(slides, SL.project || "", cur && cur.t)});
-    box.querySelector(".dslot").replaceWith(st);
-    deckShow(st);
+  if (slViewMode === "slides") {
+    if (slHtml(SL)) {
+      const st = deckStage(s, {repo: SEL, n: slIdx + 1, total: n, foot: deckFooter(slides, SL.project || "", cur && cur.t)});
+      box.querySelector(".dslot").replaceWith(st);
+      deckShow(st);
+    } else {
+      markTerms(box.querySelector(".slide"));
+    }
+    if (slCompare && prevMatch && SL.prev_format === "html") {
+      const pst = deckStage(prevMatch, {repo: SEL, n: slIdx + 1, total: prevSlides.length, foot: `Version ${SL.v - 1}`});
+      box.querySelector(".dslot-prev").replaceWith(pst);
+      deckShow(pst);
+    }
   } else {
-    markTerms(box.querySelector(".slide"));
-  }
-  if (slCompare && prevMatch && SL.prev_format === "html") {
-    const pst = deckStage(prevMatch, {repo: SEL, n: slIdx + 1, total: prevSlides.length, foot: `Version ${SL.v - 1}`});
-    box.querySelector(".dslot-prev").replaceWith(pst);
-    deckShow(pst);
+    const stBox = box.querySelector(".sl-storyline");
+    if (stBox) markTerms(stBox);
   }
   const list = box.querySelector(".sllist"); list.scrollTop = keep.list; box.querySelector(".slmain").scrollTop = keep.main;
   const sel = list.querySelector(".sli.sel"); if (sel) sel.scrollIntoView({block: "nearest"});
@@ -326,19 +438,58 @@ function renderSlides() {
   $("#sl-ver").onchange = (e) => { slVer = +e.target.value; slCompare = false; loadSlides(true); };
 }
 function titleLink(slides, t) { const i = slides.findIndex(x => x.title === t); return i < 0 ? esc(t) : `<button class="link" data-sl="${i}">${esc(t)}</button>`; }
-function goSlide(i) { if (!SL) return; slIdx = i; slCompare = false; store.set("slide:" + SEL, i); renderSlides(); }
+function goSlide(i) { if (!SL) return; slIdx = i; slViewMode = "slides"; slCompare = false; store.set("slide:" + SEL, i); renderSlides(); }
+
+function openStoryEditor() {
+  if (!SL || SNAP) return;
+  const dlg = $("#story-dlg"), ta = $("#story-text"), err = $("#story-err"), busy = $("#story-busy");
+  if (!dlg || !ta) return;
+  ta.value = (SL.story && SL.story.trim()) ? SL.story : (SL.story_template || "");
+  err.hidden = true; err.textContent = ""; busy.textContent = "";
+  $("#story-save").disabled = false;
+  dlg.showModal();
+  ta.focus();
+}
+$("#story-cancel")?.addEventListener("click", () => $("#story-dlg").close());
+$("#story-text")?.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); $("#story-form")?.requestSubmit(); }
+});
+$("#story-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!SEL) return;
+  const ta = $("#story-text"), err = $("#story-err"), busy = $("#story-busy"), btn = $("#story-save");
+  err.hidden = true; err.textContent = "";
+  busy.textContent = "Saving…"; btn.disabled = true;
+  try {
+    const r = await post("/api/slides/story", {repo: SEL, story: ta.value});
+    if (!r.ok) {
+      err.textContent = r.msg || "Please include every required ## section heading.";
+      err.hidden = false;
+      return;
+    }
+    $("#story-dlg").close();
+    toast(r.msg || "Saved story contract");
+    loadSlides(true);
+    refreshProject();
+  } finally {
+    busy.textContent = ""; btn.disabled = false;
+  }
+});
 
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-sl],[data-slgo],[data-slcmp],[data-slseen],[data-slregen],[data-slstop],[data-slupdate],[data-slask],[data-slprint],[data-slexport]"); if (!b) return;
+  const b = e.target.closest("[data-sl],[data-slgo],[data-slcmp],[data-slseen],[data-slview],[data-slstory-edit],[data-slregen],[data-slstop],[data-slupdate],[data-slask],[data-slprint],[data-slexport],[data-slexport-quiz]"); if (!b) return;
   const d = b.dataset;
   if (d.sl !== undefined) return goSlide(+d.sl);
   if (d.slgo) return goSlide(slIdx + +d.slgo);
+  if (d.slview !== undefined) { slViewMode = d.slview === "storyline" ? "storyline" : "slides"; renderSlides(); return; }
+  if (d.slstoryEdit !== undefined) { openStoryEditor(); return; }
   if (d.slcmp !== undefined) { slCompare = !slCompare; renderSlides(); return; }
   if (d.slseen !== undefined) { if (SEL) store.set("slseen:" + SEL, +d.slseen); renderSlides(); return; }
-  if (d.slexport !== undefined) {
-    const url = withT(`/api/slides/export?repo=${encodeURIComponent(SEL)}&v=${slVer}`);
+  if (d.slexport !== undefined || d.slexportQuiz !== undefined) {
+    const quiz = d.slexportQuiz !== undefined ? "&quiz=1" : "";
+    const url = withT(`/api/slides/export?repo=${encodeURIComponent(SEL)}&v=${slVer}${quiz}`);
     const a = document.createElement("a"); a.href = url; a.download = ""; document.body.appendChild(a); a.click(); a.remove();
-    toast("Exporting standalone HTML"); return;
+    toast(quiz ? "Exporting HTML with Check yourself quiz" : "Exporting standalone HTML"); return;
   }
   if (d.slstop !== undefined) {
     b.disabled = true;
@@ -371,7 +522,7 @@ document.addEventListener("click", async (e) => {
   }
 });
 document.addEventListener("keydown", (e) => {
-  if (VIEW !== "slides" || !SL || e.metaKey || e.ctrlKey || e.altKey || $("#dlg").open || $("#search-dlg")?.open || e.target.closest("input,textarea,select,.xterm")) return;
+  if (VIEW !== "slides" || slViewMode !== "slides" || !SL || e.metaKey || e.ctrlKey || e.altKey || $("#dlg").open || $("#search-dlg")?.open || $("#story-dlg")?.open || e.target.closest("input,textarea,select,.xterm")) return;
   const n = slList(SL).length; if (!n) return;
   const to = {ArrowRight: slIdx + 1, ArrowDown: slIdx + 1, PageDown: slIdx + 1, " ": slIdx + 1, ArrowLeft: slIdx - 1, ArrowUp: slIdx - 1, PageUp: slIdx - 1, Home: 0, End: n - 1}[e.key];
   if (to === undefined) return;

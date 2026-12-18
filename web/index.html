@@ -183,6 +183,13 @@
  <div id="storage-body" class="storage-body"></div>
  <div class="row"><span class="busy" id="storage-busy"></span><span class="grow"></span><button type="button" id="storage-close">Close</button></div>
 </form></dialog>
+<dialog id="story-dlg" class="story-dlg" aria-labelledby="story-title"><form method="dialog" id="story-form">
+ <div class="st-head"><h3 id="story-title">Edit story contract (<code>story.md</code>)</h3></div>
+ <p class="hint">Your edits take precedence on future slide updates. Keep all nine <code>##</code> section headings; saving queues a fresh storyline pass.</p>
+ <textarea id="story-text" rows="18" spellcheck="true"></textarea>
+ <div id="story-err" class="story-err" hidden></div>
+ <div class="row"><span class="hint">⌘↵ to save</span><span class="grow"></span><span class="busy" id="story-busy"></span><button type="button" id="story-cancel">Cancel</button><button type="submit" class="primary" id="story-save">Save &amp; update slides</button></div>
+</form></dialog>
 <script>const TOKEN = "__TOKEN__";</script>
 <script src="/vendor/xterm.js"></script>
 <script src="/vendor/addon-fit.js"></script>

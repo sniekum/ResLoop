@@ -780,12 +780,18 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     check(pg.locator(".slcmp .slcmp-col").count() == 2 and pg.locator(".sldiff-box").is_visible(),
           "slide diff shows side-by-side comparison and text changes")
     pg.click("[data-slcmp]")
-    # standalone single-file HTML export endpoint
+    # standalone single-file HTML export endpoint (default: Start here + Terms, no quiz; ?quiz=1 adds Check yourself)
     exp_url = f"http://127.0.0.1:{PORT}/api/slides/export?repo={urllib.request.quote(str(toy))}&t={app.token}"
     with urllib.request.urlopen(exp_url, timeout=10) as er:
         exp_cd, exp_html = er.headers.get("Content-Disposition") or "", er.read().decode("utf-8", errors="replace")
-    check("attachment" in exp_cd and "<section class=\"slide\"" in exp_html and ".dpage" in exp_html,
-          "standalone HTML slide export downloads a self-contained deck")
+    check("attachment" in exp_cd and "<section class=\"slide\"" in exp_html and ".dpage" in exp_html
+          and "Start here: what you will be able to answer" in exp_html
+          and "Terms used in this deck" in exp_html and "Check yourself" not in exp_html,
+          "standalone HTML slide export includes Start here and Terms used in this deck, omitting Check yourself by default")
+    with urllib.request.urlopen(exp_url + "&quiz=1", timeout=10) as qer:
+        q_html = qer.read().decode("utf-8", errors="replace")
+    check("Check yourself" in q_html and "Check yourself: answers" in q_html,
+          "export with ?quiz=1 appends the optional Check yourself retrieval-practice slides")
     pg.click('.dpage a.xlink[data-xclaim="base-acc"]')
     pg.wait_for_selector('#v-explorer:not([hidden]) .claim details[open] [data-challenge], #v-explorer:not([hidden]) .claim details[open] .trail',
                          timeout=10000)
@@ -850,6 +856,42 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     pg.wait_for_selector(".sl-since", state="detached", timeout=5000)
     check(pg.locator(".sl-since").count() == 0 and pg.locator(".sllist .sli-dot").count() == 0,
           "clicking Mark seen hides the 'Since you last looked' lead and clears sidebar dots")
+    # Phase 4: Storyline ghost-deck view + clickable headline jump + Edit story modal
+    pg.click('[data-slview="storyline"]')
+    pg.wait_for_selector(".sl-storyline", timeout=5000)
+    check(pg.locator(".sl-storyline .sl-st-sec").count() >= 1
+          and pg.locator(".sl-storyline [data-slstory-edit]").is_visible()
+          and pg.locator(".sl-storyline [data-slexport-quiz]").is_visible(),
+          "Storyline view renders grouped headlines with Edit story and optional quiz export")
+    pg.screenshot(path=str(out / "slides-storyline.png"))
+    pg.locator(".sl-storyline .sl-st-link").last.click()
+    pg.wait_for_selector(".sl .dpage", timeout=5000)
+    check(pg.locator('[data-slview="slides"]').get_attribute("aria-pressed") == "true",
+          "clicking a headline in Storyline view opens that slide directly")
+    pg.click('[data-slview="storyline"]')
+    pg.wait_for_selector(".sl-storyline [data-slstory-edit]", timeout=5000)
+    pg.click("[data-slstory-edit]")
+    pg.wait_for_selector("#story-dlg[open]", timeout=5000)
+    orig_story_val = pg.locator("#story-text").input_value()
+    pg.fill("#story-text", "## Readers\nOnly one heading.")
+    pg.click("#story-save")
+    pg.wait_for_selector("#story-err:not([hidden])", timeout=5000)
+    check("Missing or empty section" in pg.locator("#story-err").inner_text() and pg.locator("#story-dlg").get_attribute("open") is not None,
+          "Edit story refuses contracts with missing ## headings and shows an inline error")
+    n_before_story = pg.locator("#sl-ver option").count()
+    edited_val = orig_story_val.replace("## The main point\n", "## The main point\nEdited by human: ", 1)
+    if "Edited by human:" not in edited_val:
+        edited_val = orig_story_val + "\n"
+    pg.fill("#story-text", edited_val)
+    pg.click("#story-save")
+    pg.wait_for_function("() => !document.querySelector('#story-dlg').open", timeout=10000)
+    pg.wait_for_function(f"() => document.querySelectorAll('#sl-ver option').length > {n_before_story}", timeout=60000)
+    st_saved = (toy / ".herdr-loop" / "slides" / "story.md").read_text()
+    st_meta = json.loads((toy / ".herdr-loop" / "slides" / "story-state.json").read_text())
+    check("Edited by human:" in st_saved and st_meta.get("human_edited") is True,
+          f"saving Edit story writes story.md with human_edited=True and queues a fresh slides update ({st_meta})")
+    pg.click('[data-slview="slides"]')
+    pg.wait_for_selector(".sl .dpage", timeout=5000)
     pg.click("#tab-agents")
     pg.wait_for_selector('#alist h3', timeout=10000)
     heads = pg.locator("#alist h3").all_inner_texts()

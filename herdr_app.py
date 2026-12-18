@@ -1688,6 +1688,35 @@ def slides_post(repo: Path, body: dict) -> dict:
     return {"ok": True, "busy": True, "model": chosen["name"], "via": "standalone"}
 
 
+def slides_story_save(repo: Path, body: dict) -> dict:
+    """Save a human-edited story.md contract and trigger a fresh storyline + slides pass."""
+    if not (repo / H.RECORD_DIR / "MILESTONES.md").exists():
+        return {"ok": False, "msg": "Overview Slides need a project record (research/MILESTONES.md)."}
+    text = str(body.get("story") or "")
+    probs = H.story_problems(text)
+    if probs:
+        return {"ok": False, "msg": " ".join(probs), "problems": probs}
+    if live_info(repo):
+        r = ask(loop_sock(repo), "story_save", [text], timeout=30)
+        return {"ok": bool(r.get("ok")), "msg": str(r.get("msg") or ""), "via": "loop"}
+    H.write_story(repo, text, human_edited=True, strict=True)
+    # Mirror to research/slides/story.md when no loop is running so it stays visible alongside deck.html
+    try:
+        rsf = H.record_story_file(repo)
+        rsf.parent.mkdir(parents=True, exist_ok=True)
+        rsf.write_text(text.strip() + "\n")
+    except OSError:
+        pass
+    if body.get("update", True):
+        res = slides_post(repo, {"op": "regenerate"})
+        if res.get("ok"):
+            return {"ok": True, "msg": "Saved the story contract and started updating the slides.",
+                    "busy": bool(res.get("busy")), "via": "standalone"}
+        return {"ok": True, "msg": "Saved the story contract (couldn't start slide update: " + str(res.get("msg") or "") + ").",
+                "via": "saved_only"}
+    return {"ok": True, "msg": "Saved the story contract.", "via": "saved_only"}
+
+
 VIZ_RUNS_LOCK = threading.Lock()
 VIZ_RUNS: dict = {}  # f"{loop_key}/{vid}" -> {"proc": Popen|None, "stopped": bool}
 
@@ -1869,7 +1898,10 @@ def make_handler(conf: dict):
                     return self._json(res)
                 if u.path == "/api/slides/export":  # standalone single-file HTML slide deck download
                     try:
-                        fname, doc = H.export_slides_html(known_project(q.get("repo", "")), int(q.get("v") or 0))
+                        quiz = str(q.get("quiz") or "").strip().lower() in ("1", "true", "yes")
+                        fname, doc = H.export_slides_html(
+                            known_project(q.get("repo", "")), int(q.get("v") or 0), check_yourself=quiz,
+                        )
                     except FileNotFoundError:
                         return self._send(404, b"no slides to export", "text/plain")
                     safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", fname) or "slides.html"
@@ -2033,6 +2065,8 @@ def make_handler(conf: dict):
                     return self._json(plain_post(repo, body))
                 if path == "/api/slides":  # regenerate or update Overview Slides (running or stopped)
                     return self._json(slides_post(repo, body))
+                if path == "/api/slides/story":  # save human-edited story.md contract + queue full storyline pass
+                    return self._json(slides_story_save(repo, body))
                 if path == "/api/glossary/explain":
                     return self._json(H.explain_term(
                         repo, str(body.get("term", "")), str(body.get("context", "")), env=child_env()

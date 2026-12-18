@@ -1563,6 +1563,63 @@ def unit(code: Path) -> None:
                           and p3_seq == ["storyline", "critic", "html_bad_lint", "lint_fix", "cold_read", "review", "revise", "cold_read", "review"]
                           and r_p3["sent_back"] == 1 and r_p3["review"]["pass"] is True and r_p3["review"]["probes"] == 5,
                           f"Phase 3 pipeline runs pre-review lint_fix on blocking failures and enforces probes>=4 during cold-read review ({p3_seq}, {r_p3})")
+
+                    # Phase 4: story_template, newcomer export (Start here, used-only Terms, optional Check yourself off by default),
+                    # and human-edited story.md driving the next storyline pass without being overwritten
+                    tpl = H.story_template(st_repo)
+                    check(H.story_problems(tpl) == [], f"story_template builds a valid starter contract ({H.story_problems(tpl)})")
+                    (st_repo / "research" / "OBJECTIVE.md").write_text(
+                        "# Scientific objective\n## Question\nDoes X beat Y?\n\n"
+                        "## Terms\n"
+                        "- **held-out**: data kept aside during training so accuracy tests generalization.\n"
+                        "- **unused-zorblax**: a term never mentioned in any slide.\n"
+                    )
+                    (st_repo / H.LOOP / "slides" / "deck.html").write_text(
+                        '<section class="slide cover" data-section="main" data-slide-id="cover"><h1>Does X beat Y?</h1></section>\n'
+                        '<section class="slide" data-section="progress" data-slide-id="f-main">'
+                        '<h2>X beats Y on held-out data</h2><p>Accuracy reaches 90% on held-out pairs.</p></section>\n'
+                    )
+                    _, exp_def = H.export_slides_html(st_repo, check_yourself=False)
+                    _, exp_quiz = H.export_slides_html(st_repo, check_yourself=True)
+                    check("Start here: what you will be able to answer" in exp_def
+                          and exp_def.find('data-slide-id="cover"') < exp_def.find('data-slide-id="export-start-here"') < exp_def.find('data-slide-id="f-main"')
+                          and "Terms used in this deck" in exp_def
+                          and "held-out" in exp_def.split("Terms used in this deck", 1)[1]
+                          and "unused-zorblax" not in exp_def
+                          and "Check yourself" not in exp_def,
+                          "Phase 4 export includes Start here (after cover) and Terms used in this deck (used terms only) while omitting Check yourself by default")
+                    check("Check yourself" in exp_quiz and "Check yourself: answers" in exp_quiz,
+                          "Phase 4 export includes Check yourself retrieval-practice slides when check_yourself=True")
+                    # Editing story.md with human_edited=True preserves the human contract and feeds it into the next storyline pass
+                    edited_story = good_story.replace("X beats Y by 10 points on held-out data.", "HUMAN_MAIN_POINT: X beats Y cleanly across 3 seeds.")
+                    H.write_story(st_repo, edited_story, human_edited=True, strict=True)
+                    saw_human_story = []
+
+                    def fake_p4_call(model, prompt, r, env, on_proc, is_stopped, what):
+                        if "# Overview Slides storyline (read-only)" in prompt:
+                            saw_human_story.append(("storyline", "Reuse the existing `story.md` unchanged" in prompt))
+                            sl2 = dict(good_sl, main_point="HUMAN_MAIN_POINT: X beats Y cleanly across 3 seeds.")
+                            return ("```storyline\n" + json.dumps(sl2) + "\n```", "")
+                        if "# Narrative critic (read-only)" in prompt:
+                            saw_human_story.append(("critic", "HUMAN_MAIN_POINT" in prompt))
+                            return ({"decision": "pass", "score": 4.9, "summary": "Aligned.", "title_only_story": "X beats Y.", "fixes": []}, "")
+                        if "# Slides cold read (read-only, deck text only)" in prompt:
+                            return ({"title_only_story": "X beats Y.", "newcomer_answers": [], "operator_answers": [], "stuck_slides": [], "stuck_terms": []}, "")
+                        if "# Slides review (read-only)" in prompt:
+                            return ({"pass": True, "clarity": 5, "narrative": 5, "probes": 5, "accurate": True, "summary": "Good.", "issues": []}, "")
+                        return (
+                            '<section class="slide cover" data-section="main" data-slide-id="cover"><h1>Does X beat Y?</h1></section>\n'
+                            '<section class="slide" data-section="progress" data-slide-id="f-main"><h2>X beats Y cleanly across 3 seeds</h2><p>Updated from human story.</p></section>',
+                            "",
+                        )
+
+                    r_p4 = H.generate_slides(st_repo, rebuild=True, call=fake_p4_call)
+                    check(r_p4["ok"]
+                          and ("storyline", True) in saw_human_story
+                          and ("critic", True) in saw_human_story
+                          and "HUMAN_MAIN_POINT" in H.read_story(st_repo)
+                          and H.load_storyline(st_repo).get("main_point", "").startswith("HUMAN_MAIN_POINT"),
+                          f"editing story.md preserves human edits and drives the next storyline pass ({saw_human_story})")
                 finally:
                     shutil.rmtree(st_repo, ignore_errors=True)
             finally:

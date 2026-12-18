@@ -18,7 +18,7 @@ from pathlib import Path
 
 from . import config as cfg
 from .slides_lint import section_key, section_label
-from .util import Paths, clip_words, heading_body, jsonl_dicts, load_json, objective_file, read_text, save_json, strip_markers
+from .util import Paths, clip_words, heading_body, jsonl_dicts, load_json, objective_file, read_text, save_json, section, strip_markers
 
 STATUS_USE = [
     ("supported", "State it directly, without making it stronger."),
@@ -244,6 +244,63 @@ def write_story(repo: Path, text: str, human_edited: bool = False, strict: bool 
     sf.write_text(clean + "\n")
     record_story_state(repo, human_edited=human_edited)
     return sf
+
+
+def story_template(repo: Path) -> str:
+    """Build a starter `story.md` draft from the project record so Edit story starts pre-filled even before a first run."""
+    from .record import parse_terms, record_view
+
+    root = Path(repo)
+    rd = root / cfg.RECORD_DIR
+    obj = read_text(objective_file(rd))
+    q = section(obj, "Question") or section(obj, "The question")
+    if not q:
+        body = re.sub(r"^\s*#\s+[^\n]*\n+", "", obj)
+        q = re.split(r"\n\s*\n|\n#", body, maxsplit=1)[0]
+    q = " ".join(q.split())[:400] or "What question is this project answering, and why does it matter?"
+    rv = record_view(root)
+    fds = [
+        f"- `{fid}`: {clip_words(f.get('statement') or '', 160)}"
+        for fid, f in sorted((rv.get("findings") or {}).items())
+        if isinstance(f, dict) and not f.get("dropped")
+    ]
+    terms = parse_terms(obj)
+    term_lines = [f"- **{t['term']}** (teach): {t['definition']}" for t in terms[:8] if t.get("term")]
+    return "\n".join([
+        "# Story contract",
+        "",
+        "## Readers",
+        "- Operator (needs what changed in belief, what is blocked, and upcoming decisions) and adjacent-field newcomer (assumed: basic scientific literacy).",
+        "",
+        "## The audience question",
+        q,
+        "",
+        "## The main point",
+        "State the single governing takeaway here in 1–2 plain sentences.",
+        "",
+        "## Key findings",
+        *(fds or ["- Summarize the 2–4 key findings that back the main point."]),
+        "",
+        "## The spine",
+        "- Once upon a time: what standard approaches assumed.",
+        "- Every day: why that fell short.",
+        "- One day: what this project tried instead.",
+        "- Because of that: what worked and what broke.",
+        "- Until finally: where things stand and what comes next.",
+        "",
+        "## Running examples",
+        "- Name 1–2 concrete running examples used across the deck.",
+        "",
+        "## Terms",
+        *(term_lines or ["- **Example term** (teach): plain-language meaning."]),
+        "",
+        "## Keep out of the main story",
+        "- Internal run IDs, file paths, and engineering-only plumbing.",
+        "",
+        "## Slide budget",
+        "- Main Story: 3–4 · Technical Explanations: 3–4 · Progress & Experiments: 1 per key finding · Upcoming: 2.",
+        "",
+    ])
 
 
 # ─────────────────────────────── storyline (ghost deck) ───────────────────────────────

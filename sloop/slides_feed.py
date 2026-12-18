@@ -33,12 +33,14 @@ from .slides_story import (
     format_critic_feedback,
     inputs_note,
     load_storyline,
+    parse_story,
     read_story,
     record_story_state,
     save_storyline,
     story_file,
     story_needs_revision,
     story_state_file,
+    story_template,
     storyline_file,
     storyline_structure_changed,
     write_story,
@@ -1156,6 +1158,7 @@ def slides_view(repo: Path, v: int = 0) -> dict:
     rev_chosen, rev_cfg, rev_eff = slides_reviewer_model((w_chosen or {}).get("kind") or eff_def_kind)
     err_info = load_json(slides_err_file(root), None)
     last_err = str(err_info.get("error") or "") if isinstance(err_info, dict) else ""
+    story_txt = read_story(root)
     return {
         "on": (root / cfg.RECORD_DIR / "MILESTONES.md").exists(),
         "deck": deck,
@@ -1172,14 +1175,153 @@ def slides_view(repo: Path, v: int = 0) -> dict:
         "model_effective": eff_lbl,
         "review_configured": rev_cfg,
         "review_effective": rev_chosen["name"] if rev_chosen else rev_eff,
-        "story": read_story(root),
+        "story": story_txt,
+        "story_template": "" if story_txt.strip() else (story_template(root) if (root / cfg.RECORD_DIR / "MILESTONES.md").exists() else ""),
         "story_state": load_json(story_state_file(root), {}) or {},
         "storyline": load_storyline(root, v),
     }
 
 
-def export_slides_html(repo: Path, v: int = 0) -> tuple:
+def _export_start_here_slide(story_parsed: dict, storyline: dict, obj_q: str) -> tuple:
+    """Build the newcomer 'Start here' slide (title, section_html) inserted right after the cover."""
+    main_pt = (
+        str((storyline or {}).get("main_point") or "").strip()
+        or str((story_parsed or {}).get("main_point") or "").strip()
+        or str(obj_q or "").strip()
+    )
+    sub_html = f'<p class="sub">{html.escape(main_pt[:260])}</p>' if main_pt else ""
+    run_ex = " ".join(str(((story_parsed or {}).get("sections") or {}).get("Running examples") or "").split())
+    run_ex = re.sub(r"^\s*[-*]\s*", "", run_ex)[:260]
+    note_html = (
+        f'<div class="sl-exp-note"><strong>Running example:</strong> {html.escape(run_ex)}</div>'
+        if run_ex else ""
+    )
+    body = (
+        '<section class="slide" data-section="main" data-slide-id="export-start-here">'
+        '<h2>Start here: what you will be able to answer</h2>'
+        f'{sub_html}'
+        '<div class="sl-exp-grid">'
+        '<div class="sl-exp-card"><h3>The question &amp; method</h3><ul>'
+        '<li>What question this project answers and why it matters</li>'
+        '<li>Why the obvious approaches fall short</li>'
+        '<li>What counts as success</li>'
+        '<li>How the method works on the running example</li>'
+        '</ul></div>'
+        '<div class="sl-exp-card"><h3>What holds up &amp; what comes next</h3><ul>'
+        '<li>What the project has established and its main comparison bar</li>'
+        '<li>What did not work and why</li>'
+        '<li>What is still uncertain or contested</li>'
+        '<li>What comes next</li>'
+        '</ul></div>'
+        '</div>'
+        f'{note_html}'
+        '</section>'
+    )
+    return ("Start here: what you will be able to answer", body)
+
+
+def _export_terms_slides(repo: Path, deck_html: str, story_parsed: dict) -> list:
+    """Build appendix slide(s) defining every project/glossary term that actually appears in the deck text."""
+    from .glossary import glossary_view
+
+    plain_deck = deck_text(deck_html) if is_html_deck(deck_html) else str(deck_html or "")
+    if not plain_deck.strip():
+        return []
+    candidates = []
+    seen = set()
+
+    def add_cand(term: str, defn: str) -> None:
+        t = " ".join(str(term or "").split()).strip()
+        d = " ".join(str(defn or "").split()).strip()
+        if not t or not d or len(t) < 2:
+            return
+        k = t.lower()
+        if k in seen:
+            return
+        # Check whether the term appears in the deck text (whole word / optional plural s)
+        pat = re.escape(t)
+        if not re.search(rf"(?<![A-Za-z0-9_]){pat}s?(?![A-Za-z0-9_])", plain_deck, re.I):
+            return
+        seen.add(k)
+        candidates.append((t, d[:240]))
+
+    # Priority 1: terms explicitly marked 'teach' in story.md
+    for st in (story_parsed or {}).get("terms") or []:
+        if st.get("policy") == "teach" and st.get("note"):
+            add_cand(st["term"], st["note"])
+    # Priority 2: merged project + core glossary
+    gv = glossary_view(repo)
+    for gt in (gv.get("terms") or []) if isinstance(gv, dict) else []:
+        if isinstance(gt, dict):
+            add_cand(gt.get("term") or "", gt.get("definition") or "")
+
+    if not candidates:
+        return []
+    out = []
+    per_slide = 6
+    pages = [candidates[i:i + per_slide] for i in range(0, len(candidates), per_slide)]
+    for pi, chunk in enumerate(pages, 1):
+        suffix = f" ({pi} of {len(pages)})" if len(pages) > 1 else ""
+        title = f"Terms used in this deck{suffix}"
+        cards = "".join(
+            f'<div class="sl-exp-card"><h3>{html.escape(t)}</h3><p>{html.escape(d)}</p></div>'
+            for t, d in chunk
+        )
+        sec_html = (
+            f'<section class="slide" data-section="appendix" data-slide-id="export-terms-{pi}">'
+            f'<h2>{html.escape(title)}</h2>'
+            '<p class="sub">Plain-language definitions for the technical terms used in these slides.</p>'
+            f'<div class="sl-exp-grid">{cards}</div>'
+            '</section>'
+        )
+        out.append((title, sec_html))
+    return out
+
+
+def _export_check_yourself_slides(story_parsed: dict, storyline: dict, slides_titles: list, obj_q: str) -> list:
+    """Optional retrieval-practice slides appended at the end of exported HTML (off by default)."""
+    secs = (story_parsed or {}).get("sections") or {}
+    q_ans = " ".join(str(secs.get("The audience question") or obj_q or "").split())[:220]
+    mp_ans = " ".join(str((storyline or {}).get("main_point") or (story_parsed or {}).get("main_point") or "").split())[:240]
+    ex_ans = re.sub(r"^\s*[-*]\s*", "", " ".join(str(secs.get("Running examples") or "").split()))[:220]
+    kf_ans = re.sub(r"^\s*[-*]\s*", "", " ".join(str(secs.get("Key findings") or "").split()))[:240]
+    next_heads = [t for t in slides_titles[-3:] if t]
+    next_ans = "See the closing slides: " + "; ".join(next_heads) if next_heads else "Review the Upcoming Work slides."
+    q_slide = (
+        '<section class="slide" data-section="appendix" data-slide-id="export-check-yourself">'
+        '<h2>Check yourself</h2>'
+        '<p class="sub">Try answering these five questions from memory before turning to the next slide.</p>'
+        '<ol class="sl-exp-quiz">'
+        '<li>What question is this project answering, and why does it matter?</li>'
+        '<li>What is the single main takeaway of the deck so far?</li>'
+        '<li>What running example illustrates how the method works?</li>'
+        '<li>What are the key findings and what bar are they compared against?</li>'
+        '<li>What remains uncertain or open, and what comes next?</li>'
+        '</ol>'
+        '</section>'
+    )
+    a_items = [
+        ("Question", q_ans or "See the opening Main Story slides."),
+        ("Main takeaway", mp_ans or "See the Main Story summary slide."),
+        ("Running example", ex_ans or "See the concrete example in Main Story / Technical Explanations."),
+        ("Key findings", kf_ans or "See the Progress & Experiments slides."),
+        ("Open questions & next steps", next_ans),
+    ]
+    a_html = "".join(f'<li><strong>{html.escape(k)}:</strong> {html.escape(v)}</li>' for k, v in a_items)
+    a_slide = (
+        '<section class="slide" data-section="appendix" data-slide-id="export-check-answers">'
+        '<h2>Check yourself: answers &amp; where to look</h2>'
+        '<p class="sub">Compare your recall against the project’s current story contract and slides.</p>'
+        f'<ol class="sl-exp-quiz">{a_html}</ol>'
+        '</section>'
+    )
+    return [("Check yourself", q_slide), ("Check yourself: answers & where to look", a_slide)]
+
+
+def export_slides_html(repo: Path, v: int = 0, check_yourself: bool = False) -> tuple:
     """Build a self-contained single-file HTML presentation for sharing outside Sloop.
+    Includes a newcomer 'Start here' slide, an offline 'Terms used in this deck' appendix filtered to terms
+    that actually appear in the deck, and optionally 'Check yourself' retrieval-practice slides (off by default).
     Inlines deck.css and base64-encodes repo images safely (never escaping `repo`).
     Returns (filename, html_string)."""
     root = Path(repo).resolve()
@@ -1187,7 +1329,26 @@ def export_slides_html(repo: Path, v: int = 0) -> tuple:
     deck = sv.get("deck") or ""
     if not deck.strip():
         raise FileNotFoundError("no slide deck to export")
-    slides = split_slides(deck)
+    raw_slides = split_slides(deck)
+    story_parsed = parse_story(sv.get("story") or "")
+    storyline = sv.get("storyline") or {}
+    rd = root / cfg.RECORD_DIR
+    obj = read_text(objective_file(rd))
+    obj_q = section(obj, "Question") or section(obj, "The question")
+    if not obj_q:
+        body_o = re.sub(r"^\s*#\s+[^\n]*\n+", "", obj)
+        obj_q = re.split(r"\n\s*\n|\n#", body_o, maxsplit=1)[0]
+
+    # Assemble newcomer extras: Start here (after cover) + Terms used in this deck + optional Check yourself
+    slides = list(raw_slides)
+    start_here = _export_start_here_slide(story_parsed, storyline, obj_q)
+    has_cover = bool(slides and re.search(r'<section\b[^>]*\bclass\s*=\s*["\'][^"\']*\bcover\b', slides[0][1], re.I))
+    slides.insert(1 if has_cover else 0, start_here)
+    terms_slides = _export_terms_slides(root, deck, story_parsed)
+    slides.extend(terms_slides)
+    if check_yourself:
+        slides.extend(_export_check_yourself_slides(story_parsed, storyline, [t for t, _ in raw_slides], obj_q))
+
     deck_css = read_text(cfg.BASE_DIR / "web" / "deck.css")
     katex_css = read_text(cfg.BASE_DIR / "vendor" / "katex.min.css")
 
@@ -1210,8 +1371,8 @@ def export_slides_html(repo: Path, v: int = 0) -> tuple:
         "upcoming": "Upcoming Work", "appendix": "Appendix",
     }
     rendered_sections = []
-    if sv["format"] == "html":
-        for idx, (_, body) in enumerate(slides):
+    for idx, (stitle, body) in enumerate(slides):
+        if is_html_deck(body):
             # Strip any <script> or on* event handlers defensively before exporting
             safe = re.sub(r"<script\b[^>]*>.*?</script>", "", body, flags=re.S | re.I)
             safe = re.sub(r"\son[a-z]+\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+)", "", safe, flags=re.I)
@@ -1226,10 +1387,9 @@ def export_slides_html(repo: Path, v: int = 0) -> tuple:
             rendered_sections.append(f'<div class="sl-frame" data-i="{idx}">{safe}'
                                      f'<div class="sl-foot"><span>{html.escape(foot_left)}</span>'
                                      f'<span>{idx + 1} / {len(slides)}</span></div></div>')
-    else:
-        for idx, (title, body) in enumerate(slides):
+        else:
             rendered_sections.append(
-                f'<div class="sl-frame" data-i="{idx}"><section class="slide"><h2>{html.escape(title)}</h2>'
+                f'<div class="sl-frame" data-i="{idx}"><section class="slide"><h2>{html.escape(stitle)}</h2>'
                 f'<pre style="white-space:pre-wrap;font:inherit">{html.escape(body)}</pre></section>'
                 f'<div class="sl-foot"><span>{html.escape(root.name)}</span><span>{idx + 1} / {len(slides)}</span></div></div>'
             )
@@ -1250,7 +1410,19 @@ html,body{{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 "Avenir
 .stage{{display:flex;flex-direction:column;align-items:center;gap:24px;padding:24px}}
 .sl-frame{{position:relative;width:1280px;max-width:calc(100vw - 32px);aspect-ratio:16/9;background:#fff;
   border-radius:10px;box-shadow:0 6px 24px rgba(15,28,58,.12);overflow:hidden}}
-.sl-frame > section.slide{{width:100%;height:100%;box-sizing:border-box}}
+.sl-frame > section.slide{{width:100%;height:100%;box-sizing:border-box;padding:34px 48px 50px;display:flex;flex-direction:column;gap:14px}}
+.sl-frame > section.slide.cover,.sl-frame > section.slide.divider{{padding:0}}
+.sl-frame > section.slide h2{{margin:0;font:700 30px/1.2 "Helvetica Neue",Helvetica,Arial,sans-serif;color:#16324F;border-bottom:2px solid #087F8C;padding-bottom:8px}}
+.sl-frame > section.slide p.sub{{margin:-4px 0 2px;font-size:17px;color:#4A5C6E}}
+.sl-exp-grid{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:auto 0}}
+.sl-exp-card{{border:1px solid #D2DCE5;border-radius:8px;padding:16px 18px;background:#F4F7FA}}
+.sl-exp-card h3{{margin:0 0 6px;font:700 18px/1.25 "Helvetica Neue",Helvetica,Arial,sans-serif;color:#16324F}}
+.sl-exp-card p,.sl-exp-card ul{{margin:0;font-size:16px;line-height:1.42;color:#1C2833}}
+.sl-exp-card ul{{padding-left:18px}}
+.sl-exp-card li{{margin:5px 0}}
+.sl-exp-note{{padding:12px 16px;border-left:4px solid #087F8C;background:#ECF7F8;border-radius:0 6px 6px 0;font-size:16px;color:#1C2833}}
+.sl-exp-quiz{{margin:auto 0;padding-left:26px;font-size:19px;line-height:1.55;color:#1C2833}}
+.sl-exp-quiz li{{margin:10px 0}}
 .sl-foot{{position:absolute;left:28px;right:28px;bottom:14px;display:flex;justify-content:space-between;
   font-size:13px;color:var(--soft);pointer-events:none}}
 body.present .stage{{padding:0;height:calc(100vh - 48px);justify-content:center}}
