@@ -892,6 +892,16 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
           f"saving Edit story writes story.md with human_edited=True and queues a fresh slides update ({st_meta})")
     pg.click('[data-slview="slides"]')
     pg.wait_for_selector(".sl .dpage", timeout=5000)
+    # Phase 5: rendering HTML slides silently posts fit metrics to .herdr-loop/slides/fit.json
+    pg.wait_for_function("() => true", timeout=2000)
+    fit_p = toy / ".herdr-loop" / "slides" / "fit.json"
+    t_fit = time.time() + 10
+    while not fit_p.exists() and time.time() < t_fit:
+        time.sleep(0.1)
+    fit_data = json.loads(fit_p.read_text()) if fit_p.exists() else {}
+    fit_vers = fit_data.get("versions") or {}
+    check(bool(fit_vers) and any(isinstance(v, dict) and v for v in fit_vers.values()),
+          f"rendering Overview Slides posts browser fit metrics to slides/fit.json ({fit_data})")
     pg.click("#tab-agents")
     pg.wait_for_selector('#alist h3', timeout=10000)
     heads = pg.locator("#alist h3").all_inner_texts()

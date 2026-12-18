@@ -31,6 +31,7 @@ from .slides_story import (
     critique_storyline,
     extract_story_and_storyline,
     format_critic_feedback,
+    format_fit_feedback,
     inputs_note,
     load_storyline,
     parse_story,
@@ -568,6 +569,7 @@ def review_slides_deck(
     cold_block = _format_cold_read_for_review(cold_read)
     cur_lint = lint if isinstance(lint, dict) else lint_repo_deck(root, deck_html)
     lint_fails = len(cur_lint.get("failures") or [])
+    fit_fb = format_fit_feedback(root)
     prompt = "\n".join([
         acc_prompt,
         "",
@@ -586,6 +588,7 @@ def review_slides_deck(
         "```",
         "",
         format_lint_feedback(cur_lint, "## Automatic checks (from code)", limit=25),
+        *(["", fit_fb] if fit_fb else []),
     ])
     if call is not None:
         raw, err = call(reviewer, prompt, root, env, on_proc, is_stopped, "Reviewing the slides")
@@ -1063,6 +1066,9 @@ def generate_slides(
                 lint_repo_deck(root, ctx["before"], storyline=load_storyline(root) if story_on else None),
                 "## Automatic checks on the existing deck",
             ), ""]
+        fit_fb = format_fit_feedback(root)
+        if fit_fb and not draft_html:
+            L += [fit_fb, ""]
         L += [
             "## Output format",
             "- Reply with a series of `<section class=\"slide\" data-section=\"...\" data-slide-id=\"...\">...</section>` elements (no `<html>`, `<head>`, `<body>`, or `<style>`).",

@@ -2067,6 +2067,8 @@ def make_handler(conf: dict):
                     return self._json(slides_post(repo, body))
                 if path == "/api/slides/story":  # save human-edited story.md contract + queue full storyline pass
                     return self._json(slides_story_save(repo, body))
+                if path == "/api/slides/fit":  # record browser-measured render fit (--fit / overflow) for a slide version
+                    return self._json(H.save_fit_report(repo, body.get("v", 0), body.get("slides") or []))
                 if path == "/api/glossary/explain":
                     return self._json(H.explain_term(
                         repo, str(body.get("term", "")), str(body.get("context", "")), env=child_env()

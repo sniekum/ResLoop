@@ -1115,3 +1115,104 @@ def trace_numbers(slides: list, storyline: dict, rv: dict, results: list = None)
                 "detail": f"Number(s) not found in this slide's cited evidence: {ex}.",
             })
     return warnings
+
+
+# ─────────────────────────────── render fit feedback (Phase 5) ───────────────────────────────
+FIT_WARN_BELOW = 0.88   # slides shrinking below 88% font size at 1280×720 are crowded enough to tighten
+FIT_MAX_VERSIONS = 10
+
+
+def fit_file(repo: Path) -> Path:
+    return Paths(repo).slides / "fit.json"
+
+
+def save_fit_report(repo: Path, v: int, slides: list) -> dict:
+    """Record browser-measured render fit (`--fit`, `overflow`) per slide for deck version `v`."""
+    try:
+        ver = int(v)
+    except (TypeError, ValueError):
+        raise ValueError("version v must be an integer")
+    if ver <= 0:
+        return {"ok": False, "msg": "version v must be positive"}
+    if not isinstance(slides, list):
+        raise ValueError("slides must be a list")
+    f = fit_file(repo)
+    data = load_json(f, {})
+    if not isinstance(data, dict):
+        data = {}
+    versions = data.get("versions") if isinstance(data.get("versions"), dict) else {}
+    vkey = str(ver)
+    vmap = versions.get(vkey) if isinstance(versions.get(vkey), dict) else {}
+    now = time.time()
+    for item in slides[:100]:
+        if not isinstance(item, dict):
+            continue
+        try:
+            n = int(item.get("n") or 0)
+            fit_val = float(item.get("fit") if item.get("fit") is not None else 1.0)
+        except (TypeError, ValueError):
+            continue
+        if n <= 0:
+            continue
+        fit_val = round(max(0.1, min(1.0, fit_val)), 2)
+        vmap[str(n)] = {
+            "n": n,
+            "id": re.sub(r"[^a-z0-9_-]", "", str(item.get("id") or "").strip().lower())[:64],
+            "title": " ".join(str(item.get("title") or "").split())[:160],
+            "fit": fit_val,
+            "overflow": bool(item.get("overflow")),
+            "t": now,
+        }
+    versions[vkey] = vmap
+    # Cap stored versions to the most recent FIT_MAX_VERSIONS
+    vnums = sorted((int(k) for k in versions if str(k).isdigit()), reverse=True)[:FIT_MAX_VERSIONS]
+    kept = {str(k): versions[str(k)] for k in vnums}
+    f.parent.mkdir(parents=True, exist_ok=True)
+    save_json(f, {"versions": kept, "latest_v": vnums[0] if vnums else ver})
+    return {"ok": True, "v": ver, "count": len(vmap)}
+
+
+def load_fit_report(repo: Path, v: int = 0) -> dict:
+    """Return {slide_n_str: {n, id, title, fit, overflow, t}} for version `v` (or the latest recorded version)."""
+    data = load_json(fit_file(repo), {})
+    if not isinstance(data, dict):
+        return {}
+    versions = data.get("versions")
+    if not isinstance(versions, dict) or not versions:
+        return {}
+    if v:
+        got = versions.get(str(int(v)))
+        return got if isinstance(got, dict) else {}
+    vnums = sorted((int(k) for k in versions if str(k).isdigit()), reverse=True)
+    if not vnums:
+        return {}
+    got = versions.get(str(vnums[0]))
+    return got if isinstance(got, dict) else {}
+
+
+def format_fit_feedback(repo: Path, v: int = 0, heading: str = "## Render fit feedback (1280×720)") -> str:
+    """Format browser-measured overflow / heavy-shrink slides for the reporter and reviewer, or '' when all fit."""
+    rep = load_fit_report(repo, v)
+    if not rep:
+        return ""
+    bad = []
+    for item in rep.values():
+        if not isinstance(item, dict):
+            continue
+        ov = bool(item.get("overflow"))
+        fit_val = float(item.get("fit") if item.get("fit") is not None else 1.0)
+        if ov or fit_val < FIT_WARN_BELOW:
+            bad.append((0 if ov else 1, fit_val, int(item.get("n") or 0), item))
+    if not bad:
+        return ""
+    bad.sort(key=lambda x: (x[0], x[1], x[2]))
+    L = [heading, "These slides overflowed or had to shrink heavily when rendered at 1280×720; split or trim them:", ""]
+    for _, fit_val, n, item in bad[:12]:
+        title = item.get("title") or f"Slide {n}"
+        sid = f" (`{item['id']}`)" if item.get("id") else ""
+        pct = int(round(fit_val * 100))
+        if item.get("overflow"):
+            L.append(f"- **Slide {n} “{title}”**{sid}: **overflowed** (clipped even at {pct}% text size) — split into two slides or cut content.")
+        else:
+            L.append(f"- **Slide {n} “{title}”**{sid}: shrank to {pct}% text size — tighten wording or simplify layout.")
+    return "\n".join(L)

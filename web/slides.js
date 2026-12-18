@@ -2,6 +2,14 @@
 // running), one slide at a time, with version comparison, standalone HTML export, and print view (?print=slides).
 
 let SL = null, slSig = "", slRepo = null, slIdx = 0, slVer = 0, slLoading = false, slCompare = false, slViewMode = "slides";
+const slFitSent = new Map();
+function reportSlideFit(repo, v, n, slide, res) {
+  if (SNAP || !repo || !v || !res) return;
+  const key = `${repo}|${v}|${n}`, val = `${res.fit}|${res.overflow ? 1 : 0}`;
+  if (slFitSent.get(key) === val) return;
+  slFitSent.set(key, val);
+  post("/api/slides/fit", {repo, v, slides: [{n, id: slide.id || "", title: slide.title || "", fit: res.fit, overflow: !!res.overflow}]}).catch(() => {});
+}
 const slWhen = (t) => t ? new Date(t * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"}) : "";
 
 const slHtml = (r) => r && r.format === "html";
@@ -418,6 +426,10 @@ function renderSlides() {
   if (slViewMode === "slides") {
     if (slHtml(SL)) {
       const st = deckStage(s, {repo: SEL, n: slIdx + 1, total: n, foot: deckFooter(slides, SL.project || "", cur && cur.t)});
+      if (!SNAP && SEL && SL.v > 0) {
+        const repRepo = SEL, repV = SL.v, repN = slIdx + 1, repSlide = s;
+        st._onFit = (res) => reportSlideFit(repRepo, repV, repN, repSlide, res);
+      }
       box.querySelector(".dslot").replaceWith(st);
       deckShow(st);
     } else {

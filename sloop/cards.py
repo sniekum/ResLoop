@@ -11,7 +11,7 @@ from .prompts import marker_lines, rules_dir
 from .record import placed_claims
 from .slides_feed import format_slides_review_feedback
 from .slides_lint import format_lint_feedback, lint_repo_deck
-from .slides_story import inputs_file, load_storyline, story_file, storyline_file
+from .slides_story import format_fit_feedback, inputs_file, load_storyline, story_file, storyline_file
 from .storage import disk_notice_for_agent, repo_prior_work
 from .util import Agent, clip_words, jsonl_dicts, mtime, objective_file, read_marker, read_text
 
@@ -636,6 +636,9 @@ class CardsMixin:
             )
             if checks:
                 L += [checks, ""]
+        fit_fb = format_fit_feedback(self.repo)
+        if fit_fb:
+            L += [fit_fb, ""]
         kit = rules_dir() / "slides-kit.html"
         story_fmt = (
             [f"- Keep `{R(slf)}` updated to match the final slides (`id`, `section`, `kind`, `headline`, `sub`, "

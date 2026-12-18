@@ -139,10 +139,10 @@ function deckStage(slide, {repo, n, total, foot}) {
 }
 
 // Once a stage is in the page: scale it to its width, and shrink a too-full slide's text (down to 74%), marking it
-// if even that isn't enough.
+// if even that isn't enough. Returns {fit, overflow} and calls optional stage._onFit hook.
 function deckFit(stage) {
   const page = stage.firstElementChild, body = page && page.querySelector(".dbody");
-  if (!body) return;
+  if (!body) return {fit: 1, overflow: false};
   stage.style.setProperty("--k", String(stage.clientWidth / 1280 || 1));
   let fit = 1;
   body.style.setProperty("--fit", "1");
@@ -151,10 +151,14 @@ function deckFit(stage) {
     fit -= 0.04;
     body.style.setProperty("--fit", fit.toFixed(2));
   }
-  if (body.scrollHeight > body.clientHeight + 1) page.classList.add("overflow");
+  const overflow = body.scrollHeight > body.clientHeight + 1;
+  if (overflow) page.classList.add("overflow");
+  const res = {fit: +fit.toFixed(2), overflow};
+  if (typeof stage._onFit === "function") stage._onFit(res);
+  return res;
 }
 const deckResize = new ResizeObserver(es => { for (const e of es) e.target.style.setProperty("--k", String(e.target.clientWidth / 1280 || 1)); });
-function deckShow(stage) { deckFit(stage); deckResize.observe(stage); }
+function deckShow(stage) { const res = deckFit(stage); deckResize.observe(stage); return res; }
 
 function deckFooter(slides, project, t) {   // the cover's title (or the project's name) and the version's date
   const cover = slides.find(s => s.sec.classList.contains("k-cover"));

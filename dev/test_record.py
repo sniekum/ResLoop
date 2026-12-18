@@ -1620,6 +1620,40 @@ def unit(code: Path) -> None:
                           and "HUMAN_MAIN_POINT" in H.read_story(st_repo)
                           and H.load_storyline(st_repo).get("main_point", "").startswith("HUMAN_MAIN_POINT"),
                           f"editing story.md preserves human edits and drives the next storyline pass ({saw_human_story})")
+
+                    # Phase 5: browser render fit feedback (fit.json -> format_fit_feedback -> writer + reviewer prompts)
+                    H.save_fit_report(st_repo, 1, [{"n": 1, "id": "cover", "title": "Cover", "fit": 1.0, "overflow": False}])
+                    check(H.format_fit_feedback(st_repo, 1) == "",
+                          "format_fit_feedback stays silent when every slide fits cleanly at 1280x720")
+                    H.save_fit_report(st_repo, 2, [
+                        {"n": 2, "id": "f-main", "title": "Dense slide", "fit": 0.76, "overflow": True},
+                        {"n": 3, "id": "f-tight", "title": "Tight slide", "fit": 0.84, "overflow": False},
+                    ])
+                    ff_txt = H.format_fit_feedback(st_repo)
+                    check("Dense slide" in ff_txt and "overflowed" in ff_txt
+                          and "Tight slide" in ff_txt and "84%" in ff_txt
+                          and ff_txt.find("Dense slide") < ff_txt.find("Tight slide"),
+                          f"format_fit_feedback highlights overflowed slides before shrunk slides ({ff_txt!r})")
+                    saw_fit = []
+
+                    def fake_p5_call(model, prompt, r, env, on_proc, is_stopped, what):
+                        if "# Overview Slides (read-only generation)" in prompt:
+                            saw_fit.append(("writer", "Render fit feedback" in prompt and "Dense slide" in prompt))
+                            return (
+                                '<section class="slide cover" data-section="main" data-slide-id="cover"><h1>Does X beat Y?</h1></section>\n'
+                                '<section class="slide" data-section="progress" data-slide-id="f-main"><h2>X beats Y cleanly</h2><p>Split cleanly.</p></section>',
+                                "",
+                            )
+                        if "# Slides cold read" in prompt:
+                            return ({"title_only_story": "X beats Y.", "newcomer_answers": [], "operator_answers": [], "stuck_slides": [], "stuck_terms": []}, "")
+                        if "# Slides review (read-only)" in prompt:
+                            saw_fit.append(("reviewer", "Render fit feedback" in prompt and "Dense slide" in prompt))
+                            return ({"pass": True, "clarity": 5, "narrative": 5, "probes": 5, "accurate": True, "summary": "Good.", "issues": []}, "")
+                        return ("", "")
+
+                    r_p5 = H.generate_slides(st_repo, request="Split dense slide", rebuild=False, call=fake_p5_call)
+                    check(r_p5["ok"] and ("writer", True) in saw_fit and ("reviewer", True) in saw_fit,
+                          f"Phase 5 render fit feedback reaches both writer and reviewer ({saw_fit})")
                 finally:
                     shutil.rmtree(st_repo, ignore_errors=True)
             finally:
