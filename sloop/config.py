@@ -38,6 +38,7 @@ BRIEFING_MODEL = ""                # model name from CHAT_MODELS for Project Bri
 ADVISOR_MODEL = ""                 # model name from CHAT_MODELS for Research Advisor & record drafting (empty = first installed)
 DATAVIZ_MODEL = ""                 # model name from CHAT_MODELS for DataViz generation (empty = first installed)
 PLAIN_AFTER_CHECKPOINT = True      # rewrite the Explorer's changed parts in plain words after every checkpoint
+PLAIN_COLD_READ = True             # review Milestones plain words with a separate blind cold read before accuracy check
 PLAIN_MODEL = ""                   # model name from CHAT_MODELS that writes the Explorer's plain words (empty = first installed)
 PLAIN_REVIEW_MODEL = ""            # model that reviews them (empty = an installed one of another kind than the writer)
 CHAT_MODELS = [                    # the app's chat about a project: command-line agents run headless on your
@@ -150,6 +151,7 @@ EDITABLE_KEYS = (
     "ADVISOR_MODEL",
     "DATAVIZ_MODEL",
     "PLAIN_AFTER_CHECKPOINT",
+    "PLAIN_COLD_READ",
     "PLAIN_MODEL",
     "PLAIN_REVIEW_MODEL",
     "SLIDES_REVIEW_MODEL",
@@ -1199,7 +1201,7 @@ RULE_FILES = {"everyone": "everyone.md", "writing": "writing.md", "planner": "pl
               "bugs": "bug-reviewer.md", "science": "science-reviewer.md", "claims": "claims.md",
               "milestones": "milestones.md", "goals_milestones": "objective-and-milestones.md", "reporter": "reporter.md",
               "slides_story": "slides-story.md", "slides_review": "slides-review.md", "slides_lint": "slides-lint.md",
-              "setup": "setup.md"}
+              "plain": "plain.md", "setup": "setup.md"}
 ORDER_ACTIONS = ("stop", "pause", "notify", "checkpoint")
 ORDER_EVENTS = ("next_checkpoint", "directive_done", "step_done", "milestone_done")
 EVENT_TEXT = {"next_checkpoint": "at the next checkpoint", "directive_done": "when a team next finishes its directive",

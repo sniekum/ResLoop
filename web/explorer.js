@@ -127,7 +127,13 @@ function doubtChip(key) {
 function plainBar() {
   const P = XP.plain;
   if (!P || SNAP) return "";
-  if (P.busy) return `<div class="plbar plbar-busy"><span class="dot working"></span><span>Rewriting summaries${P.busy.total ? ` (${P.busy.done} of ${P.busy.total}${P.busy.stage === "reviewing" ? ", reviewing" : P.busy.stage === "rewriting" ? ", revising" : ""})` : ""}…</span><button type="button" class="quiet" data-plain="stop">Stop</button></div>`;
+  if (P.busy) {
+    const stLbl = P.busy.stage === "fixing_lint" ? ", checking plain language"
+      : P.busy.stage === "cold_reading" ? ", cold-reading"
+      : P.busy.stage === "reviewing" ? ", reviewing"
+      : P.busy.stage === "rewriting" ? ", revising" : "";
+    return `<div class="plbar plbar-busy"><span class="dot working"></span><span>Rewriting summaries${P.busy.total ? ` (${P.busy.done} of ${P.busy.total}${stLbl})` : ""}…</span><button type="button" class="quiet" data-plain="stop">Stop</button></div>`;
+  }
   const hasAny = !!Object.keys(P.items || {}).length;
   const status = !hasAny ? `<span class="plbar-note">Not written yet</span>`
     : P.stale ? `<span class="plbar-note">${P.stale} part${P.stale === 1 ? "" : "s"} out of date</span>`
@@ -162,12 +168,17 @@ function msItem(m) {
 }
 
 function proposalsHtml() {
-  return XP.proposals.map(p => `<section class="proposal"><h2>The planner proposes changing the milestones <span class="qid">${esc(p.id)}</span></h2>
-    <div class="prose">${md(p.why)}</div>
+  return XP.proposals.map(p => {
+    const whyTxt = p.plain_why || p.why || "";
+    const rawWhy = p.plain_why && p.why && p.plain_why.trim() !== p.why.trim()
+      ? `<details class="more"><summary>Original agent wording</summary><div class="prose">${md(p.why)}</div></details>` : "";
+    return `<section class="proposal"><h2>The planner proposes changing the milestones <span class="qid">${esc(p.id)}</span></h2>
+    <div class="prose">${md(whyTxt)}</div>${rawWhy}
     <ul class="plain">${p.diff.map(d => `<li><strong>${esc(d.id)}</strong><span class="grow">${d.change === "added" ? "New: " : d.change === "removed" ? "Removed: " : "Changed: "}${esc(d.title)}${d.fields.length ? ` <span class="hint">(${esc(d.fields.map(f => f.replace("_", " ")).join(", "))})</span>` : ""}</span></li>`).join("") || `<li class="hint">No visible change.</li>`}</ul>
     <details><summary>The proposed milestones in full</summary><div class="prose">${md(p.text)}</div></details>
     <div class="row">${running() ? `<button class="primary" data-approve="${esc(p.id)}">Approve</button><button data-reject="${esc(p.id)}">Reject…</button>
-      <span class="hint">Approved milestones take effect at the next checkpoint.</span>` : SNAP ? "" : `<span class="hint">Resume the run to approve or reject it.</span>`}</div></section>`).join("");
+      <span class="hint">Approved milestones take effect at the next checkpoint.</span>` : SNAP ? "" : `<span class="hint">Resume the run to approve or reject it.</span>`}</div></section>`;
+  }).join("");
 }
 function pendingHtml() {
   const n = XP.pending.length;

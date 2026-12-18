@@ -394,6 +394,32 @@ def unit(code: Path) -> None:
     pq_none = H.parse_question_options(opt_none)
     check([o["recommended"] for o in pq_none["options"]] == [False, False],
           "parse_question_options tags zero options when none is recommended")
+    # Zero truncation & full section extraction (preamble, long crux, long option title >140 chars, team stance, rec, extra)
+    long_crux = ("We must decide whether to freeze the evaluation gate before running the second behavior on unseen prompts. " * 5).strip()
+    long_title = "Keep the existing eighty-five percent stability gate completely unchanged across both held-out behaviors before any retrospective adjustment at the end of the milestone"
+    long_rec = ("Option 1 keeps both confirmation runs directly comparable under the pre-registered rules without moving goalposts mid-stream. " * 4).strip()
+    opt_full = (
+        "Quick context before the decision.\n\n"
+        f"### The Crux\n{long_crux}\n\n"
+        "### Options\n"
+        f"1. **{long_title}** — Upside: clean comparability.\n"
+        "   - Risk: a borderline layer could still flip 20% of low-confidence prompts.\n"
+        "   - Reversibility: high after both runs finish.\n"
+        "2. **Lower the stability gate to 75% now** — Upside: clears the current milestone immediately.\n\n"
+        "### Where the team stands\nThe planner favors waiting; the science reviewer prefers deciding now.\n\n"
+        f"### Recommendation\n{long_rec} Choose Option 2 if you already consider 75% sufficient.\n\n"
+        "### Open notes\n- This does not pause Team 2's background work.\n"
+    )
+    pq_full = H.parse_question_options(opt_full)
+    check(len(pq_full["options"]) == 2
+          and pq_full["crux"] == long_crux and "…" not in pq_full["crux"]
+          and pq_full["options"][0]["title"] == long_title and "…" not in pq_full["options"][0]["title"]
+          and "borderline layer" in pq_full["options"][0]["detail"]
+          and pq_full["options"][0]["recommended"] and not pq_full["options"][1]["recommended"]
+          and "science reviewer" in pq_full["team_stance"]
+          and pq_full["recommendation"].startswith(long_rec) and "…" not in pq_full["recommendation"]
+          and "Quick context" in pq_full["preamble"] and "background work" in pq_full["extra"],
+          f"parse_question_options preserves full preamble/crux/options/stance/recommendation/extra with zero truncation ({pq_full})")
 
     # glob SHARE_INTO_TEAMS resolution
     stmp = Path(tempfile.mkdtemp(prefix="rl-share-"))
@@ -813,10 +839,17 @@ def unit(code: Path) -> None:
     check(PL._json_block("Here:\n```json\n{\"items\": {}}\n```\nDone.") == {"items": {}} and PL._json_block("no json") == {},
           "a model's JSON reply is found inside its text")
     calls = []
+    cold_cwds = []
 
-    def fake(model, prompt, repo, env, on_proc, is_stopped, what, never_pass=False, fail_write=False):
+    def fake(model, prompt, repo, env, on_proc, is_stopped, what, never_pass=False, fail_write=False, dirty_once=False):
         pieces = json.loads(re.findall(r"```json\n(.*?)\n```", prompt, re.S)[-1])
-        role = "review" if prompt.startswith(PL.REVIEW_PROMPT[:30]) else "write"
+        if "# Plain words cold read" in prompt:
+            role = "cold_read"
+            cold_cwds.append((repo, sorted(p.name for p in Path(repo).iterdir()), any("record" in x for x in pieces)))
+            calls.append((model["name"], role, [x["key"] for x in pieces]))
+            return {"items": {x["key"]: {"answers": ["clear point", "solid check", "moderate confidence"], "stuck_terms": []}
+                              for x in pieces}}, ""
+        role = "review" if "# Plain words review" in prompt else "write"
         calls.append((model["name"], role, [x["key"] for x in pieces]))
         if role == "write":
             if fail_write:
@@ -824,7 +857,10 @@ def unit(code: Path) -> None:
             out = {}
             for x in pieces:
                 r = x["record"]
-                it = {"gist": ("Clearer: " if x.get("notes") else "") + (r.get("title") or r.get("statement")), "why": "Simply."}
+                if dirty_once and x["key"] == "cl:c1" and not x.get("notes"):
+                    it = {"gist": "See scripts/run_eval.py and eid 1f33a29ea201 in P026.", "why": "Simply."}
+                else:
+                    it = {"gist": ("Clearer: " if x.get("notes") else "") + (r.get("title") or r.get("statement")), "why": "Simply."}
                 if x["kind"] == "milestone":
                     it.update(stands="Half done.", checks=[{"what": "Repeat it three times", "how": "Done."}])
                 if x["kind"] == "claim":
@@ -835,9 +871,10 @@ def unit(code: Path) -> None:
                                      if x["key"] == "cl:c1" and (never_pass or "Clearer" not in x["plain"]["gist"])
                                      else {"pass": True, "answerable": 5, "clarity": 5, "accurate": True})
                           for x in pieces}}, ""
-    old_rv, old_models = PL.record_view, PL.plain_models
+    old_rv, old_models, old_cold = PL.record_view, PL.plain_models, H._config.PLAIN_COLD_READ
     PL.record_view = lambda repo: rv
     PL.plain_models = lambda: ({"name": "W", "kind": "claude"}, {"name": "R", "kind": "codex"})
+    H._config.PLAIN_COLD_READ = True
     try:
         with tempfile.TemporaryDirectory() as t:
             repo = Path(t)
@@ -845,12 +882,15 @@ def unit(code: Path) -> None:
             st = json.loads((repo / H.LOOP / "plain.json").read_text())
             c1 = st["items"]["cl:c1"]
             check(res["ok"] and res["written"] == 4 and res["sent_back"] == 1
-                  and [c[1] for c in calls] == ["write", "review", "write", "review"] and calls[0][0] == "W" and calls[1][0] == "R"
-                  and calls[2][2] == ["cl:c1"] and c1["plain"]["gist"].startswith("Clearer") and c1["review"]["pass"]
+                  and [c[1] for c in calls] == ["write", "cold_read", "review", "write", "cold_read", "review"]
+                  and calls[0][0] == "W" and calls[1][0] == "R" and calls[2][0] == "R"
+                  and calls[3][2] == ["cl:c1"] and c1["plain"]["gist"].startswith("Clearer") and c1["review"]["pass"]
                   and c1["review"]["rounds"] == 2 and c1["plain"]["evidence"] == {"0": "The first run reached 90%."}
                   and st["items"]["ms:M1"]["plain"]["checks"] == [{"what": "Repeat it three times", "how": "Done."}, {"what": "", "how": ""}]
                   and not (repo / H.LOOP / "plain.busy").exists(),
-                  f"a writer writes them, a second model reviews them, and what it sends back is rewritten ({res}, {calls})")
+                  f"a writer writes them, a second model cold-reads and reviews them, and what it sends back is rewritten ({res}, {calls})")
+            check(cold_cwds and all(Path(cwd) != repo and entries == [] and not saw_rec for cwd, entries, saw_rec in cold_cwds),
+                  f"Milestones cold read runs in an empty scratch folder with zero record text ({cold_cwds})")
             check(any(g.get("term") == "seed" for g in sys.modules["sloop.glossary"].load_project_glossary(repo)),
                   "terms the writer needed go into the hover glossary")
             v = PL.plain_view(repo, rv)
@@ -858,9 +898,64 @@ def unit(code: Path) -> None:
                   "the Explorer gets every piece's plain words")
             calls.clear()
             check(PL.generate_plain(repo, call=fake)["written"] == 0 and not calls, "nothing changed, so nothing is rewritten")
+            # Pre-review automatic lint-fix pass catches internal names/paths on ONLY the failing piece
+            calls.clear()
+            res_lint = PL.generate_plain(repo, call=lambda *a: fake(*a, dirty_once=True), force=True)
+            check(res_lint["ok"] and [c[1] for c in calls][:4] == ["write", "write", "cold_read", "review"]
+                  and calls[1][2] == ["cl:c1"],
+                  f"pre-review lint catches internal IDs/paths and runs a targeted fix pass on only the failing piece ({calls})")
+            # PLAIN_COLD_READ = False skips cold read cleanly
+            H._config.PLAIN_COLD_READ = False
+            calls.clear()
             res_force = PL.generate_plain(repo, call=fake, force=True)
-            check(res_force["ok"] and res_force["written"] == 4 and len(calls) >= 2,
-                  f"force=True rewrites every piece from scratch even when hashes match ({res_force})")
+            check(res_force["ok"] and res_force["written"] == 4
+                  and [c[1] for c in calls] == ["write", "review", "write", "review"],
+                  f"PLAIN_COLD_READ=False skips the blind cold read cleanly ({calls})")
+            H._config.PLAIN_COLD_READ = True
+            # Active-milestone-first priority + shared story.md context
+            rv_prio = {
+                "goals": rv["goals"],
+                "milestones": [
+                    {"id": "M0", "title": "Early setup", "status": "done", "objective": "Set up.", "stands": "",
+                     "done_when": [], "progress": {}, "findings": [], "claims": []},
+                    {"id": "M1", "title": "Active milestone", "status": "active", "objective": "Prove it.", "stands": "",
+                     "done_when": [], "progress": {}, "findings": [], "claims": []},
+                    {"id": "M2", "title": "Later work", "status": "planned", "objective": "Follow up.", "stands": "",
+                     "done_when": [], "progress": {}, "findings": [], "claims": []},
+                ],
+                "findings": {}, "claims": {}, "unlinked": {"claims": []},
+            }
+            prio_keys = [k for k, *_ in PL._prioritize_todo(PL.plain_sources(rv_prio), rv_prio)]
+            check(prio_keys == ["ms:M1", "ms:M2", "ms:M0"],
+                  f"active milestones are prioritized ahead of planned and done milestones ({prio_keys})")
+            sys.modules["sloop.slides_story"].write_story(
+                repo,
+                "# Story\n\n## Running examples\n- Year prompts like 1732 to 17__.\n\n"
+                "## Terms\n- **logit**: raw preference score.\n\n"
+                "## Keep out of the main story\n- Internal script flags.\n",
+            )
+            ctx_txt = PL._context(repo, rv)
+            check("1732 to 17__" in ctx_txt and "raw preference score" in ctx_txt and "Internal script flags" in ctx_txt,
+                  "Milestones plain-language context shares running examples and terms from story.md")
+            # Request lint & lint-triggered plain-language rewrite
+            clean_req = "### The Crux\nChoose whether to run three seeds or one.\n### Options\n1. **Three seeds** — Safer.\n2. **One seed** — Faster."
+            rw_clean = PL.rewrite_request_plain(repo, clean_req, kind="question", call=lambda *a: ("SHOULD NOT RUN", ""))
+            check(not rw_clean["rewritten"] and rw_clean["text"] == clean_req and not rw_clean["issues"],
+                  f"clean human request passes lint with zero rewrite call ({rw_clean})")
+            messy_req = (
+                "### The Crux\nCheck `scripts/run_eval.py` and `eid 1f33a29ea201` from P026 / c36 before running `strict_eval_gate`.\n"
+                "### Options\n1. **Keep gate** — Use `scripts/run_eval.py`.\n2. **Lower gate** — Edit `research/MILESTONES.md`."
+            )
+            cleaned_req = (
+                "### The Crux\nDecide whether to keep the strict evaluation gate before the next run.\n"
+                "### Options\n1. **Keep gate** — Keep the current evaluation bar.\n2. **Lower gate** — Relax the milestone bar."
+            )
+            rw_messy = PL.rewrite_request_plain(repo, messy_req, kind="question", call=lambda *a: (cleaned_req, ""))
+            check(rw_messy["rewritten"] and "scripts/run_eval.py" not in rw_messy["text"] and rw_messy["issues"],
+                  f"messy request with file paths/IDs triggers one plain-language rewrite ({rw_messy})")
+            rw_dropped = PL.rewrite_request_plain(repo, messy_req, kind="question", call=lambda *a: ("Just a short paragraph with no options.", ""))
+            check(not rw_dropped["rewritten"] and rw_dropped["text"] == messy_req,
+                  "rewrite_request_plain fails open to original text if the rewrite accidentally drops options")
             check(PL.strip_status_prefix("Supported. Three seeds agree.") == "Three seeds agree."
                   and PL.strip_status_prefix("Met — all tests pass.") == "All tests pass."
                   and PL.strip_status_prefix("Supported.") == ""
@@ -890,7 +985,7 @@ def unit(code: Path) -> None:
             res = PL.generate_plain(repo, call=fake, is_stopped=lambda: True)
             check(res["error"] == "Stopped." and res["written"] == 0, "it can be stopped")
     finally:
-        PL.record_view, PL.plain_models = old_rv, old_models
+        PL.record_view, PL.plain_models, H._config.PLAIN_COLD_READ = old_rv, old_models, old_cold
 
     # Overview Slides, Phase 0 of SLIDES_PLAN.md: the story packet (inputs.md), the automatic checks, the reviewer's
     # text version of the deck, and checkpoint slides that wait for the plain words

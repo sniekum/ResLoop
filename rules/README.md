@@ -24,7 +24,8 @@ These files are the judgment part of the agents' rulebook: how they write for yo
 | `reporter.md` | How the reporter builds the deck: findings-based story in categories with dividers, about 12–18 slides early on and 20–32 for a mature project, plus an optional Appendix (in the reporter's task card) |
 | `slides-story.md` | How the reporter writes the story contract (`story.md`) and headlines-only storyline (`storyline.json`) before HTML |
 | `slides-review.md` | Cold-read newcomer/operator probe questions and accuracy-review rubric for Overview Slides |
-| `slides-lint.md` | Editable thresholds, allowed terms/acronyms, and AI-tell phrase lists for automatic slide checks |
+| `slides-lint.md` | Editable thresholds, allowed terms/acronyms, and AI-tell phrase lists for automatic slide and plain-language checks |
+| `plain.md` | Prompts for plain-language Milestones/Claims/Evidence (writer, blind cold read, accuracy check) and lint-triggered request rewrites |
 | `slides-kit.html` | The slides' building blocks (including `.poe`/`.surprise` and `.traj`), styled by `web/deck.css` |
 | `THIRD_PARTY.md` | Licenses, copyrights, and adaptations for upstream skills and code used in the slides rules and checks |
 | `setup.md` | How the model in the app's objective-and-milestones editor helps you set them up or change them |

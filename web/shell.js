@@ -269,6 +269,7 @@ const SETTING_META = {
   SLIDES_COLD_READ: ["Cold-read slide review", "Have the slides reviewer answer newcomer and operator questions from the deck alone before checking accuracy against the record"],
   BRIEFING_AFTER_CHECKPOINT: ["Auto-refresh Project Brief after checkpoints", "Synthesize recent progress, sticking points, and next steps after each checkpoint"],
   PLAIN_AFTER_CHECKPOINT: ["Plain words in Milestones after checkpoints", "After each checkpoint, rewrite the parts of the record that changed in plain words, and have a second model check them"],
+  PLAIN_COLD_READ: ["Cold-read Milestones review", "Have the Milestones reviewer answer newcomer questions from the plain text alone before checking accuracy against the record"],
   HEADLESS_REVIEWERS: ["Headless reviewers (beta)", "Run step/checkpoint reviews via codex exec / claude -p instead of herdr panes"],
   ISOLATE_LEAD_TEAM: ["Isolate Team 1 in worktree", "Keep your main checkout clean by giving Team 1 its own worktree too (new runs)"],
   TEAM_LOCAL_REPLAN: ["Local replan for finished teams", "Replan a finished team immediately while another team is on a long wait/turn"],

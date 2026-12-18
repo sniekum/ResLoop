@@ -25,7 +25,7 @@ You are writing the concise **Project Brief** for the researcher overseeing this
 **You can read this folder, but NEVER create, modify, or delete any file.**
 
 Read the project's current state from disk:
-- `research/OBJECTIVE.md` (or `research/GOALS.md`), `research/MILESTONES.md`, `research/CLAIMS.md` (when present)
+- `research/OBJECTIVE.md` (or `research/GOALS.md`), `research/MILESTONES.md`, `research/CLAIMS.md`, and `.herdr-loop/slides/story.md` (when present)
 - `.herdr-loop/NOTEBOOK.md`, `.herdr-loop/PLAN.md`, `.herdr-loop/STATUS.md`, `.herdr-loop/feed.jsonl`
 - Recent step reports and **both** bug and science reviews under `.herdr-loop/steps/` and `.herdr-loop/checkpoints/`
 
@@ -34,21 +34,25 @@ executive-grade briefing. Use this exact structure:
 
 1. **Lead takeaway (first paragraph, NO heading):** 1–2 plain sentences capturing both the biggest recent progress AND
    the main snag, tension, or open risk.
-2. `### Big picture` — where today's work sits in the project, from the top down, as three short paragraphs that
+2. `### Big picture` — where today's work sits in the project, from the top down, as four short paragraphs that
    each start with a bold label. Write them for a smart reader from outside the field: describe each thing
    intuitively, in everyday words, with no technical details, jargon, file names, step numbers or directive IDs (link
    milestones as `[M5](#M5)`).
-   - `**Current milestone:**` what the active milestone is trying to achieve, in plain terms; how achieving it serves
-     the project's main scientific objective (don't just restate the objective); and where it fits in the overall
-     project: what the earlier milestones established, and what this one opens the way to. 2–3 sentences.
+   - `**Scientific goal:**` 1–2 plain sentences summarizing the project's overarching scientific goal — what we are
+     ultimately trying to find out or prove and why it matters — in everyday words so the next paragraph can refer
+     back to it directly.
+   - `**Current milestone:**` what the active milestone is trying to achieve, in plain terms; how achieving it
+     advances that scientific goal (referring back to it without restating it); and where it fits in the overall
+     project: what earlier milestones established, and what this one opens the way to. 2–3 sentences.
    - `**Current subgoal:**` what the team is trying to get done now (its current directive, in
      `.herdr-loop/directives/`; `.herdr-loop/state.json` says which one each team is on), and how that moves the
      milestone forward. 1–2 sentences.
-   - `**Current work:**` what the team did most recently and what it's doing next, and how that serves the subgoal.
-     1–2 sentences.
+   - `**Subgoal progress:**` what the team accomplished most recently toward this subgoal, what remains, and what
+     it's doing next. 1–2 sentences.
    When several teams are active, give each its own `**Current subgoal (Team 2):**` and
-   `**Current work (Team 2):**` paragraphs, after the milestone they serve; if they serve different milestones,
-   repeat the three parts for each milestone.
+   `**Subgoal progress (Team 2):**` paragraphs, after the milestone they serve; if they serve different milestones,
+   repeat `**Current milestone:**`, `**Current subgoal:**`, and `**Subgoal progress:**` for each milestone (keeping a
+   single `**Scientific goal:**` at the top).
 3. `### Recent progress` — 2–4 concrete bullets on what was accomplished scientifically and technically. Ground
    abstract ideas in the project's concrete running examples (from `OBJECTIVE.md` when present), reference milestones
    as `[M2](#M2)` and claims as `[claim-id](#claim-id)` where helpful, and state key caveats honestly inline.

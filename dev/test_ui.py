@@ -1515,17 +1515,29 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
           "Project Brief Big picture context starts collapsed cleanly")
     pg.click("#br-ctx > summary")
     ctx_txt = pg.locator("#br-ctx").inner_text()
-    at = [ctx_txt.find(x) for x in ("Current milestone:", "Current subgoal:", "Current work:")]
+    at = [ctx_txt.find(x) for x in ("Scientific goal:", "Current milestone:", "Current subgoal:", "Subgoal progress:")]
     check(pg.locator("#br-ctx").get_attribute("open") is not None and pg.locator("#br-ctx ul").count() == 0
-          and -1 not in at and at == sorted(at) and "fair bar" in ctx_txt,
-          f"expanding Big picture goes from the current milestone to its subgoal to the current work ({ctx_txt[:120]!r})")
+          and -1 not in at and at == sorted(at) and "fair bar" in ctx_txt and "Current work:" not in ctx_txt,
+          f"expanding Big picture flows from Scientific goal -> Current milestone -> Current subgoal -> Subgoal progress ({ctx_txt[:160]!r})")
     pg.locator("#br-ctx").screenshot(path=str(out / "big-picture.png"))
     fb = pg.evaluate("() => { const b = document.querySelector('#br-ctx .br-ctx-body'); b.innerHTML = fallbackContextHtml(BR.context, true); return b.innerText; }")
     pg.locator("#br-ctx").screenshot(path=str(out / "big-picture-record.png"))
-    pg.evaluate("renderBriefing()")
-    at = [fb.find(x) for x in ("Current milestone", "Current subgoal", "Current work")]
-    check(-1 not in at and at == sorted(at) and re.search(r"milestone \d of \d", fb) and "Refresh" in fb,
-          f"until the brief's model writes it, the record gives the same three parts ({fb!r})")
+    # Also verify cached older briefs (with Current work and without Scientific goal) upgrade cleanly in UI
+    legacy_up = pg.evaluate("""() => {
+      const saved = BR.brief.text;
+      BR.brief.text = 'Lead.\\n\\n### Big picture\\n**Current milestone:** [M1](#M1) sets a bar.\\n\\n**Current subgoal:** Check leakage.\\n\\n**Current work:** Ran seed 1.\\n\\n### Recent progress\\n- Done.';
+      renderBriefing();
+      const txt = document.querySelector('#br-ctx').innerText;
+      BR.brief.text = saved;
+      renderBriefing();
+      return txt;
+    }""")
+    at_leg = [legacy_up.find(x) for x in ("Scientific goal:", "Current milestone:", "Current subgoal:", "Subgoal progress:")]
+    check(-1 not in at_leg and at_leg == sorted(at_leg) and "Current work:" not in legacy_up,
+          f"cached pre-rename briefs gracefully prepend Scientific goal and relabel Current work -> Subgoal progress ({legacy_up!r})")
+    at = [fb.find(x) for x in ("Scientific goal", "Current milestone", "Current subgoal", "Subgoal progress")]
+    check(-1 not in at and at == sorted(at) and re.search(r"milestone \d of \d", fb) and "Refresh" in fb and "Current work" not in fb,
+          f"until the brief's model writes it, the record fallback gives all four parts cleanly ({fb!r})")
     pg.click("#br-ctx > summary")
     pg.click("#briefing-slot [data-ask='briefing']")
     check("About the Project Brief" in pg.locator("#chat-about").inner_text() and pg.locator("#chat").is_visible(),
@@ -1574,6 +1586,57 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
           "a follow-up reaches the asking agent with its context kept, and its reply shows in the request")
     check(pg.locator("#reqs .rq").count() == 1, "the question stays open after a follow-up")
     pg.screenshot(path=str(out / "requests.png"))
+
+    # Structured Request rendering check: single complete copy (no duplication, zero "..." truncation, collapsed raw wording)
+    req_chk = pg.evaluate("""() => {
+      const longTitle = "Keep the existing eighty-five percent stability gate completely unchanged across both held-out behaviors before revisiting anything at the milestone checkpoint";
+      const longCrux = "We need to choose whether to hold the pre-registered stability gate fixed while the second behavior runs on fresh unseen prompts, so both comparisons share one clean standard without moving goalposts mid-milestone.";
+      const fakeState = Object.assign({}, ST.state, {
+        requests: [{
+          id: "q99", agent: "planner", since: Date.now() / 1000 - 120,
+          reason: "Choose whether to keep or adjust the stability gate",
+          question: "### The Crux\\nSee `scripts/run_eval.py` and `eid 1f33a29ea201` in P026.\\n### Options\\n1. **Keep gate** — Run `scripts/run_eval.py`.\\n2. **Lower gate** — Edit `research/MILESTONES.md`.",
+          plain_question: "### The Crux\\n" + longCrux + "\\n### Options\\n1. **" + longTitle + "** — Preserves comparability.\\n2. **Lower the stability gate to 75% now** — Clears M1 immediately.\\n### Where the team stands\\nPlanner favors waiting; science reviewer prefers deciding now.\\n### Recommendation\\nOption 1 keeps both runs directly comparable.",
+          parsed: {
+            preamble: "",
+            crux: longCrux,
+            options_intro: "",
+            options: [
+              {label: "Option 1", key: "1", title: longTitle, detail: "- **Upside:** Preserves comparability across both behaviors.\\n- **Risk:** Borderline layers could still flip 20% of low-confidence prompts.", recommended: true},
+              {label: "Option 2", key: "2", title: "Lower the stability gate to 75% now", detail: "- **Upside:** Clears M1 immediately.\\n- **Risk:** Weakens the structural test.", recommended: false},
+            ],
+            team_stance: "Planner favors waiting; science reviewer prefers deciding now.",
+            recommendation: "Option 1 keeps both runs directly comparable. Choose Option 2 if you consider 75% strong enough.",
+            extra: "",
+          },
+          thread: [],
+        }],
+      });
+      renderRequests(fakeState);
+      const rq = document.querySelector('#reqs .rq[data-key="q:q99"]');
+      const visibleText = rq.innerText;
+      const optBox = rq.querySelector('.opt-cards');
+      const qtext = rq.querySelector('.qtext');
+      const rawBox = rq.querySelector('.raw-req-box');
+      const cruxCount = visibleText.split("clean standard without moving goalposts").length - 1;
+      const titleCount = visibleText.split("revisiting anything at the milestone checkpoint").length - 1;
+      return {
+        optVisible: !optBox.hidden,
+        qtextHidden: qtext.hidden,
+        rawPresent: !rawBox.hidden && !rawBox.open,
+        cruxCount,
+        titleCount,
+        hasEllipsis: optBox.innerText.includes("…"),
+        hasStance: optBox.innerText.toLowerCase().includes("where the team stands") && optBox.innerText.includes("science reviewer"),
+        hasRec: optBox.innerText.toLowerCase().includes("recommendation") && optBox.innerText.includes("Choose Option 2"),
+      };
+    }""")
+    pg.locator('#reqs .rq[data-key="q:q99"]').screenshot(path=str(out / "request-clean.png"))
+    pg.evaluate("renderRequests(ST.state)")
+    check(req_chk["optVisible"] and req_chk["qtextHidden"] and req_chk["rawPresent"]
+          and req_chk["cruxCount"] == 1 and req_chk["titleCount"] == 1 and not req_chk["hasEllipsis"]
+          and req_chk["hasStance"] and req_chk["hasRec"],
+          f"structured Request shows ONE complete untruncated copy with hidden .qtext and collapsed raw wording ({req_chk})")
 
     # scheduled triggers & watchpoints: custom watchpoint modal, Explorer milestone trigger, Schedule menu preset
     pg.click("#schedmenu > summary")
@@ -1865,6 +1928,11 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
           and [c["keys"] for c in calls if c["role"] == "write"].count(["cl:base-acc"]) == 1
           and sum(len(c["keys"]) for c in calls if c["role"] == "review") == sum(len(c["keys"]) for c in calls if c["role"] == "write"),
           f"a writer and a reviewer of another kind ran in the project, and the reviewer sent one claim back ({calls})")
+    cold_f = app.tmp / "f" / "plain-cold-read-calls.jsonl"
+    cold_calls = [json.loads(x) for x in cold_f.read_text().splitlines()] if cold_f.exists() else []
+    check(cold_calls and all(c["kind"] == "codex" and c["cwd"] != str(toy) and c["cwd_entries"] == [] and not c["saw_record"]
+                             for c in cold_calls),
+          f"Milestones blind cold read ran from an empty scratch folder with zero record text ({cold_calls})")
     fd = pg.locator('.finding[data-finding="base-works"]')
     if fd.locator(":scope > details").get_attribute("open") is None:
         fd.locator(":scope > details > summary").click()

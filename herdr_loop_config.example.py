@@ -46,6 +46,7 @@ AGENT_ARGS = {
 # ADVISOR_MODEL = ""               # Research Advisor & objective/milestone drafting
 # DATAVIZ_MODEL = ""               # DataViz charts and visual explainers
 # PLAIN_AFTER_CHECKPOINT = True     # rewrite the Explorer's changed parts in plain words after each checkpoint
+# PLAIN_COLD_READ = True            # run a separate blind cold read (plain text only) before accuracy review
 # PLAIN_MODEL = ""                  # writes the Explorer's plain words
 # PLAIN_REVIEW_MODEL = ""           # reviews them (empty = an installed model of another kind than the writer)
 

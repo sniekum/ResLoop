@@ -210,13 +210,15 @@ if "# Project Brief" in prompt:
         f"Baseline accuracy cleared its target on held-out data, though [M1](#M1) still awaits final replication "
         f"(synthesized by {kind}).\n\n"
         f"### Big picture\n"
-        f"**Current milestone:** [M1](#M1) sets a fair bar: how well the usual method does on data it has never seen. "
-        f"Whether the new loss really helps is judged against that bar, so it comes first, and the ablations in [M2](#M2) "
-        f"build on it.\n\n"
+        f"**Scientific goal:** Find out whether the new loss genuinely beats the standard training method on fresh, "
+        f"unseen examples — and understand why.\n\n"
+        f"**Current milestone:** [M1](#M1) sets the fair bar needed for that goal: how well the usual method does on "
+        f"data it has never seen. Because every later comparison rests on that bar, it comes first, and the ablations "
+        f"in [M2](#M2) build directly on it.\n\n"
         f"**Current subgoal:** Repeat the baseline run and make sure no test data leaked into training, so the bar is "
         f"steady and honest. That settles what [M1](#M1) still asks for.\n\n"
-        f"**Current work:** The team repeated the run and got 90% on unseen data; next it finishes the evaluation once "
-        f"you choose the benchmark, which completes the check.\n\n"
+        f"**Subgoal progress:** The team repeated the run and got 90% on unseen data; next it finishes the evaluation "
+        f"once you choose the benchmark, which completes the check.\n\n"
         f"### Recent progress\n"
         f"- **Baseline validated ([M1](#M1)):** Held-out accuracy reached 90% across runs on the baseline workstream.\n"
         f"- **Parallel ablation launched:** Team t2 started ablations toward [M2](#M2).\n\n"
@@ -229,6 +231,59 @@ if "# Project Brief" in prompt:
         f'{{"term": "benchmark choice", "definition": "The agreed test dataset used to compare the baseline against the new loss."}}]\n'
         f"```"
     )
+    sid = str(uuid.uuid4())
+    if kind == "claude":
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": reply, "session_id": sid}))
+    elif kind == "codex":
+        for e in ({"type": "thread.started", "thread_id": sid}, {"type": "turn.started"},
+                  {"type": "item.completed", "item": {"id": "item_1", "type": "agent_message", "text": reply, "phase": "final_answer"}},
+                  {"type": "turn.completed"}):
+            print(json.dumps(e))
+    else:
+        print(json.dumps({"conversation_id": sid, "status": "SUCCESS", "response": reply}))
+    sys.exit(0)
+if "# Plain-language request rewrite (read-only)" in prompt:
+    with open(fd / "request-rewrite-calls.jsonl", "a") as f:
+        f.write(json.dumps({"kind": kind, "model": model_arg, "effort": effort_arg, "cwd": os.getcwd()}) + "\n")
+    m_orig = re.search(r"## Original (?:Question for the human|Milestone proposal) to rewrite\n(.*)\Z", prompt, re.S)
+    orig = m_orig.group(1).strip() if m_orig else ""
+    # Strip file paths, long hex hashes, and internal IDs in fake rewrite while preserving structure & options
+    cleaned = re.sub(r"`[^`\n]*(?:/|\\|\.py|\.md|\.json|\.jsonl)[^`\n]*`", "the project record", orig)
+    cleaned = re.sub(r"\b(?:eid|pid|did)\s+[0-9a-f]{6,}\b", "a recorded check", cleaned, flags=re.I)
+    cleaned = re.sub(r"\b[0-9a-f]{10,40}\b", "the latest commit", cleaned)
+    cleaned = re.sub(r"\b[PD]\d{3,4}\b", "the current plan", cleaned)
+    cleaned = re.sub(r"\b(?:c\d{2,4}|s\d{2,4}|q\d{1,3}|mp\d{1,3})\b", "the recent checkpoint", cleaned)
+    cleaned = re.sub(r"`([a-z][a-z0-9]*(?:_[a-z0-9]+)+)`", lambda m: m.group(1).replace("_", " "), cleaned)
+    cleaned = re.sub(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b", lambda m: m.group(0).replace("_", " "), cleaned)
+    reply = cleaned or "Please choose the option that best matches your preferred next step."
+    sid = str(uuid.uuid4())
+    if kind == "claude":
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": reply, "session_id": sid}))
+    elif kind == "codex":
+        for e in ({"type": "thread.started", "thread_id": sid}, {"type": "turn.started"},
+                  {"type": "item.completed", "item": {"id": "item_1", "type": "agent_message", "text": reply, "phase": "final_answer"}},
+                  {"type": "turn.completed"}):
+            print(json.dumps(e))
+    else:
+        print(json.dumps({"conversation_id": sid, "status": "SUCCESS", "response": reply}))
+    sys.exit(0)
+if "# Plain words cold read" in prompt:
+    blocks = re.findall(r"```json\n(.*?)\n```", prompt, re.S)
+    pieces = json.loads(blocks[-1]) if blocks else []
+    with open(fd / "plain-cold-read-calls.jsonl", "a") as f:
+        f.write(json.dumps({
+            "kind": kind, "model": model_arg, "effort": effort_arg, "keys": [x["key"] for x in pieces],
+            "cwd": os.getcwd(), "cwd_entries": sorted(os.listdir(".")),
+            "saw_record": any("record" in x for x in pieces),
+        }) + "\n")
+    cold_items = {}
+    for x in pieces:
+        k = x["key"]
+        cold_items[k] = {
+            "answers": ["what the plain summary says", "what backs it up", "how sure it is"],
+            "stuck_terms": [],
+        }
+    reply = "```json\n" + json.dumps({"items": cold_items}) + "\n```"
     sid = str(uuid.uuid4())
     if kind == "claude":
         print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": reply, "session_id": sid}))

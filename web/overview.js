@@ -58,16 +58,15 @@ function fallbackContextHtml(ctx, olderBrief = false) {   // the Big picture fro
   const label = (l, w) => `<strong>${l}${many ? ` (${esc(teamName(w.team))})` : ""}:</strong>`;
   const workParas = (ws) => ws.flatMap(w => [
     `<p>${label("Current subgoal", w)} ${mdInline(end(w.title))}${w.summary ? " " + mdInline(end(w.summary)) : ""}</p>`,
-    w.last ? `<p>${label("Current work", w)} ${mdInline(end(w.last))}</p>` : ""]);
+    w.last ? `<p>${label("Subgoal progress", w)} ${mdInline(end(w.last))}</p>` : ""]);
   const paras = [];
-  ms.forEach((m, i) => {
+  if (ctx.question) paras.push(`<p><strong>Scientific goal:</strong> ${mdInline(end(ctx.question))}</p>`);
+  ms.forEach((m) => {
     const where = m.n && ctx.total ? ` It's milestone ${m.n} of ${ctx.total}${done.length ? ` (${done.map(msLink).join(", ")} ${done.length === 1 ? "is" : "are"} done)` : ""}.` : "";
-    paras.push(`<p><strong>Current milestone:</strong> ${msLink(m.id)}${m.title ? " " + esc(m.title) : ""}${m.objective ? ": " + mdInline(end(m.objective)) : "."}${where}`
-      + `${i === 0 && ctx.question ? ` It serves the project's question: ${mdInline(end(ctx.question))}` : ""}</p>`);
+    paras.push(`<p><strong>Current milestone:</strong> ${msLink(m.id)}${m.title ? " " + esc(m.title) : ""}${m.objective ? ": " + mdInline(end(m.objective)) : "."}${where}</p>`);
     paras.push(...workParas(work.filter(w => w.milestone === m.id)));
   });
   paras.push(...workParas(work.filter(w => !w.milestone)));
-  if (!paras.length && ctx.question) paras.push(`<p>The project's question: ${mdInline(end(ctx.question))}</p>`);
   if (!paras.length) return "";
   return paras.join("") + (olderBrief && !SNAP ? `<p class="hint">Click <strong>Refresh</strong> to have these described in plain words.</p>` : "");
 }
@@ -105,7 +104,17 @@ function renderBriefing() {
   let bodyHtml;
   if (hasText) {
     const parts = splitBriefText(b.text);
-    const ctxInner = /current milestone/i.test(parts.bigPic) ? md(parts.bigPic) : fallbackContextHtml(ctx, true);   // an older brief's isn't in three parts
+    let ctxInner;
+    if (/current milestone/i.test(parts.bigPic)) {
+      let bp = parts.bigPic.replace(/(^|\n)\*\*Current work(\s*\([^)]*\))?:\*\*/gi, "$1**Subgoal progress$2:**");
+      if (!/scientific goal/i.test(bp) && ctx.question) {
+        const qEnd = /[.!?…]$/.test(ctx.question) ? ctx.question : ctx.question + ".";
+        bp = `**Scientific goal:** ${qEnd}\n\n` + bp;
+      }
+      ctxInner = md(bp);
+    } else {
+      ctxInner = fallbackContextHtml(ctx, true);   // an older brief's isn't structured yet
+    }
     const ctxBlock = ctxInner
       ? `<details class="br-ctx" id="br-ctx"${ctxOpen ? " open" : ""}><summary>Big picture<span class="hint">${esc(ctxHint)}</span></summary><div class="prose br-ctx-body">${ctxInner}</div></details>`
       : "";
@@ -269,10 +278,14 @@ function renderRequests(s) {
       </div>`]);
   }
   for (const q of s.requests || []) want.push(["q:" + q.id, null, q]);
-  for (const p of (s.record && s.record.proposals) || [])
+  for (const p of (s.record && s.record.proposals) || []) {
+    const whyTxt = p.plain_why || p.why || "";
+    const rawWhy = p.plain_why && p.why && p.plain_why.trim() !== p.why.trim()
+      ? `<details class="more"><summary>Original agent wording</summary><div class="prose">${md(p.why)}</div></details>` : "";
     want.push(["p:" + p.id, `<div class="rhead"><mark>The planner proposes changing the milestones</mark><span class="qid">${esc(p.id)}</span></div>
-      <div class="prose">${md(p.why)}</div>
+      <div class="prose">${md(whyTxt)}</div>${rawWhy}
       <div class="row end"><span class="hint">Approved changes take effect at the next checkpoint.</span><button class="primary" data-xopen="proposal">Review it in Milestones</button></div>`]);
+  }
   for (const o of (s.orders_view && s.orders_view.fired) || []) {
     const then = {pause: "The loop pauses after the current turns; press Resume in the header to go on.",
       stop: "The loop stops after the current turns.", checkpoint: "A checkpoint runs after the teams' current steps.",
@@ -310,6 +323,7 @@ function buildQuestion(el, q) {
     <div class="ctx"></div>
     <div class="opt-cards" hidden></div>
     <div class="prose qtext"></div>
+    <details class="more raw-req-box" hidden><summary>Original agent wording</summary><div class="prose raw-req"></div></details>
     <details class="more rep-box"><summary>Its report so far</summary><div class="prose rep"></div></details>
     <details class="more last-box"><summary></summary><div class="prose last"></div></details>
     <div class="thread"></div>
@@ -325,39 +339,65 @@ function buildQuestion(el, q) {
   ans.onclick = send; fu.onclick = follow;
   ta.onkeydown = e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) send(); };
   // Clickable structured option cards pre-fill the answer so user can confirm or add a note
-  el.querySelector(".opt-cards").addEventListener("click", (e) => {
-    const card = e.target.closest(".opt-card"); if (!card) return;
+  const optBox = el.querySelector(".opt-cards");
+  const pickCard = (card, sendNow) => {
     for (const c of el.querySelectorAll(".opt-card")) c.classList.toggle("sel", c === card);
     const val = card.dataset.optval || "";
-    if (e.target.closest("[data-optsend]")) { ta.value = val; send(); return; }
-    ta.value = val; ta.focus();
+    ta.value = val;
+    if (sendNow) send(); else ta.focus();
+  };
+  optBox.addEventListener("click", (e) => {
+    const card = e.target.closest(".opt-card"); if (!card) return;
+    pickCard(card, !!e.target.closest("[data-optsend]"));
+  });
+  optBox.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const card = e.target.closest(".opt-card"); if (!card || e.target.closest("button")) return;
+    e.preventDefault();
+    pickCard(card, false);
   });
 }
 
 function updateQuestion(el, q) {
   el.querySelector(".since").textContent = "waiting " + ago(q.since);
+  const displayQ = q.plain_question || q.question || "";
+  const parsed = q.parsed || {}, opts = parsed.options || [];
   const ms = q.milestone ? ` toward <button class="link" data-xms="${esc(q.milestone)}">${esc(q.milestone)}${q.milestone_title ? " " + esc(q.milestone_title) : ""}</button>` : "";
   const ctxEl = el.querySelector(".ctx");
+  const showReason = q.reason && q.reason.trim() !== displayQ.trim() && q.reason.trim() !== (parsed.crux || "").trim();
   if (setHtml(ctxEl, q.team ? `<strong>Context:</strong> ${esc(teamName(q.team))} is working on <strong>${esc(q.workstream || "its directive")}</strong>${ms}${q.step ? `, step ${esc(q.step)}` : ""}.
-      ${q.objective ? `<div class="hint">Its directive: ${mdInline(q.objective)}</div>` : ""}${q.reason && q.reason !== q.question ? `<div class="hint">Why it's asking: ${esc(q.reason)}</div>` : ""}`
-    : `<strong>Context:</strong> the planner is asking, at a checkpoint.${q.reason ? ` <span class="hint">${esc(q.reason)}</span>` : ""}`)) markTerms(ctxEl);
-  // Structured clickable option cards when parsed from the question
-  const optBox = el.querySelector(".opt-cards"), opts = (q.parsed && q.parsed.options) || [];
+      ${q.objective ? `<div class="hint">Its directive: ${mdInline(q.objective)}</div>` : ""}${showReason ? `<div class="hint">Why it's asking: ${esc(q.reason)}</div>` : ""}`
+    : `<strong>Context:</strong> the planner is asking, at a checkpoint.${showReason ? ` <span class="hint">${esc(q.reason)}</span>` : ""}`)) markTerms(ctxEl);
+  // Single complete copy: structured clickable brief when options exist, plain markdown otherwise (never both!)
+  const optBox = el.querySelector(".opt-cards"), qtextEl = el.querySelector(".qtext");
   optBox.hidden = !opts.length;
+  qtextEl.hidden = !!opts.length;
   if (opts.length) {
-    const crux = q.parsed.crux ? `<div class="opt-crux"><strong>The crux:</strong> ${esc(q.parsed.crux)}</div>` : "";
+    const parts = [];
+    if (parsed.preamble) parts.push(`<div class="prose opt-pre">${md(parsed.preamble)}</div>`);
+    if (parsed.crux) parts.push(`<div class="opt-crux"><div class="opt-lbl">The crux</div><div class="prose">${md(parsed.crux)}</div></div>`);
+    if (parsed.options_intro) parts.push(`<div class="prose opt-pre">${md(parsed.options_intro)}</div>`);
     const cards = opts.map(o => {
       const val = `${o.label}: ${o.title}`;
       return `<div class="opt-card${o.recommended ? " rec" : ""}" data-optval="${esc(val)}" role="button" tabindex="0">
-        <div class="oc-h"><strong>${esc(o.label)}</strong> · ${esc(o.title)}${o.recommended ? `<span class="spill good">Recommended</span>` : ""}</div>
-        ${o.detail ? `<div class="oc-d">${md(o.detail)}</div>` : ""}
+        <div class="oc-h"><strong>${esc(o.label)}</strong> · <span class="oc-t">${mdInline(o.title)}</span>${o.recommended ? `<span class="spill good">Recommended</span>` : ""}</div>
+        ${o.detail ? `<div class="oc-d prose">${md(o.detail)}</div>` : ""}
         <div class="oc-a"><span class="hint">Click to select</span><button type="button" class="quiet" data-optsend="1">Choose &amp; send</button></div>
       </div>`;
     }).join("");
-    if (setHtml(optBox, crux + `<div class="opt-grid">${cards}</div>`)) markTerms(optBox);
+    parts.push(`<div class="opt-grid">${cards}</div>`);
+    if (parsed.team_stance) parts.push(`<div class="opt-sec"><div class="opt-lbl">Where the team stands</div><div class="prose">${md(parsed.team_stance)}</div></div>`);
+    if (parsed.recommendation) parts.push(`<div class="opt-sec opt-rec"><div class="opt-lbl">Recommendation</div><div class="prose">${md(parsed.recommendation)}</div></div>`);
+    if (parsed.extra) parts.push(`<div class="prose opt-extra">${md(parsed.extra)}</div>`);
+    if (setHtml(optBox, parts.join(""))) markTerms(optBox);
+  } else {
+    if (setHtml(qtextEl, md(displayQ))) markTerms(qtextEl);
   }
-  if (setHtml(el.querySelector(".qtext"), md(q.question))) markTerms(el.querySelector(".qtext"));
-  const repBox = el.querySelector(".rep-box"); repBox.hidden = !q.report || q.report.trim() === q.question.trim();
+  const rawBox = el.querySelector(".raw-req-box");
+  const hasRaw = !!(q.plain_question && q.question && q.plain_question.trim() !== q.question.trim());
+  rawBox.hidden = !hasRaw;
+  if (hasRaw && setHtml(el.querySelector(".raw-req"), md(q.question))) markTerms(el.querySelector(".raw-req"));
+  const repBox = el.querySelector(".rep-box"); repBox.hidden = !q.report || q.report.trim() === (q.question || "").trim();
   if (setHtml(el.querySelector(".rep"), md(q.report || "", {repo: SEL, base: (q.file || "").replace(/[^/]*$/, "")}))) markTerms(el.querySelector(".rep"));
   const last = el.querySelector(".last-box"); last.hidden = !q.last_summary;
   last.querySelector("summary").textContent = `What the team did last (step ${q.last_step || "?"})`;

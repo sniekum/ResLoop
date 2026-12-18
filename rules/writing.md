@@ -9,10 +9,10 @@ Whenever you write something the human will read (a `For the human` section, a `
 2. **Don't repeat static boilerplate.** The app already displays the active milestone, directive title, and team breadcrumb above your summary. Give a brief framing clause only when shifting focus or opening a new workstream.
 3. **Concepts, not clutter.** Leave out run and experiment IDs, file paths, commit hashes, config flags, and strings of numbers. Give a number only when it is the point, round it, and pair it with its baseline or threshold.
 4. **Avoid unnecessary jargon; anchor with concrete examples.** Prefer plain, everyday words whenever they are just as accurate as technical jargon. When a technical term is genuinely needed for precision, define it briefly in plain words the first time, and ground abstract mechanisms in the concrete running example from `OBJECTIVE.md` whenever one exists.
-5. **Structured Decision Brief for `Question for the human`.** Whenever you raise `NEEDS_HUMAN`, use these exact subheadings so the human can decide quickly and well:
+5. **Structured Decision Brief for `Question for the human`.** Whenever you raise `NEEDS_HUMAN`, follow the same plain-language practices as Overview Slides and Milestones — zero file paths, commit hashes, internal IDs (`eid`, `P026`, `D041`, `c36`, `s042`, `t1`), `snake_case` names, coined hyphenated compounds, or raw number dumps. Anchor abstract ideas to the running example from `OBJECTIVE.md` (or `story.md`), cite only decisive numbers with their baseline, and put file paths, hashes, and audit tables in `## For the team` instead. Use these exact subheadings so the human can decide quickly and well:
    - `### The Crux` — 1–2 plain sentences naming the real decision and why it matters now.
-   - `### Options` — 2–4 numbered choices (`1. **Short option title** — ...`), each giving **Upside**, **Pre-mortem risk** (how this choice could go wrong 1–2 checkpoints from now), **Cost/time**, and **Reversibility**.
-   - `### Where the team stands` — 1 sentence noting agreement or dissent across coder, reviewers, and planner.
+   - `### Options` — 2–4 numbered choices (`1. **Short option title (<=12 words)** — ...`), each giving **Upside**, **Pre-mortem risk** (how this choice could go wrong 1–2 checkpoints from now), **Cost/time**, and **Reversibility**.
+   - `### Where the team stands` — 1–2 plain sentences noting agreement or dissent across coder, reviewers, and planner.
    - `### Recommendation` — your recommended option, plus a *"Choose another option if…"* sentence giving the human clear criteria for overriding you.
 6. **Replies** to a message lead with the direct answer; add context only when it helps.
 

@@ -1,10 +1,12 @@
-"""Plain words for the Explorer: a read-only model rewrites the project record for a newcomer, and a second model
-reviews each piece for clarity and for whether a newcomer could answer basic questions from it alone.
+"""Unified plain-language layer for Milestones/Claims/Evidence and lint-triggered Request rewrites.
 
-The record stays as the agents wrote it (precise, for each other); the Explorer shows these versions first and the
-agents' wording one click down. Only the pieces whose record text changed are rewritten (`.herdr-loop/plain.json`
-keeps a hash of the text each version was written from). Milestones (with where they stand and their "Done when"
-checks), findings, claims and their evidence are covered; experiments aren't yet.
+Shares vocabulary (`story.md` running examples & term policies), editable lint lists (`rules/slides-lint.md`),
+editable prompts (`rules/plain.md`), deterministic pre-review lint, and true two-call blind cold read + accuracy
+review (`PLAIN_COLD_READ`) with Overview Slides.
+
+The record stays as the agents wrote it (precise, for each other); Milestones shows these plain versions first.
+Active milestones are processed first so the milestone you are looking at updates immediately. Only pieces whose
+record text changed are rewritten (`.herdr-loop/plain.json` keeps a hash of the text each version was written from).
 """
 from __future__ import annotations
 
@@ -12,14 +14,30 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import tempfile
 import time
 from pathlib import Path
 
 from . import config as cfg
 from .briefing import _cli_command, _guarded, _pid_alive, run_readonly
-from .glossary import merge_glossary_terms
+from .glossary import glossary_view, merge_glossary_terms
+from .prompts import rules_dir
 from .record import record_view
-from .util import Paths, load_json, save_json, section
+from .slides_lint import (
+    _ACRONYM_RE,
+    _ANTITHESIS_RE,
+    _HYPHEN_RE,
+    _INTRO_ACRONYM_RE,
+    _MATH_RE,
+    _known_term_sets,
+    count_words,
+    find_ids,
+    find_numbers,
+    load_lint_rules,
+)
+from .slides_story import read_story
+from .util import Paths, heading_body, load_json, objective_file, read_text, save_json, section
 
 CHUNK = 16     # pieces per model call
 REWRITES = 2   # rounds of rewriting what the reviewer sends back
@@ -28,41 +46,48 @@ PASS = 4       # the lowest "answerable" and "clarity" score (of 5) that passes
 PLAIN_PROMPT = """# Plain words (read-only)
 
 You are rewriting parts of a research project's record so that a smart reader from outside the field can follow it.
-**You can read this folder (start with `research/OBJECTIVE.md`: the question, and the running examples that make it
-concrete), but NEVER create, modify, or delete any file.**
-
-The research agents write the record precisely, for each other. The app's Explorer shows your versions first, with
-the agents' wording one click away, so yours should give the idea rather than every detail. A reader opens the
-Explorer at a milestone, sees each finding as one line, and opens a finding to see its claims, and a claim to see
-its evidence. Each piece must make sense where it's shown, without the rest of the record.
+**You can read this folder (start with `research/OBJECTIVE.md` and `.herdr-loop/slides/story.md` if present), but NEVER create, modify, or delete any file.**
 
 For each piece under "Pieces", write these fields:
-- **milestone:** `gist`: what the milestone is trying to achieve (one sentence). `why`: why that matters for the
-  project's question, and where it fits among the milestones (what the earlier ones established, what this one
-  opens up). `stands`: where it stands now ("" if the record says nothing). `checks`: one entry per "Done when"
-  criterion, in the record's order: `{"what": the criterion in plain words, "how": the evidence or remaining gap from
-  its note ("" if it has no note; never start with "Met", "Partly met", or "Not yet" — the UI shows the status icon)}`.
-- **finding:** `gist`: what the project has learned (one sentence). `why`: why it matters for the milestone or question
-  (never start with status words like "Established", "Emerging", or "In question" — the UI shows the status pill).
-- **claim:** `gist`: what it says (one sentence). `why`: the concrete reason behind its status from `status_reason`
-  ("" if `status_reason` is empty; never start with "Supported", "Contested", "Proposed", or "Refuted" — the UI already
-  shows the status pill right beside it). `evidence`: for each evidence entry, by its `i`, one line saying what that
-  source shows for the claim.
+- **milestone:** `gist` (<=25 words), `why` (<=45 words), `stands` (<=45 words, "" if empty), `checks` (`{"what", "how"}`).
+- **finding:** `gist` (<=25 words), `why` (<=45 words).
+- **claim:** `gist` (<=25 words), `why` (<=45 words), `evidence` (`{"<i>": "<=30 words>"}`).
 
-How to write:
-- Everyday words. No jargon, and none of the project's internal names: option, directive, stage, run, step or file
-  names, abbreviations, variable names. When a technical term is truly needed, use it and add it to `glossary` with a
-  one-sentence plain definition (the app explains it when the reader hovers over it).
-- Lead with the idea. Give a number only when it's the point, round it, and say what it's compared with.
-- Say what "it", "the procedure" or "the test" is the first time, briefly. Ground the idea in the running example
-  when that helps.
-- Be faithful: don't add, strengthen or soften anything the record says, and keep the uncertainty it states.
-- Short: a gist at most 25 words; other fields at most 45 words; an evidence line at most 30 words.
+Everyday words; zero internal IDs, file paths, hashes, `snake_case`, or coined hyphenated shorthand. Put any needed technical term in `glossary`.
 
 Reply with only one fenced ```json block:
 ```json
 {"items": {"<key>": {"gist": "...", "why": "...", "...": "..."}}, "glossary": [{"term": "...", "definition": "..."}]}
 ```"""
+
+COLD_READ_PROMPT = """# Plain words cold read (read-only, plain text only)
+
+You are reading short plain-language summaries of a research project as a smart researcher from an adjacent field who has NEVER seen this project before.
+**Do NOT read, search, create, modify, or delete any files.** Answer STRICTLY from each piece's `shown_under`, `plain` text, and `Glossary` below. Write `"can't tell"` where unclear.
+
+Reply with only one fenced ```json block:
+```json
+{"items": {"<key>": {"answers": ["..."], "stuck_terms": ["..."]}}}
+```"""
+
+REVIEW_PROMPT = """# Plain words review (read-only)
+
+You are reviewing plain-language versions of a research project's record written for a smart reader from outside the field.
+**You can read this folder, but NEVER create, modify, or delete any file.**
+
+Score `answerable` (1–5: how well the cold reader's answers match `record`), `clarity` (1–5), and `accurate` (bool), catching both untranslated jargon and hollowed-out claims. Set `pass: true` only when both scores are >= 4, `accurate` is true, and no blocking lint issues remain.
+
+Reply with only one fenced ```json block:
+```json
+{"items": {"<key>": {"answers": ["..."], "answerable": 4, "clarity": 4, "accurate": true, "pass": true, "notes": ""}}}
+```"""
+
+REQUEST_REWRITE_PROMPT = """# Plain-language request rewrite (read-only)
+
+Rewrite this agent request to the human researcher into clean, scannable, jargon-free plain language.
+**You can read this folder for context, but NEVER create, modify, or delete any file.**
+Remove file paths, commit hashes, internal IDs, `snake_case` names, and unexplained coined compounds while preserving EVERY option, trade-off, caveat, disagreement, and decisive number faithfully.
+Reply with ONLY the rewritten Markdown text."""
 
 REWRITE_NOTE = """
 
@@ -70,39 +95,13 @@ REWRITE_NOTE = """
 A reviewer read your earlier version of each piece below (under `earlier`) and sent it back with `notes`. Write each
 again, fixing what the notes say; keep what worked."""
 
-REVIEW_PROMPT = """# Plain words review (read-only)
+LINT_FIX_NOTE = """
 
-You are reviewing short plain-language versions of a research project's record, written for a smart reader from
-outside the field. **You can read this folder, but NEVER create, modify, or delete any file.** Don't read anything
-to do step 1.
-
-For each piece under "Pieces":
-1. Read only its `plain` text, as a newcomer who knows nothing about the project's inner workings, together with
-   `shown_under` (what the reader sees above it). Answer its basic questions from that alone, writing "can't tell"
-   where the text doesn't let you:
-   - milestone: What is it trying to achieve? Why does it matter for the project's question? Where does it stand,
-     and what's left?
-   - finding: What did the project learn? Why does it matter?
-   - claim: What exactly does it say? What evidence backs it, and what does that show? Why does it have its status?
-   Note: the UI renders the status pill/icon (`Supported`, `Contested`, `Established`, `Met`, etc.) right beside each
-   piece (included in `shown_under`); do NOT penalize a piece for omitting status words from `why` or `how`, and DO
-   flag redundant status-word echoes like "Supported. ..." or "Met — ...".
-   Terms listed in `glossary` are explained when the reader hovers over them.
-2. Now read its `record`: the agents' own precise text. Is the plain version accurate? Note anything wrong,
-   overstated, understated, or missing that matters.
-3. Judge it as a whole for simplicity and clarity: jargon, undefined terms or names, clutter, needless detail, vague
-   references, length.
-
-Score `answerable` (1–5: how well your step-1 answers match the record) and `clarity` (1–5). Set `pass` to true only
-when both are at least 4 and it's accurate. When it doesn't pass, `notes` says concretely what to change (at most
-60 words).
-
-Reply with only one fenced ```json block:
-```json
-{"items": {"<key>": {"answers": ["..."], "answerable": 4, "clarity": 4, "accurate": true, "pass": true, "notes": ""}}}
-```"""
+## Fix these blocking plain-language checks before review
+Automatic checks found internal names, undefined jargon/coined terms, dense numbers, or overlong fields in your draft below (under `earlier`, with exact issues in `notes`). Fix every issue cleanly while keeping the meaning accurate."""
 
 FIELDS = {"milestone": ("gist", "why", "stands"), "finding": ("gist", "why"), "claim": ("gist", "why")}
+_STATUS_PRIORITY = {"active": 0, "blocked": 1, "planned": 2, "done": 3, "dropped": 4}
 _STATUS_ECHO_RE = re.compile(
     r"^(?:(?:status\s*:\s*)?(?:supported|contested|refuted|proposed|retracted|established|emerging|in\s+question|"
     r"met|partly\s+met|partially\s+met|not\s+yet|no\s+longer\s+needed|done|active|planned|blocked))"
@@ -114,6 +113,35 @@ _BARE_STATUS_RE = re.compile(
     r"met|partly\s+met|not\s+yet|no\s+longer\s+needed)\.?$",
     re.I,
 )
+_PREFIX_OK = (
+    "non", "pre", "post", "multi", "anti", "self", "sub", "semi", "counter", "inter", "intra",
+    "over", "under", "cross", "well", "half", "zero", "one", "two", "three", "four", "five", "six",
+    "single", "double", "mid", "un", "de", "co", "re",
+)
+
+
+def _plain_rules() -> dict:
+    """Load editable Writer / Cold read / Accuracy check / Request rewrite prompts from `rules/plain.md`."""
+    out = {
+        "writer": PLAIN_PROMPT,
+        "cold_read": COLD_READ_PROMPT,
+        "review": REVIEW_PROMPT,
+        "request_rewrite": REQUEST_REWRITE_PROMPT,
+    }
+    raw = read_text(rules_dir() / "plain.md")
+    if not raw.strip():
+        return out
+    clean = re.sub(r"<!--.*?-->", "", raw, flags=re.S)
+    for key, heading in (
+        ("writer", "Writer"),
+        ("cold_read", "Cold read"),
+        ("review", "Accuracy check"),
+        ("request_rewrite", "Request rewrite"),
+    ):
+        body = heading_body(clean, heading).strip()
+        if body:
+            out[key] = body
+    return out
 
 
 def strip_status_prefix(text: str) -> str:
@@ -127,6 +155,145 @@ def strip_status_prefix(text: str) -> str:
     if s2 and s2 != s:
         s2 = s2[0].upper() + s2[1:]
     return s2
+
+
+def _repo_term_context(repo: Path, extra_glossary: list = None) -> tuple:
+    """Build (rules_dict, known_acronyms, known_hyphens) shared across Milestones, Slides, and Requests."""
+    root = Path(repo)
+    rules = load_lint_rules()
+    gloss = glossary_view(root)
+    if extra_glossary:
+        terms = list((gloss.get("terms") or []) if isinstance(gloss, dict) else [])
+        terms.extend(t for t in extra_glossary if isinstance(t, dict) and t.get("term"))
+        gloss = {"terms": terms}
+    obj_terms = heading_body(read_text(objective_file(root / cfg.RECORD_DIR)), "Terms")
+    story_txt = read_story(root)
+    known_ac, known_hy = _known_term_sets(rules, glossary=gloss, story_text=story_txt, extra_terms=obj_terms)
+    return rules, known_ac, known_hy
+
+
+def lint_plain_text(
+    text: str,
+    known_ac: set,
+    known_hy: set,
+    rules: dict,
+    *,
+    word_target: int = 0,
+    word_cap: int = 0,
+    numbers_max: int = 4,
+    check_terms: bool = True,
+) -> tuple:
+    """Run deterministic plain-language checks on a text snippet. Returns (failures, warnings)."""
+    raw = str(text or "").strip()
+    if not raw:
+        return [], []
+    failures, warnings = [], []
+    clean = _MATH_RE.sub(" ", raw)
+
+    ids = find_ids(clean)
+    if ids:
+        ex = ", ".join(f"{x} ({k})" for k, x in ids[:4])
+        if len(ids) > 4:
+            ex += f" (+{len(ids) - 4} more)"
+        failures.append(f"Internal names a reader won't know: {ex}.")
+
+    if check_terms:
+        local_ac = {a.lower() for a in _INTRO_ACRONYM_RE.findall(clean)}
+        bad_terms = []
+        for a in _ACRONYM_RE.findall(clean):
+            al = a.lower()
+            if al in known_ac or al in local_ac or re.fullmatch(r"m\d+", al):
+                continue
+            if a not in bad_terms:
+                bad_terms.append(a)
+        for h in _HYPHEN_RE.findall(clean):
+            hl = h.lower()
+            if hl in known_hy or hl.rstrip("s") in known_hy:
+                continue
+            parts = hl.split("-")
+            if parts[0] in _PREFIX_OK:
+                continue
+            orig_parts = h.split("-")
+            if len(parts) == 2 and parts[1] in ("free", "only", "based", "valued", "level"):
+                if not orig_parts[0].isupper() or parts[0] in known_ac or parts[0] in local_ac:
+                    continue
+            if h not in bad_terms:
+                bad_terms.append(h)
+        if bad_terms:
+            ex = ", ".join(bad_terms[:4]) + (f" (+{len(bad_terms) - 4} more)" if len(bad_terms) > 4 else "")
+            failures.append(f"Undefined acronym or coined compound (use plain words or add to glossary): {ex}.")
+
+    nums = find_numbers(clean)
+    if numbers_max and len(nums) > numbers_max:
+        ex = ", ".join(nums[:5]) + (f" (+{len(nums) - 5} more)" if len(nums) > 5 else "")
+        failures.append(f"{len(nums)} numbers (keep at most {numbers_max} decisive ones with their baseline): {ex}.")
+
+    wc = count_words(clean)
+    if word_cap and wc > word_cap:
+        failures.append(f"Too long ({wc} words, over {word_cap}-word cap; aim for <= {word_target or word_cap}).")
+    elif word_target and wc > word_target:
+        warnings.append(f"{wc} words (aim for <= {word_target}).")
+
+    low = clean.lower()
+    hits = []
+    for ph in (rules.get("filler") or []):
+        if ph and re.search(rf"(?<!\w){re.escape(ph)}(?!\w)", low):
+            hits.append(f'"{ph}"')
+    if _ANTITHESIS_RE.search(clean):
+        hits.append('"not just X, but Y" pattern')
+    if hits:
+        warnings.append("Filler phrasing to tighten: " + ", ".join(hits[:3]) + ".")
+
+    return failures, warnings
+
+
+def lint_plain_piece(kind: str, piece: dict, *, rules: dict, known_ac: set, known_hy: set) -> dict:
+    """Run deterministic plain-language checks across every field of a milestone/finding/claim piece."""
+    if not isinstance(piece, dict):
+        return {"failures": ["Missing plain text."], "warnings": []}
+    fails, warns = [], []
+
+    def chk(label: str, val: str, wt: int, wc: int):
+        f, w = lint_plain_text(val, known_ac, known_hy, rules, word_target=wt, word_cap=wc, numbers_max=4)
+        fails.extend(f"{label}: {x}" for x in f)
+        warns.extend(f"{label}: {x}" for x in w)
+
+    chk("gist", piece.get("gist") or "", 25, 35)
+    chk("why", piece.get("why") or "", 45, 60)
+    if kind == "milestone":
+        chk("stands", piece.get("stands") or "", 45, 60)
+        for i, c in enumerate(piece.get("checks") or [], 1):
+            if isinstance(c, dict):
+                chk(f"criterion {i}", c.get("what") or "", 45, 60)
+                chk(f"criterion {i} status", c.get("how") or "", 45, 60)
+    elif kind == "claim":
+        ev = piece.get("evidence") or {}
+        if isinstance(ev, dict):
+            for idx, line in ev.items():
+                chk(f"evidence {idx}", line or "", 30, 40)
+    return {"failures": fails, "warnings": warns}
+
+
+def lint_request_text(repo: Path, text: str) -> list:
+    """Check an incoming agent question or milestone proposal for internal clutter (file paths, hashes, IDs,
+    `snake_case`, undefined acronyms/coined compounds, or heavy number walls). Returns [] when clean."""
+    raw = str(text or "").strip()
+    if not raw:
+        return []
+    rules, known_ac, known_hy = _repo_term_context(repo)
+    # Strip markdown code fences/formatting only mildly so file paths/code names in backticks ARE caught
+    clean = re.sub(r"`([^`\n]+)`", r"\1", raw)
+    # Allow ordinary option labels ("Option A", "A", "B") and milestone IDs ("M6")
+    req_ac = set(known_ac) | {"uid", "uids", "sha", "cpu", "gb", "mb", "ioi"}
+    fails, _ = lint_plain_text(clean, req_ac, known_hy, rules, word_target=0, word_cap=0, numbers_max=0, check_terms=True)
+    # Also flag paragraphs that pack > 7 numbers into a single block (number dumps in a request)
+    dense_paras = 0
+    for para in re.split(r"\n\s*\n", clean):
+        if len(find_numbers(para)) > 7:
+            dense_paras += 1
+    if dense_paras:
+        fails.append(f"{dense_paras} dense number-heavy block(s) (>7 numbers in one paragraph); keep only decisive numbers.")
+    return fails
 
 
 def plain_file(repo: Path) -> Path:
@@ -224,6 +391,70 @@ def plain_sources(rv: dict) -> list:
     return out
 
 
+def _prioritize_todo(todo: list, rv: dict) -> list:
+    """Order pieces to rewrite so active milestones (and their findings/claims) run first, then blocked/planned/done."""
+    if not todo:
+        return []
+    ms_status = {m["id"]: str(m.get("status") or "planned").lower() for m in (rv.get("milestones") or []) if m.get("id")}
+    # Map each finding and claim to its owning milestone for grouping
+    owner_ms = {}
+    for m in rv.get("milestones") or []:
+        mid = m.get("id") or ""
+        if not mid:
+            continue
+        owner_ms["ms:" + mid] = mid
+        for fid in m.get("findings") or []:
+            owner_ms["fd:" + fid] = mid
+            f = (rv.get("findings") or {}).get(fid) or {}
+            for cid in f.get("claims") or []:
+                owner_ms.setdefault("cl:" + cid, mid)
+        for cid in m.get("claims") or []:
+            owner_ms.setdefault("cl:" + cid, mid)
+    ms_order = {m["id"]: i for i, m in enumerate(rv.get("milestones") or []) if m.get("id")}
+
+    def sort_key(item):
+        k = item[0]
+        mid = owner_ms.get(k, "")
+        prio = _STATUS_PRIORITY.get(ms_status.get(mid, ""), 5) if mid else 6
+        return (prio, ms_order.get(mid, 999))
+
+    return sorted(todo, key=sort_key)
+
+
+def _parent_map(rv: dict) -> dict:
+    """Map key -> ('ms', mid) or ('fd', fid) so shown_under can substitute already-translated plain parent gists."""
+    pm = {}
+    for m in rv.get("milestones") or []:
+        mid = m.get("id") or ""
+        if not mid:
+            continue
+        for fid in m.get("findings") or []:
+            pm["fd:" + fid] = ("ms", mid)
+            f = (rv.get("findings") or {}).get(fid) or {}
+            for cid in f.get("claims") or []:
+                pm.setdefault("cl:" + cid, ("fd", fid))
+        for cid in m.get("claims") or []:
+            pm.setdefault("cl:" + cid, ("ms", mid))
+    return pm
+
+
+def _shown_under_plain(key: str, default_under: str, parent_map: dict, plain_items: dict, chunk_texts: dict) -> str:
+    """Substitute the translated plain gist of a finding/claim's parent when already available."""
+    par = parent_map.get(key)
+    if not par:
+        return default_under
+    pkind, pid = par
+    pkey = f"{pkind}:{pid}"
+    pgist = (chunk_texts.get(pkey) or {}).get("gist") or ((plain_items.get(pkey) or {}).get("plain") or {}).get("gist")
+    if not pgist:
+        return default_under
+    prefix = default_under.split("; under ", 1)[0] if "; under " in default_under else ""
+    lead = f"{prefix}; under " if prefix else "under "
+    if pkind == "fd":
+        return f"{lead}the finding: {pgist}"
+    return f"{lead}milestone {pid}: {pgist}"
+
+
 def _hash(src: dict) -> str:
     return hashlib.sha1(json.dumps(src, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
 
@@ -259,8 +490,10 @@ def _clean(kind: str, src: dict, raw) -> dict:
     return out
 
 
-def _passes(r: dict) -> bool:
+def _passes(r: dict, lint_failures: int = 0) -> bool:
     try:
+        if lint_failures > 0:
+            return False
         return bool(r.get("pass")) and int(r.get("answerable") or 0) >= PASS and int(r.get("clarity") or 0) >= PASS \
             and r.get("accurate") is not False
     except (TypeError, ValueError):
@@ -268,6 +501,7 @@ def _passes(r: dict) -> bool:
 
 
 def _context(repo: Path, rv: dict) -> str:
+    """Shared plain-language context from OBJECTIVE.md, milestones, and story.md (terms & running examples)."""
     goals = rv.get("goals") or ""
     q = section(goals, "Question") or section(goals, "The question")
     if not q:
@@ -275,7 +509,20 @@ def _context(repo: Path, rv: dict) -> str:
         q = re.split(r"\n\s*\n|\n#", body, maxsplit=1)[0]
     q = " ".join(q.split())
     ms = "\n".join(f"- {m['id']} ({m.get('status') or 'planned'}): {m.get('title', '')}" for m in rv.get("milestones") or [])
-    return f"\n\n## The project\nIts question, from `research/OBJECTIVE.md`: {q}\n\nIts milestones, in order:\n{ms}\n"
+    parts = [f"\n\n## The project\nIts question, from `research/OBJECTIVE.md`: {q}\n\nIts milestones, in order:\n{ms}"]
+    obj_ex = heading_body(goals, "Running examples") or heading_body(goals, "Running example")
+    story_txt = read_story(repo)
+    st_ex = heading_body(story_txt, "Running examples") if story_txt else ""
+    st_terms = heading_body(story_txt, "Terms") if story_txt else ""
+    st_out = heading_body(story_txt, "Keep out of the main story") if story_txt else ""
+    run_ex = (st_ex or obj_ex).strip()
+    if run_ex:
+        parts.append("\n### Running examples (ground abstract ideas in these)\n" + run_ex[:1200])
+    if st_terms.strip():
+        parts.append("\n### Term choices from `story.md` (follow these consistently)\n" + st_terms.strip()[:1400])
+    if st_out.strip():
+        parts.append("\n### Keep out of plain summaries\n" + st_out.strip()[:600])
+    return "\n".join(parts) + "\n"
 
 
 def _call(model: dict, prompt: str, repo: Path, env, on_proc, is_stopped, what: str) -> tuple:
@@ -284,10 +531,42 @@ def _call(model: dict, prompt: str, repo: Path, env, on_proc, is_stopped, what: 
     return _json_block(text), err
 
 
+def _cold_read_plain_chunk(
+    keys: list,
+    by_key: dict,
+    texts: dict,
+    shown_map: dict,
+    terms: list,
+    reviewer: dict,
+    cold_prompt: str,
+    env,
+    on_proc,
+    is_stopped,
+    call,
+) -> dict:
+    """Run a blind cold read of a chunk from an empty scratch folder with ONLY shown_under, plain, and glossary."""
+    pieces = [{"key": k, "kind": by_key[k][1], "shown_under": shown_map[k], "plain": texts[k]} for k in keys]
+    prompt = (
+        cold_prompt
+        + "\n\n## Glossary\n" + json.dumps(terms, ensure_ascii=False)
+        + "\n\n## Pieces\n```json\n" + json.dumps(pieces, ensure_ascii=False, indent=1) + "\n```\n"
+    )
+    cold_dir = Path(tempfile.mkdtemp(prefix="sloop-plain-cold-"))
+    try:
+        reply, err = call(reviewer, prompt, cold_dir, env, on_proc, is_stopped, "Cold-reading the plain words")
+    finally:
+        shutil.rmtree(cold_dir, ignore_errors=True)
+    if err or not isinstance(reply, dict):
+        return {}
+    got = reply.get("items")
+    return got if isinstance(got, dict) else {}
+
+
 def generate_plain(repo: Path, trigger: str = "manual", env: dict = None, on_proc=None, is_stopped=None,
                    call=None, force: bool = False) -> dict:
-    """Write plain-words versions of the pieces whose record text changed (or every piece when `force=True`), have them
-    reviewed, and send back for up to REWRITES rewrites what the reviewer doesn't pass. Saves `.herdr-loop/plain.json`
+    """Write plain-words versions of the pieces whose record text changed (or every piece when `force=True`),
+    lint them deterministically, run blind cold read + accuracy review (`PLAIN_COLD_READ`), and send back for
+    up to REWRITES rewrites what doesn't pass. Active milestones run first. Saves `.herdr-loop/plain.json`
     after each chunk. `call(model, prompt, repo, env, on_proc, is_stopped, what) -> (reply_dict, error)` is for tests."""
     call = call or _call
     writer, reviewer = plain_models()
@@ -305,6 +584,7 @@ def generate_plain(repo: Path, trigger: str = "manual", env: dict = None, on_pro
     if not todo:
         save_json(plain_file(repo), store)
         return {"ok": True, "written": 0, "sent_back": 0}
+    todo = _prioritize_todo(todo, rv)
     chunks, cur = [], []
     for s in todo:  # a milestone's pieces stay together where they fit
         if cur and (len(cur) >= CHUNK or (s[1] == "milestone" and len(cur) >= CHUNK // 2)):
@@ -312,7 +592,10 @@ def generate_plain(repo: Path, trigger: str = "manual", env: dict = None, on_pro
             cur = []
         cur.append(s)
     chunks.append(cur)
+    prules = _plain_rules()
     ctx = _context(repo, rv)
+    pmap = _parent_map(rv)
+    cold_on = bool(getattr(cfg, "PLAIN_COLD_READ", True))
     busy_f = plain_busy_file(repo)
     busy = {"pid": os.getpid(), "t": time.time(), "model": writer["name"], "reviewer": (reviewer or {}).get("name", ""),
             "trigger": trigger, "done": 0, "total": len(todo), "stage": "writing"}
@@ -328,10 +611,11 @@ def generate_plain(repo: Path, trigger: str = "manual", env: dict = None, on_pro
             texts, reviews, notes = {}, {}, {}
             for rnd in range(REWRITES + 1):
                 want = [k for k in by_key if k not in texts or k in notes]
-                pieces = [{"key": k, "kind": by_key[k][1], "record": by_key[k][2], "shown_under": by_key[k][3],
+                shown_map = {k: _shown_under_plain(k, by_key[k][3], pmap, items, texts) for k in by_key}
+                pieces = [{"key": k, "kind": by_key[k][1], "record": by_key[k][2], "shown_under": shown_map[k],
                            **({"earlier": texts[k], "notes": notes[k]} if k in notes else {})} for k in want]
                 save_json(busy_f, dict(busy, stage="rewriting" if rnd else "writing"))
-                prompt = PLAIN_PROMPT + (REWRITE_NOTE if rnd else "") + ctx \
+                prompt = prules["writer"] + (REWRITE_NOTE if rnd else "") + ctx \
                     + "\n## Pieces\n```json\n" + json.dumps(pieces, ensure_ascii=False, indent=1) + "\n```\n"
                 reply, e = call(writer, prompt, repo, env, on_proc, is_stopped, "Writing the plain words")
                 if e or stopped():
@@ -342,15 +626,65 @@ def generate_plain(repo: Path, trigger: str = "manual", env: dict = None, on_pro
                     if got:
                         texts[k] = got
                 terms += [t for t in reply.get("glossary") or [] if isinstance(t, dict)]
+
+                # Deterministic plain-language lint on newly written pieces (shared rules/slides-lint.md + glossary + story.md)
+                lrules, known_ac, known_hy = _repo_term_context(repo, extra_glossary=terms)
+                lint_by_key = {
+                    k: lint_plain_piece(by_key[k][1], texts[k], rules=lrules, known_ac=known_ac, known_hy=known_hy)
+                    for k in want if k in texts
+                }
+                # Pre-review automatic lint-fix pass on round 0 for ONLY the pieces with blocking failures
+                lint_bad = [k for k, lr in lint_by_key.items() if lr["failures"]]
+                if rnd == 0 and lint_bad and not stopped():
+                    shown_map = {k: _shown_under_plain(k, by_key[k][3], pmap, items, texts) for k in by_key}
+                    fix_pieces = [{
+                        "key": k, "kind": by_key[k][1], "record": by_key[k][2], "shown_under": shown_map[k],
+                        "earlier": texts[k], "notes": " ".join(lint_by_key[k]["failures"][:4]),
+                    } for k in lint_bad]
+                    save_json(busy_f, dict(busy, stage="fixing_lint"))
+                    fx_prompt = prules["writer"] + LINT_FIX_NOTE + ctx \
+                        + "\n## Pieces\n```json\n" + json.dumps(fix_pieces, ensure_ascii=False, indent=1) + "\n```\n"
+                    fx_reply, fx_e = call(writer, fx_prompt, repo, env, on_proc, is_stopped, "Fixing plain-language checks")
+                    if fx_e or stopped():
+                        err = fx_e or "Stopped."
+                        break
+                    for k in lint_bad:
+                        got = _clean(by_key[k][1], by_key[k][2], (fx_reply.get("items") or {}).get(k))
+                        if got:
+                            texts[k] = got
+                    terms += [t for t in fx_reply.get("glossary") or [] if isinstance(t, dict)]
+                    lrules, known_ac, known_hy = _repo_term_context(repo, extra_glossary=terms)
+                    for k in lint_bad:
+                        if k in texts:
+                            lint_by_key[k] = lint_plain_piece(
+                                by_key[k][1], texts[k], rules=lrules, known_ac=known_ac, known_hy=known_hy
+                            )
+
                 if not reviewer:
                     break
                 ask = [k for k in want if k in texts]
                 if not ask:
                     break
+                shown_map = {k: _shown_under_plain(k, by_key[k][3], pmap, items, texts) for k in by_key}
+                cold_map = {}
+                if cold_on:
+                    save_json(busy_f, dict(busy, stage="cold_reading"))
+                    cold_map = _cold_read_plain_chunk(
+                        ask, by_key, texts, shown_map, terms, reviewer, prules["cold_read"],
+                        env, on_proc, is_stopped, call,
+                    )
+                    if stopped():
+                        err = "Stopped."
+                        break
                 save_json(busy_f, dict(busy, stage="reviewing"))
-                pieces = [{"key": k, "kind": by_key[k][1], "shown_under": by_key[k][3], "plain": texts[k],
-                           "record": by_key[k][2]} for k in ask]
-                prompt = REVIEW_PROMPT + ctx + "\n## Glossary\n" + json.dumps(terms, ensure_ascii=False) \
+                pieces = [{
+                    "key": k, "kind": by_key[k][1], "shown_under": shown_map[k], "plain": texts[k],
+                    "record": by_key[k][2],
+                    **({"cold_read": cold_map[k]} if k in cold_map else {}),
+                    **({"lint": lint_by_key[k]["failures"] + lint_by_key[k]["warnings"]}
+                       if lint_by_key.get(k) and (lint_by_key[k]["failures"] or lint_by_key[k]["warnings"]) else {}),
+                } for k in ask]
+                prompt = prules["review"] + ctx + "\n## Glossary\n" + json.dumps(terms, ensure_ascii=False) \
                     + "\n\n## Pieces\n```json\n" + json.dumps(pieces, ensure_ascii=False, indent=1) + "\n```\n"
                 reply, e = call(reviewer, prompt, repo, env, on_proc, is_stopped, "Reviewing the plain words")
                 if e or stopped():
@@ -360,11 +694,23 @@ def generate_plain(repo: Path, trigger: str = "manual", env: dict = None, on_pro
                 for k in ask:
                     r = (reply.get("items") or {}).get(k)
                     r = r if isinstance(r, dict) else {"pass": False, "notes": "The reviewer didn't return this piece."}
-                    reviews[k] = {"pass": _passes(r), "answerable": r.get("answerable"), "clarity": r.get("clarity"),
-                                  "accurate": r.get("accurate"), "notes": str(r.get("notes") or "")[:600],
-                                  "rounds": rnd + 1}
-                    if not reviews[k]["pass"]:
-                        notes[k] = reviews[k]["notes"] or "Make it simpler and clearer for a newcomer."
+                    lf = (lint_by_key.get(k) or {}).get("failures") or []
+                    passed = _passes(r, lint_failures=len(lf))
+                    note_txt = str(r.get("notes") or "").strip()
+                    if lf and not passed:
+                        lf_str = " ".join(lf[:3])
+                        note_txt = (f"{lf_str} {note_txt}").strip() if note_txt else lf_str
+                    reviews[k] = {
+                        "pass": passed,
+                        "answerable": r.get("answerable"),
+                        "clarity": r.get("clarity"),
+                        "accurate": r.get("accurate"),
+                        "notes": note_txt[:600],
+                        "rounds": rnd + 1,
+                        **({"lint_failures": len(lf)} if lf else {}),
+                    }
+                    if not passed:
+                        notes[k] = note_txt[:600] or "Make it simpler and clearer for a newcomer."
                 if not notes or rnd == REWRITES:
                     break
                 sent_back += len(notes)
@@ -391,6 +737,67 @@ def generate_plain(repo: Path, trigger: str = "manual", env: dict = None, on_pro
     store.update(items=items, last_error=err, t=time.time(), trigger=trigger)
     save_json(plain_file(repo), store)
     return {"ok": not err, "written": written, "sent_back": sent_back, "error": err}
+
+
+def rewrite_request_plain(
+    repo: Path,
+    text: str,
+    kind: str = "question",
+    env: dict = None,
+    call=None,
+    is_stopped=None,
+) -> dict:
+    """Lint an incoming agent question or milestone proposal; ONLY if lint flags internal clutter (file paths,
+    hashes, IDs, `snake_case`, undefined jargon/coined compounds, or number dumps), run one fast read-only
+    plain-language rewrite using the Milestones writer model. Fails open to original text on any error."""
+    from .slides_feed import parse_question_options
+
+    raw = str(text or "").strip()
+    if not raw:
+        return {"rewritten": False, "text": raw, "issues": []}
+    issues = lint_request_text(repo, raw)
+    if not issues:
+        return {"rewritten": False, "text": raw, "issues": []}
+    writer, _ = plain_models()
+    if not writer:
+        return {"rewritten": False, "text": raw, "issues": issues}
+    root = Path(repo)
+    rv = record_view(root)
+    prules = _plain_rules()
+    label = "Milestone proposal" if kind == "proposal" else "Question for the human"
+    prompt = "\n".join([
+        prules["request_rewrite"],
+        _context(root, rv),
+        "## Issues flagged in the agent's draft",
+        *(f"- {x}" for x in issues[:8]),
+        "",
+        f"## Original {label} to rewrite",
+        raw,
+    ])
+    try:
+        if call is not None:
+            rewritten, err = call(writer, prompt, root, env, None, is_stopped, "Rewriting request in plain language")
+            rewritten = str(rewritten or "").strip()
+        else:
+            cmd = _guarded(_cli_command(writer["kind"], writer.get("args") or [], prompt, root), root)
+            rewritten, err = run_readonly(writer, cmd, root, env, None, is_stopped, "Rewriting request in plain language")
+            rewritten = str(rewritten or "").strip()
+    except Exception:
+        return {"rewritten": False, "text": raw, "issues": issues}
+    if err or not rewritten or len(rewritten) < 20:
+        return {"rewritten": False, "text": raw, "issues": issues}
+    # Strip accidental outer markdown fence if a model wrapped its reply
+    m = re.match(r"^```(?:markdown|md)?\s*\n(.*?)\n```\s*$", rewritten, re.S | re.I)
+    if m:
+        rewritten = m.group(1).strip()
+    # Guardrail for structured questions: never drop options when rewriting!
+    if kind == "question":
+        orig_opts = parse_question_options(raw).get("options") or []
+        if len(orig_opts) >= 2:
+            new_opts = parse_question_options(rewritten).get("options") or []
+            if len(new_opts) < len(orig_opts):
+                return {"rewritten": False, "text": raw, "issues": issues}
+    return {"rewritten": True, "text": rewritten[:12000], "issues": issues, "model": writer["name"]}
 
 
 def plain_view(repo: Path, rv: dict) -> dict:

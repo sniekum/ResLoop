@@ -22,7 +22,7 @@ from pathlib import Path
 
 from . import config as cfg
 from .briefing import generate_briefing, is_briefing_busy, read_live_briefing_settings
-from .plain import generate_plain, is_plain_busy, read_live_plain_settings
+from .plain import generate_plain, is_plain_busy, read_live_plain_settings, rewrite_request_plain
 from .cards import CardsMixin
 from .gitops import (
     add_git_exclude,
@@ -826,12 +826,20 @@ class Loop(CardsMixin):
     def wait_for_human(self, a: Agent, reason: str, out: Path, key):
         """Show a question to the human and wait. Returns the reply text, or None if the agent's file was
         resolved directly (the human talked to the agent in its pane)."""
+        question = (strip_markers(section(read_text(out), "Question for the human")) or reason)[:8000]
+        rw = rewrite_request_plain(
+            self.repo, question, kind="question",
+            is_stopped=lambda: self.stop_req.is_set() or self.exiting.is_set(),
+        )
+        plain_q = rw["text"][:8000] if rw.get("rewritten") else ""
         with self.lock:
             self.st["q_seq"] += 1
             qid = f"q{self.st['q_seq']}"
-            question = strip_markers(section(read_text(out), "Question for the human")) or reason
-            self.st["pending"].append({"id": qid, "agent": a.label, "reason": reason, "question": question[:8000],
-                                       "file": rel(out, self.repo), "since": time.time(), "thread": []})
+            entry = {"id": qid, "agent": a.label, "reason": reason, "question": question,
+                     "file": rel(out, self.repo), "since": time.time(), "thread": []}
+            if plain_q:
+                entry["plain_question"] = plain_q
+            self.st["pending"].append(entry)
             self.replies[qid] = queue.Queue()
             self.save()
         flagged = time.time()
@@ -1419,12 +1427,21 @@ class Loop(CardsMixin):
                 self.ev(f"the planner's milestone proposal was dropped ({prob})")
                 return
         why = strip_markers(section(read_text(self.p.cp(k) / "planner.md"), "Milestone proposal"))
+        why_txt = why[:3000] or "(no reasons given)"
+        rw = rewrite_request_plain(
+            self.repo, why_txt, kind="proposal",
+            is_stopped=lambda: self.stop_req.is_set() or self.exiting.is_set(),
+        ) if why.strip() else {}
+        plain_why = rw["text"][:3000] if rw.get("rewritten") else ""
         with self.lock:
             self.st["proposal_seq"] = self.st.get("proposal_seq", 0) + 1
             pid = f"mp{self.st['proposal_seq']}"
-            self.st.setdefault("proposals", []).append({"id": pid, "checkpoint": k, "status": "pending",
-                                                        "t": time.time(), "why": why[:3000] or "(no reasons given)",
-                                                        "text": read_text(f), "base": read_text(self.p.milestones)})
+            prop = {"id": pid, "checkpoint": k, "status": "pending",
+                    "t": time.time(), "why": why_txt,
+                    "text": read_text(f), "base": read_text(self.p.milestones)}
+            if plain_why:
+                prop["plain_why"] = plain_why
+            self.st.setdefault("proposals", []).append(prop)
             self.save()
         self.feed_add({"kind": "proposal", "id": pid, "checkpoint": k, "why": why[:3000]})
         first = (why.splitlines() or [""])[0].strip(" -#")
@@ -1846,7 +1863,8 @@ class Loop(CardsMixin):
             counts[c.get("status", "?")] = counts.get(c.get("status", "?"), 0) + 1
         return {"on": True, "milestones": [{k: m[k] for k in ("id", "title", "status")} for m in self.milestones()],
                 "claims": counts, "pending": len(self.pending_record()),
-                "proposals": [{k: p[k] for k in ("id", "checkpoint", "why")} for p in self.st.get("proposals", [])
+                "proposals": [{k: p[k] for k in ("id", "checkpoint", "why", "plain_why") if k in p}
+                              for p in self.st.get("proposals", [])
                               if p["status"] == "pending"]}
 
     # ── team phases (each team runs in its own thread) ──
@@ -3171,9 +3189,10 @@ class Loop(CardsMixin):
         return s
 
     def request_context(self, q: dict) -> dict:
-        out = dict({k: q.get(k) for k in ("id", "agent", "reason", "question", "file", "since")},
+        display_q = q.get("plain_question") or q.get("question", "")
+        out = dict({k: q.get(k) for k in ("id", "agent", "reason", "question", "plain_question", "file", "since")},
                    thread=q.get("thread", []),
-                   parsed=parse_question_options(q.get("question", "")))
+                   parsed=parse_question_options(display_q))
         a = self.agents.get(q["agent"].replace("-", ".", 1)) if q["agent"] != "planner" else self.agents["planner"]
         out["role"] = a.role if a else ""
         out["report"] = read_text(self.repo / q["file"])[:12000] if q.get("file") else ""
