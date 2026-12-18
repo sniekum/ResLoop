@@ -50,11 +50,36 @@ elif kind == "codex":
     prompt, session = args[-1], (args[-2] if "resume" in args else "")   # ... [resume ... SESSION] PROMPT
 else:
     prompt, session = opt("-p"), opt("--conversation")
+if "# Slides review (read-only)" in prompt:
+    needs_rev = "needs-polish" in prompt and "(revised)" not in prompt
+    rev = {
+        "pass": not needs_rev,
+        "clarity": 3 if needs_rev else 5,
+        "narrative": 3 if needs_rev else 5,
+        "accurate": True,
+        "summary": "Add concrete takeaway numbers." if needs_rev else "Clear narrative arc and accurate numbers.",
+        "issues": [{"slide": "Where things stand", "problem": "Too vague", "fix": "Include baseline vs new loss numbers."}] if needs_rev else [],
+    }
+    with open(fd / "slides-review-calls.jsonl", "a") as f:
+        f.write(json.dumps({"kind": kind, "model": model_arg, "effort": effort_arg, "cwd": os.getcwd(), "pass": rev["pass"]}) + "\n")
+    reply = "```json\n" + json.dumps(rev) + "\n```"
+    sid = str(uuid.uuid4())
+    if kind == "claude":
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": reply, "session_id": sid}))
+    elif kind == "codex":
+        for e in ({"type": "thread.started", "thread_id": sid}, {"type": "turn.started"},
+                  {"type": "item.completed", "item": {"id": "item_1", "type": "agent_message", "text": reply, "phase": "final_answer"}},
+                  {"type": "turn.completed"}):
+            print(json.dumps(e))
+    else:
+        print(json.dumps({"conversation_id": sid, "status": "SUCCESS", "response": reply}))
+    sys.exit(0)
 if "# Overview Slides (read-only generation)" in prompt:
+    revised = "## Reviewer feedback to address" in prompt
     with open(fd / "slides-calls.jsonl", "a") as f:
         f.write(json.dumps({
             "kind": kind, "model": model_arg, "effort": effort_arg, "cwd": os.getcwd(),
-            "rebuild": "## Full regeneration requested" in prompt,
+            "rebuild": "## Full regeneration requested" in prompt, "revised": revised,
         }) + "\n")
     req_m = re.search(r"## Requested change from the researcher\n((?:> .*\n?)+)", prompt)
     req_txt = re.sub(r"^> ?", "", req_m.group(1), flags=re.M).strip() if req_m else ""
@@ -62,14 +87,15 @@ if "# Overview Slides (read-only generation)" in prompt:
         f'\n\n<section class="slide" data-section="upcoming"><h2>Requested update</h2>'
         f'<p>{req_txt}</p></section>'
     ) if req_txt else ""
+    tag = " (revised)" if revised else ""
     reply = (
         f'<section class="slide cover" data-section="main">'
-        f'<div class="band"><p class="kicker">Regenerated overview ({kind})</p><h1>The question</h1>'
+        f'<div class="band"><p class="kicker">Regenerated overview ({kind}){tag}</p><h1>The question</h1>'
         f'<p class="sub">Fresh deck regenerated from the record by {kind} ({model_arg or "default"}).</p></div>'
         f'</section>\n\n'
         f'<section class="slide" data-section="progress">'
         f'<h2>Where things stand</h2>'
-        f'<ul><li>Freshly regenerated standalone deck via {kind}.</li></ul>'
+        f'<ul><li>Freshly regenerated standalone deck via {kind}{tag}.</li></ul>'
         f'</section>{extra_sec}\n\n'
         f'## Note\n- Regenerated the deck from scratch with {kind}.\n'
     )

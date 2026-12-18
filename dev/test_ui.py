@@ -790,25 +790,37 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     pg.click("#tab-slides")
     pg.wait_for_selector(".sl .dpage", timeout=10000)
     n0 = pg.locator("#sl-ver option").count()
-    # Slides tab exposes inline REPORTER_MODEL dropdown + Regenerate button right in the toolbar
+    # Slides tab exposes inline Writer (REPORTER_MODEL) + Reviewer (SLIDES_REVIEW_MODEL) dropdowns and Regenerate button
     pg.wait_for_selector("#slides .slgen select[data-model-key='REPORTER_MODEL']", timeout=10000)
-    check(pg.locator("#slides [data-slregen]").is_visible(),
-          "Overview Slides toolbar includes the model picker and Regenerate button")
+    check(pg.locator("#slides .slgen select[data-model-key='SLIDES_REVIEW_MODEL']").count() == 1
+          and pg.locator("#slides [data-slregen]").is_visible(),
+          "Overview Slides toolbar includes Writer + Reviewer model pickers and Regenerate button")
     pg.select_option("#slides select[data-model-key='REPORTER_MODEL']", "claude:opus")
     pg.wait_for_selector("#slides select[data-effort-key='REPORTER_MODEL']", timeout=5000)
     pg.select_option("#slides select[data-effort-key='REPORTER_MODEL']", "high")
     pg.wait_for_function("() => !document.querySelector('#slides select[data-effort-key=\"REPORTER_MODEL\"]')?.disabled && document.querySelector('#slides select[data-effort-key=\"REPORTER_MODEL\"]')?.value === 'high'", timeout=5000)
+    pg.select_option("#slides select[data-model-key='SLIDES_REVIEW_MODEL']", "codex:gpt-6.3-astra")
+    pg.wait_for_selector("#slides select[data-effort-key='SLIDES_REVIEW_MODEL']", timeout=5000)
+    pg.select_option("#slides select[data-effort-key='SLIDES_REVIEW_MODEL']", "high")
+    pg.wait_for_function("() => !document.querySelector('#slides select[data-effort-key=\"SLIDES_REVIEW_MODEL\"]')?.disabled && document.querySelector('#slides select[data-effort-key=\"SLIDES_REVIEW_MODEL\"]')?.value === 'high'", timeout=5000)
+    rev_file = app.tmp / "f" / "slides-review-calls.jsonl"
+    rev_before = len(rev_file.read_text().splitlines()) if rev_file.exists() else 0
     pg.click("#slides [data-slregen]")
     pg.wait_for_function(f"() => document.querySelectorAll('#sl-ver option').length > {n0}", timeout=60000)
-    # Verify running loop restarted the reporter with the newly selected model & effort
+    # Verify running loop restarted the reporter with the newly selected model & effort AND ran the chosen Slides Reviewer
     rep_starts = [json.loads(x) for x in (app.tmp / "f" / "calls.jsonl").read_text().splitlines()
                   if '"cmd": "agent start"' in x and "-reporter" in x]
+    rev_calls = [json.loads(x) for x in rev_file.read_text().splitlines()] if rev_file.exists() else []
     check(bool(rep_starts) and "--kind" in rep_starts[-1]["args"]
           and rep_starts[-1]["args"][rep_starts[-1]["args"].index("--kind") + 1] == "claude"
-          and "opus" in rep_starts[-1]["args"] and "high" in rep_starts[-1]["args"],
-          f"Regenerate with a new Slides model restarts the live reporter with that model/effort ({rep_starts[-1:]})")
+          and "opus" in rep_starts[-1]["args"] and "high" in rep_starts[-1]["args"]
+          and len(rev_calls) > rev_before and rev_calls[-1]["kind"] == "codex"
+          and rev_calls[-1]["model"] == "gpt-6.3-astra" and rev_calls[-1]["effort"] == "high",
+          f"Regenerate uses the selected Slides Writer and reviews with the selected Slides Reviewer ({rep_starts[-1:]}, {rev_calls[-1:]})")
     pg.select_option("#slides select[data-model-key='REPORTER_MODEL']", "")
     pg.wait_for_selector("#slides select[data-effort-key='REPORTER_MODEL']", state="detached", timeout=5000)
+    pg.select_option("#slides select[data-model-key='SLIDES_REVIEW_MODEL']", "")
+    pg.wait_for_selector("#slides select[data-effort-key='SLIDES_REVIEW_MODEL']", state="detached", timeout=5000)
     n1 = pg.locator("#sl-ver option").count()
     pg.click("[data-slask]")
     pg.fill("#dlg-input", "Add a slide that sums up the open questions.")
@@ -887,6 +899,7 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     check(role_keys == ["PLANNER_MODEL", "CODER_MODEL", "BUGS_MODEL", "SCIENCE_MODEL"]
           and pg.locator("#settings-dlg [data-setk$='_MODEL']").count() == 0
           and pg.locator("#settings-dlg select[data-model-key='REPORTER_MODEL']").count() == 0
+          and pg.locator("#settings-dlg select[data-model-key='SLIDES_REVIEW_MODEL']").count() == 0
           and pg.locator("#settings-dlg select[data-model-key='BRIEFING_MODEL']").count() == 0
           and pg.locator("#settings-dlg select[data-model-key='ADVISOR_MODEL']").count() == 0
           and pg.locator("#settings-dlg [data-setk='DISK_WARN_FREE_GB']").count() == 1
@@ -1006,9 +1019,19 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     check(pg.locator("#depth-tech").get_attribute("aria-pressed") == "true", "Technical depth toggle activates")
     t_tech = ask("Give me the exact numbers.").inner_text()
     check("Depth: technical." in t_tech, "Technical depth is forwarded to the Research Advisor")
-    pg.click("#depth-plain")
-    # a project with no loop running: planner drafts wait for a loop, while slide drafts only need a project record
+    # Independent per-project UI state: switching from toy (Advisor open, Technical, Slides tab) to fresh keeps fresh closed & on its own tab
+    pg.click("#tab-slides")
+    pg.fill("#chat-text", "Unsent note for toy")
     pg.click(f'button.proj[data-proj="{fresh}"]')
+    pg.wait_for_selector("#chat", state="hidden", timeout=5000)
+    check(pg.locator("#tab-overview").get_attribute("aria-selected") == "true"
+          and pg.locator("#chat").is_hidden(),
+          "switching projects preserves independent active tab and Research Advisor open/closed state")
+    pg.click("#chat-toggle")
+    pg.wait_for_selector("#chat:not([hidden])", timeout=5000)
+    check(pg.locator("#depth-plain").get_attribute("aria-pressed") == "true"
+          and pg.input_value("#chat-text") == "",
+          "opening Advisor on another project starts with its own depth and empty draft box")
     pg.wait_for_function("() => !document.querySelector('#chat-msgs .cm:not(.empty)')", timeout=10000)
     r_pl = ask("Should we add a milestone for ablations?")
     check(r_pl.locator("[data-chsend]").is_disabled() and "Start or resume the loop" in r_pl.locator(".draft").inner_text(),
@@ -1018,6 +1041,15 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
           "slide drafts only require a project record (and work even without a running loop)")
     pg.click("#chat-close")
     pg.click(f'button.proj[data-proj="{toy}"]')
+    pg.wait_for_selector("#chat:not([hidden])", timeout=5000)
+    check(pg.locator("#tab-slides").get_attribute("aria-selected") == "true"
+          and pg.locator("#depth-tech").get_attribute("aria-pressed") == "true"
+          and pg.input_value("#chat-text") == "Unsent note for toy",
+          "returning to the first project restores its own tab, open Advisor, depth, and unsent draft")
+    pg.fill("#chat-text", "")
+    pg.click("#depth-plain")
+    pg.click("#chat-close")
+    pg.click("#tab-overview")
 
 
 def viz_checks(pg, app: App, toy: Path, out: Path) -> None:
@@ -1328,10 +1360,12 @@ def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.click("#slides [data-slregen]")
     pg.wait_for_selector("#slides .sl .dpage:has-text('Regenerated overview (codex)')", timeout=30000)
     scalls = [json.loads(x) for x in (app.tmp / "f" / "slides-calls.jsonl").read_text().splitlines()]
+    srevs = [json.loads(x) for x in (app.tmp / "f" / "slides-review-calls.jsonl").read_text().splitlines()]
     check(len(scalls) == 1 and scalls[0]["kind"] == "codex" and scalls[0]["model"] == "gpt-6.3-astra"
           and scalls[0]["effort"] == "high" and scalls[0]["rebuild"] is True
+          and bool(srevs) and srevs[-1]["kind"] == "claude" and srevs[-1]["pass"] is True
           and pg.locator("#slides [data-slregen]").inner_text() == "Regenerate",
-          f"Overview Slides can be generated/regenerated at any time even with no loop running, honoring selected model + effort ({scalls})")
+          f"Overview Slides regenerates standalone with selected writer and auto-reviews with another provider ({scalls}, {srevs[-1:]})")
     app.post("/api/config", {"values": {"REPORTER_MODEL": ""}})
     # a running loop: the edit waits for the next checkpoint
     pg.click(f'button.proj[data-proj="{toy}"]')
@@ -1795,6 +1829,9 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
           f"'Rewrite' regenerates all Explorer summaries from scratch ({prev_calls} -> {len(after_calls)} calls)")
     pg.screenshot(path=str(out / "explorer-plain.png"))
     pg.click(f'button.proj[data-proj="{fresh}"]')
+    check(pg.locator("#tab-overview").get_attribute("aria-selected") == "true",
+          "switching from Milestones on one project keeps the other project on its own active tab")
+    pg.click("#tab-explorer")
     pg.wait_for_selector("#explorer h2:text('Set up the scientific objective and milestones')", timeout=10000)
     check(pg.locator("#explorer .choice").count() == 3, "a project without a record offers three ways to set one up")
     pg.click("#tab-overview")

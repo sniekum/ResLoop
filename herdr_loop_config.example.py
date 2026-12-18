@@ -29,6 +29,7 @@ AGENT_ARGS = {
 # BUGS_MODEL = ""
 # SCIENCE_MODEL = ""
 # REPORTER_MODEL = ""
+# SLIDES_REVIEW_MODEL = ""          # reviews Overview Slides (empty = an installed model of another kind than writer)
 
 # The reporter makes the slides in projects with a project record (research/MILESTONES.md). Without flags of its
 # own (AGENT_ARGS "reporter"), it uses those of another agent of the same kind.

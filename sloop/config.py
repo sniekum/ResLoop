@@ -27,7 +27,8 @@ PLANNER_MODEL = ""                 # model/effort override for Planner (empty = 
 CODER_MODEL = ""                   # model/effort override for Team Coders (empty = TEAM_ROLES/AGENT_ARGS default)
 BUGS_MODEL = ""                    # model/effort override for Bug / code reviewers (empty = default)
 SCIENCE_MODEL = ""                 # model/effort override for Science reviewers (empty = default)
-REPORTER_MODEL = ""                # model/effort override for Overview Slides reporter (empty = default)
+REPORTER_MODEL = ""                # model/effort override for Overview Slides writer (empty = default)
+SLIDES_REVIEW_MODEL = ""           # model that reviews Overview Slides (empty = an installed model of another kind)
 SLIDES_AFTER_CHECKPOINT = True     # the reporter updates the slides after every checkpoint (and whenever you ask)
 BRIEFING_AFTER_CHECKPOINT = True   # auto-refresh the independent Project Brief after every checkpoint
 BRIEFING_MODEL = ""                # model name from CHAT_MODELS for Project Brief (empty = first installed)
@@ -93,6 +94,7 @@ MODEL_SETTING_KEYS = (
     "DATAVIZ_MODEL",
     "PLAIN_MODEL",
     "PLAIN_REVIEW_MODEL",
+    "SLIDES_REVIEW_MODEL",
 )
 ROLE_MODEL_KEYS = (
     "PLANNER_MODEL",
@@ -132,6 +134,7 @@ EDITABLE_KEYS = (
     "PLAIN_AFTER_CHECKPOINT",
     "PLAIN_MODEL",
     "PLAIN_REVIEW_MODEL",
+    "SLIDES_REVIEW_MODEL",
     "HEADLESS_REVIEWERS",
     "ISOLATE_LEAD_TEAM",
     "TEAM_LOCAL_REPLAN",
@@ -780,6 +783,7 @@ def editable_config(path: str = None) -> dict:
             "DATAVIZ_MODEL": flat_choices,
             "PLAIN_MODEL": flat_choices,
             "PLAIN_REVIEW_MODEL": [dict(flat_choices[0], label="Auto (other provider)")] + flat_choices[1:],
+            "SLIDES_REVIEW_MODEL": [dict(flat_choices[0], label="Auto (other provider)")] + flat_choices[1:],
         },
     }
 

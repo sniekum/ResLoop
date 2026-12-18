@@ -1158,6 +1158,40 @@ def unit(code: Path) -> None:
             check('<section class="slide" data-section="main"><h1>Hi</h1></section>' == cleaned_sl,
                   f"extract_slides_html extracts clean section HTML and strips script tags ({cleaned_sl!r})")
 
+            # Slides reviewer: cross-provider default + write -> review -> revise -> pass loop
+            rev_for_agy, _, _ = H.slides_reviewer_model("agy")
+            rev_for_cl, _, _ = H.slides_reviewer_model("claude")
+            check(rev_for_agy and rev_for_agy["kind"] != "agy" and rev_for_cl and rev_for_cl["kind"] != "claude",
+                  f"slides_reviewer_model defaults to another installed provider (for agy: {rev_for_agy and rev_for_agy['kind']}, for claude: {rev_for_cl and rev_for_cl['kind']})")
+            sr_repo = Path(tempfile.mkdtemp(prefix="sloop-slrev-"))
+            try:
+                (sr_repo / "research").mkdir()
+                (sr_repo / "research" / "OBJECTIVE.md").write_text("# Scientific objective\n## Question\nDoes X beat Y?\n")
+                (sr_repo / "research" / "MILESTONES.md").write_text("## M1: Baseline\n- Status: active\n- Objective: Measure Y.\n")
+                sr_log = []
+
+                def fake_sl_call(model, prompt, r, env, on_proc, is_stopped, what):
+                    is_rev = "# Slides review (read-only)" in prompt
+                    sr_log.append((model["kind"], "review" if is_rev else "write", "## Reviewer feedback" in prompt))
+                    if not is_rev:
+                        revised = "## Reviewer feedback to address" in prompt
+                        return (f'<section class="slide cover" data-section="main"><h1>Deck{" (revised)" if revised else ""}</h1></section>', "")
+                    if "(revised)" not in prompt:
+                        return ({"pass": False, "clarity": 3, "narrative": 3, "accurate": True,
+                                 "summary": "Needs clearer takeaway.", "issues": [{"slide": "Deck", "problem": "Vague", "fix": "Add numbers"}]}, "")
+                    return ({"pass": True, "clarity": 5, "narrative": 5, "accurate": True, "summary": "Clear and accurate.", "issues": []}, "")
+
+                res_sr = H.generate_slides(sr_repo, rebuild=True, call=fake_sl_call)
+                sv_sr = H.slides_view(sr_repo)
+                check(res_sr["ok"] and res_sr["sent_back"] == 1 and res_sr["review"]["pass"] is True
+                      and res_sr["review"]["rounds"] == 2
+                      and [x[1] for x in sr_log] == ["write", "review", "write", "review"]
+                      and sr_log[2][2] is True and sr_log[0][0] != sr_log[1][0]
+                      and "(revised)" in sv_sr["deck"] and sv_sr["versions"][0]["review"]["pass"] is True,
+                      f"generate_slides runs cross-provider review and revises once when reviewer flags issues ({sr_log}, {res_sr})")
+            finally:
+                shutil.rmtree(sr_repo, ignore_errors=True)
+
             # 8) Auto-fallback & preflight when one or more CLIs aren't installed on PATH
             def make_bin(*names):
                 d = Path(tempfile.mkdtemp(prefix="sloop-bin-"))

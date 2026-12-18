@@ -60,7 +60,14 @@ from .record import (
     set_milestone_field,
     set_milestone_status,
 )
-from .slides_feed import parse_question_options, slides_diff, split_slides
+from .slides_feed import (
+    SLIDES_REWRITES,
+    parse_question_options,
+    review_slides_deck,
+    slides_diff,
+    slides_reviewer_model,
+    split_slides,
+)
 from .storage import (
     check_volume_free,
     cleanup_retired_teams,
@@ -114,6 +121,7 @@ class Loop(CardsMixin):
         self.review_resolutions: dict = {}  # review_error id -> Queue({"action": "retry"|"respawn"|"skip"})
         self.blocked: set = set()           # agents waiting on an approval in their terminal
         self.deck_wake, self.deck_busy = threading.Event(), False
+        self.deck_stage, self.deck_reviewer = "", ""
         self.parked: dict = {}
         self.threads: dict = {}
         self.pool = cf.ThreadPoolExecutor(max_workers=16)
@@ -1558,6 +1566,8 @@ class Loop(CardsMixin):
             with self.lock:
                 reqs, self.st["deck_requests"] = self.st["deck_requests"], []
                 self.deck_busy = True
+                self.deck_stage = "writing"
+                self.deck_reviewer = ""
                 self.save()
             try:
                 self.update_slides(reqs)
@@ -1565,7 +1575,11 @@ class Loop(CardsMixin):
                 cfg.log.error("slides:\n%s", traceback.format_exc())
                 self.alert(f"the reporter couldn't update the slides: {e}", notify=False)
             finally:
-                self.deck_busy = False
+                with self.lock:
+                    self.deck_busy = False
+                    self.deck_stage = ""
+                    self.deck_reviewer = ""
+                    self.save()
 
     def deck_changes(self, since: float) -> str:
         if not since:
@@ -1671,16 +1685,56 @@ class Loop(CardsMixin):
         if not after.strip() or after == before:
             self.ev("the reporter left the slides as they were")
             return
+        # Independent read-only slides review + revision loop (mirrors sloop/plain.py)
+        review, sent_back = None, 0
+        reviewer, _, _ = slides_reviewer_model(a.kind)
+        if reviewer and not self.exiting.is_set() and not self.stop_req.is_set():
+            for rnd in range(SLIDES_REWRITES + 1):
+                with self.lock:
+                    self.deck_stage = "reviewing"
+                    self.deck_reviewer = reviewer["name"]
+                    self.save()
+                rev, _ = review_slides_deck(
+                    self.repo, after, reviewer, requests=requests,
+                    is_stopped=lambda: self.exiting.is_set() or self.stop_req.is_set(),
+                )
+                if not rev or self.exiting.is_set() or self.stop_req.is_set():
+                    break
+                rev["rounds"] = rnd + 1
+                review = rev
+                if rev["pass"] or rnd == SLIDES_REWRITES:
+                    break
+                sent_back += 1
+                with self.lock:
+                    self.deck_stage = "revising"
+                    self.save()
+                rcard = self.p.slides / f"u{n:03d}-r{rnd + 1}.task.md"
+                rout = self.p.slides / f"u{n:03d}-r{rnd + 1}.report.md"
+                self.marker_turn(
+                    a, rcard,
+                    lambda f, rv=rev, ro=rout: self.reporter_card(a, f, requests, ro, rebuild=False, review_feedback=rv),
+                    rout, "DECK", "UNCHANGED", "revising the slides",
+                )
+                revised = read_text(self.p.deck)
+                if revised.strip():
+                    after = revised
+                rnote = strip_markers(section(read_text(rout), "For the human"))[:3000]
+                if rnote:
+                    note = rnote
         ver = (vs[-1]["v"] if vs else 0) + 1
         (self.p.slides / "versions").mkdir(exist_ok=True)
         (self.p.slides / "versions" / f"v{ver:03d}.html").write_text(after)
         entry = dict(slides_diff(before, after), v=ver, t=time.time(), reasons=[r["reason"] for r in reqs],
-                     requests=requests, note=note, slides=len(split_slides(after)))
+                     requests=requests, note=note, slides=len(split_slides(after)),
+                     **({"review": review} if review else {}))
         with self.p.deck_versions.open("a") as f:
             f.write(json.dumps(entry) + "\n")
         self.feed_add(dict({k: entry[k] for k in ("v", "changed", "added", "removed", "requests")}, kind="slides"))
+        rev_msg = (f"; reviewed by {review['reviewer']}"
+                   + (f" ({sent_back} revision{'s' if sent_back != 1 else ''})" if sent_back else "")
+                   + ("" if review.get("pass") else ", flagged")) if review else ""
         self.ev(f"the reporter updated the slides (version {ver}: {len(entry['changed'])} changed, "
-                f"{len(entry['added'])} new, {len(entry['removed'])} removed)")
+                f"{len(entry['added'])} new, {len(entry['removed'])} removed{rev_msg})")
 
     def record_summary(self) -> dict:
         if not self.record_on():
@@ -2941,7 +2995,8 @@ class Loop(CardsMixin):
             s["queued"] = [{"agent": self.agents[aid].label, "n": i + 1, "text": t}
                            for aid, ts in self.st["tells"].items() if aid in self.agents for i, t in enumerate(ts)]
             s["blocked"] = sorted(self.blocked)
-            s["slides"] = {"busy": self.deck_busy, "queued": len(self.st.get("deck_requests", [])),
+            s["slides"] = {"busy": self.deck_busy, "stage": self.deck_stage, "reviewer": self.deck_reviewer,
+                           "queued": len(self.st.get("deck_requests", [])),
                            "requests": [r["request"] for r in self.st.get("deck_requests", []) if r.get("request")]}
         return s
 

@@ -1,7 +1,10 @@
 // The Research Advisor (read-only chat drawer): ask a model about the project, red-team claims, walk through
 // decisions, toggle Plain vs Technical depth, and optionally draft messages for the Planner or Reporter.
-let CH = null, chRepo = null, chSig = "", chPoll = null, chOpen = store.get("chatOpen", false), chAbout = null;
-let chDepth = store.get("chatDepth", "plain");
+const chDrafts = new Map();   // repo -> {text, about}
+const savedChatOpen = (repo = SEL) => !SNAP && !!(repo ? store.get("chatOpen:" + repo, false) : false);
+const savedChatDepth = (repo = SEL) => (repo ? store.get("chatDepth:" + repo, "plain") : "plain") === "technical" ? "technical" : "plain";
+let CH = null, chRepo = null, chSig = "", chPoll = null, chOpen = savedChatOpen(SEL), chAbout = null;
+let chDepth = savedChatDepth(SEL);
 const chSending = new Set();
 
 function chatLooking() {
@@ -217,14 +220,30 @@ selAsk.onclick = () => {
   askAbout({kind: "other", label: `“${clip(t, 60)}”`, detail: `Text they selected in the app, on ${chatLooking()}:\n\n${t.split("\n").map(x => "> " + x).join("\n")}`});
 };
 
-function setChatOpen(on) {
-  chOpen = on; store.set("chatOpen", on);
-  $("#chat").hidden = !on; $("#chat-toggle").setAttribute("aria-pressed", on);
-  if (!on && chAbout) { chAbout = null; renderAbout(); }
+function setChatOpen(on, {save = true, focus = true} = {}) {
+  chOpen = !!on && !SNAP;
+  if (save && SEL && !SNAP) store.set("chatOpen:" + SEL, chOpen);
+  $("#chat").hidden = !chOpen; $("#chat-toggle").setAttribute("aria-pressed", chOpen);
+  if (!chOpen && save && chAbout) {
+    chAbout = null; renderAbout();
+    if (SEL && chDrafts.has(SEL)) chDrafts.get(SEL).about = null;
+  }
   renderDepth(); renderChips();
-  if (on) { loadChat(); $("#chat-text").focus(); } else clearTimeout(chPoll);
+  if (chOpen) { loadChat(); if (focus) $("#chat-text").focus(); } else clearTimeout(chPoll);
 }
-function resetChat() { CH = null; chRepo = null; chSig = ""; chAbout = null; renderAbout(); chSending.clear(); clearTimeout(chPoll); $("#chat-msgs").innerHTML = ""; if (chOpen) loadChat(); }
+function stashChatForProject(repo) {
+  if (!repo) return;
+  chDrafts.set(repo, {text: ($("#chat-text") && $("#chat-text").value) || "", about: chAbout});
+}
+function syncChatForProject(repo) {
+  chDepth = savedChatDepth(repo);
+  const d = repo ? chDrafts.get(repo) : null;
+  const ta = $("#chat-text"); if (ta) ta.value = (d && d.text) || "";
+  chAbout = (d && d.about) || null;
+  renderAbout();
+  setChatOpen(savedChatOpen(repo), {save: false, focus: false});
+}
+function resetChat() { CH = null; chRepo = null; chSig = ""; chAbout = null; renderAbout(); chSending.clear(); clearTimeout(chPoll); $("#chat-msgs").innerHTML = ""; }
 
 async function loadChat() {
   if (!SEL || !chOpen) return;
@@ -369,8 +388,8 @@ $("#chat-toggle").onclick = () => setChatOpen(!chOpen);
 $("#chat-close").onclick = () => setChatOpen(false);
 $("#chat-thread").onchange = async () => { await post("/api/chat", {repo: SEL, op: "open", thread: $("#chat-thread").value}); chSig = ""; loadChat(); $("#chat-text").focus(); };
 $("#chat-new").onclick = async () => { await post("/api/chat", {repo: SEL, op: "open", thread: ""}); chSig = ""; loadChat(); $("#chat-text").focus(); };
-$("#depth-plain")?.addEventListener("click", () => { chDepth = "plain"; store.set("chatDepth", chDepth); renderDepth(); });
-$("#depth-tech")?.addEventListener("click", () => { chDepth = "technical"; store.set("chatDepth", chDepth); renderDepth(); });
+$("#depth-plain")?.addEventListener("click", () => { chDepth = "plain"; if (SEL) store.set("chatDepth:" + SEL, chDepth); renderDepth(); });
+$("#depth-tech")?.addEventListener("click", () => { chDepth = "technical"; if (SEL) store.set("chatDepth:" + SEL, chDepth); renderDepth(); });
 $("#chat-chips")?.addEventListener("click", (e) => {
   const b = e.target.closest("[data-qchip]"); if (!b || $("#chat-send").disabled) return;
   $("#chat-text").value = b.dataset.qchip;

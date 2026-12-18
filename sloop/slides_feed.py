@@ -136,6 +136,186 @@ def _extract_slides_note(raw: str) -> str:
     return note.strip()[:3000]
 
 
+SLIDES_REWRITES = 2
+SLIDES_PASS = 4  # lowest clarity and narrative score (of 5) that passes
+
+SLIDES_REVIEW_PROMPT = """# Slides review (read-only)
+
+You are reviewing an HTML Overview Slides deck written for a smart researcher or newcomer from an adjacent field.
+**You can read this project folder (`research/OBJECTIVE.md`, `research/MILESTONES.md`, `research/CLAIMS.md`,
+`.herdr-loop/results.jsonl`), but NEVER create, modify, or delete any file.**
+
+Check the deck strictly against these four standards:
+1. **Narrative arc & pedagogy (teach before reporting):** Can a reader follow from Slide 1 to the end? Does the deck
+   explain why the problem matters, the acceptance bar, concrete running examples, and key terms/method *before*
+   presenting results?
+2. **Categories & transitions:** Does every `<section class="slide">` have a `data-section` category (`main`, `method`,
+   `progress`, `upcoming`, optional `appendix`) with section divider slides marking category shifts?
+3. **Accuracy & candor against the record:** Do headline numbers, baselines/targets, claim statuses, caveats, and
+   unresolved snags or overruled concerns match `research/` and `.herdr-loop/results.jsonl` faithfully?
+4. **Anti-clutter, plain language & 1280×720 fit:** No internal loop jargon (`t1`, `D003`, raw step/file IDs), no
+   parenthetical stat dumps, no inline claim-pill spam, takeaway titles (not generic labels), and uncrowded slides
+   (~50–125 words per content slide, no bare bullet walls).
+
+If the researcher requested a specific change, verify the deck actually fulfilled it.
+
+Reply with only one fenced ```json block:
+```json
+{
+  "pass": true,
+  "clarity": 5,
+  "narrative": 5,
+  "accurate": true,
+  "summary": "One concise sentence summarizing overall quality or the main gap.",
+  "issues": [
+    {"slide": "Exact slide title or 'Deck structure'", "problem": "What is wrong or unclear", "fix": "Concrete fix"}
+  ]
+}
+```
+Set `pass: false` if any serious gap, inaccuracy, jargon wall, missing category/divider, or overcrowded slide needs
+revision (`issues` may be `[]` when `pass: true`)."""
+
+
+def slides_reviewer_model(writer_kind: str = "") -> tuple:
+    """Resolve SLIDES_REVIEW_MODEL. Empty setting prefers an installed CLI of a DIFFERENT kind than `writer_kind`,
+    falling back to `writer_kind` / first installed when only one CLI is available.
+    Returns (reviewer_or_None, configured_spec, effective_label)."""
+    cfg.reload_if_changed()
+    reviewer, configured, eff_lbl, models = cfg.resolve_model_setting("SLIDES_REVIEW_MODEL")
+    if not configured:
+        other = next((m for m in models if m["ok"] and (not writer_kind or m["kind"] != writer_kind)), None)
+        if other:
+            reviewer = dict(other, spec=other["name"], model_id="", cli_name=other["name"])
+            eff_lbl = reviewer["name"]
+        elif writer_kind:
+            same = next((m for m in models if m["ok"] and m["kind"] == writer_kind), None)
+            if same:
+                reviewer = dict(same, spec=same["name"], model_id="", cli_name=same["name"])
+                eff_lbl = reviewer["name"]
+    return (reviewer if reviewer and reviewer.get("ok") else None), configured, eff_lbl
+
+
+def slides_models(override: str = "") -> tuple:
+    """(writer, reviewer): model dicts or None for Overview Slides generation & review."""
+    writer, _, _, _ = resolve_reporter_model(override)
+    w_ok = writer if writer and writer.get("ok") else None
+    reviewer, _, _ = slides_reviewer_model(w_ok["kind"] if w_ok else "")
+    return w_ok, reviewer
+
+
+def _slides_json_block(text: str) -> dict:
+    for cand in [*reversed(re.findall(r"```(?:json)?\s*\n(.*?)\n\s*```", text or "", re.S)), text or ""]:
+        try:
+            d = json.loads(cand)
+        except ValueError:
+            continue
+        if isinstance(d, dict):
+            return d
+    return {}
+
+
+def _slides_review_passes(r: dict) -> bool:
+    try:
+        return (
+            bool(r.get("pass"))
+            and int(r.get("clarity") or 0) >= SLIDES_PASS
+            and int(r.get("narrative") or 0) >= SLIDES_PASS
+            and r.get("accurate") is not False
+        )
+    except (TypeError, ValueError):
+        return False
+
+
+def format_slides_review_feedback(review: dict) -> str:
+    """Format a failed slide review into concise actionable instructions for the writer."""
+    if not isinstance(review, dict):
+        return ""
+    lines = ["## Reviewer feedback to address"]
+    if review.get("summary"):
+        lines.append(f"Overall: {review['summary']}")
+    issues = review.get("issues") or []
+    for it in issues[:12]:
+        if not isinstance(it, dict):
+            continue
+        sl = str(it.get("slide") or "Deck").strip()
+        prob = str(it.get("problem") or "").strip()
+        fix = str(it.get("fix") or "").strip()
+        if prob or fix:
+            lines.append(f"- **{sl}:** {prob}" + (f" -> *Fix:* {fix}" if fix else ""))
+    if len(lines) == 1:
+        lines.append("- Improve narrative flow, clarity, and visual fit so a newcomer can follow cleanly.")
+    lines.append("\nFix every issue above while preserving everything that already worked well.")
+    return "\n".join(lines)
+
+
+def review_slides_deck(
+    repo: Path,
+    deck_html: str,
+    reviewer: dict,
+    requests: list = (),
+    env=None,
+    on_proc=None,
+    is_stopped=None,
+    call=None,
+) -> tuple:
+    """Review an HTML slide deck with a read-only second model. Returns (review_dict_or_None, error_str)."""
+    from .briefing import _cli_command, _guarded, run_readonly
+
+    root = Path(repo)
+    if not reviewer or not reviewer.get("ok") or not str(deck_html or "").strip():
+        return None, ""
+    rd = root / cfg.RECORD_DIR
+    obj = read_text(objective_file(rd))
+    q = section(obj, "Question") or section(obj, "The question")
+    if not q:
+        body = re.sub(r"^\s*#\s+[^\n]*\n+", "", obj)
+        q = re.split(r"\n\s*\n|\n#", body, maxsplit=1)[0]
+    ms_list = parse_milestones(read_text(rd / "MILESTONES.md")) if (rd / "MILESTONES.md").exists() else []
+    ms_txt = "\n".join(f"- {m['id']} ({m.get('status') or 'planned'}): {m.get('title', '')}" for m in ms_list)
+    req_lines = ["## Researcher's requested changes", *(f"- {r}" for r in requests if r), ""] if requests else []
+    prompt = "\n".join([
+        SLIDES_REVIEW_PROMPT,
+        "",
+        "## Project context",
+        f"Question: {' '.join(q.split())[:600]}",
+        "Milestones:",
+        ms_txt or "(none)",
+        "",
+        *req_lines,
+        "## Slide deck HTML to review",
+        "```html",
+        str(deck_html)[:60000],
+        "```",
+    ])
+    if call is not None:
+        raw, err = call(reviewer, prompt, root, env, on_proc, is_stopped, "Reviewing the slides")
+        parsed = raw if isinstance(raw, dict) else _slides_json_block(str(raw or ""))
+    else:
+        cmd = _guarded(_cli_command(reviewer["kind"], reviewer.get("args") or [], prompt, root), root)
+        text, err = run_readonly(reviewer, cmd, root, env, on_proc, is_stopped, "Reviewing the slides")
+        parsed = _slides_json_block(text)
+    if err or not parsed:
+        return None, err or "The slides reviewer didn't return structured JSON feedback."
+    issues = []
+    for it in (parsed.get("issues") or [])[:12]:
+        if isinstance(it, dict) and (it.get("problem") or it.get("fix")):
+            issues.append({
+                "slide": " ".join(str(it.get("slide") or "Deck").split())[:120],
+                "problem": " ".join(str(it.get("problem") or "").split())[:400],
+                "fix": " ".join(str(it.get("fix") or "").split())[:400],
+            })
+    rev = {
+        "pass": _slides_review_passes(parsed),
+        "clarity": parsed.get("clarity"),
+        "narrative": parsed.get("narrative"),
+        "accurate": parsed.get("accurate"),
+        "summary": " ".join(str(parsed.get("summary") or "").split())[:500],
+        "issues": issues,
+        "reviewer": reviewer["name"],
+    }
+    return rev, ""
+
+
 def generate_slides(
     repo: Path,
     request: str = "",
@@ -144,9 +324,10 @@ def generate_slides(
     env=None,
     on_proc=None,
     is_stopped=None,
+    call=None,
 ) -> dict:
-    """Standalone read-only Overview Slides generation (works even when the loop is stopped).
-    Reads the project record under read-only sandbox and writes the resulting HTML deck + version history."""
+    """Standalone read-only Overview Slides generation + independent reviewer revision loop
+    (works even when the loop is stopped). Writes the resulting HTML deck + version history."""
     from .briefing import _cli_command, _guarded, run_readonly
 
     root = Path(repo)
@@ -156,6 +337,7 @@ def generate_slides(
     chosen, _, eff_lbl, _ = resolve_reporter_model(model_override)
     if not chosen or not chosen.get("ok"):
         return {"ok": False, "error": f"Slides model '{eff_lbl}' isn't available on PATH."}
+    reviewer, _, _ = slides_reviewer_model(chosen["kind"])
 
     rules = load_rules()
     rd = root / cfg.RECORD_DIR
@@ -167,74 +349,124 @@ def generate_slides(
     prev = newest(p.deck, p.deck_md)
     before = read_text(prev) if prev else ""
     vs = jsonl_dicts(p.deck_versions)
+    req_clean = str(request or "").strip()[:4000]
+    requests_list = [req_clean] if req_clean else []
 
-    L = [
-        "# Overview Slides (read-only generation)",
-        "",
-        "You are the **REPORTER** building the HTML Overview Slides deck that shows the researcher where this project stands.",
-        "**You can read files in this project folder, but NEVER create, modify, or delete any file.** Output the complete slide deck HTML directly in your reply.",
-        "",
-        "## Your rules",
-        rules.get("reporter", ""),
-        "",
-        "## Writing for the human",
-        rules.get("writing", ""),
-        "",
-        "## Read from disk",
-        f"- `{objective_file(rd).relative_to(root)}`: the project's scientific objective",
-        f"- `{cfg.RECORD_DIR}/MILESTONES.md`: the milestones and their status",
-        f"- `{cfg.RECORD_DIR}/CLAIMS.md` and `{cfg.RECORD_DIR}/claims.jsonl`: findings, claims, and evidence",
-        f"- `{cfg.RESULTS_FILE}`: the experiment registry, for concrete numbers and metrics",
-        f"- `{cfg.LOOP}/NOTEBOOK.md` and `{cfg.LOOP}/feed.jsonl` (if present): recent narrative progress and decisions",
-    ]
-    if not rebuild and prev and prev.exists():
-        L.append(f"- `{prev.relative_to(root)}`: the existing deck to update")
-    L.append("")
-    if rebuild:
+    def build_prompt(draft_html: str = "", feedback: dict = None) -> str:
+        L = [
+            "# Overview Slides (read-only generation)",
+            "",
+            "You are the **REPORTER** building the HTML Overview Slides deck that shows the researcher where this project stands.",
+            "**You can read files in this project folder, but NEVER create, modify, or delete any file.** Output the complete slide deck HTML directly in your reply.",
+            "",
+            "## Your rules",
+            rules.get("reporter", ""),
+            "",
+            "## Writing for the human",
+            rules.get("writing", ""),
+            "",
+            "## Read from disk",
+            f"- `{objective_file(rd).relative_to(root)}`: the project's scientific objective",
+            f"- `{cfg.RECORD_DIR}/MILESTONES.md`: the milestones and their status",
+            f"- `{cfg.RECORD_DIR}/CLAIMS.md` and `{cfg.RECORD_DIR}/claims.jsonl`: findings, claims, and evidence",
+            f"- `{cfg.RESULTS_FILE}`: the experiment registry, for concrete numbers and metrics",
+            f"- `{cfg.LOOP}/NOTEBOOK.md` and `{cfg.LOOP}/feed.jsonl` (if present): recent narrative progress and decisions",
+        ]
+        if not rebuild and not draft_html and prev and prev.exists():
+            L.append(f"- `{prev.relative_to(root)}`: the existing deck to update")
+        L.append("")
+        if rebuild and not draft_html:
+            L += [
+                "## Full regeneration requested",
+                "Build a fresh, cohesive slide deck from scratch from the current project record rather than patching old slides.",
+                "Organize every slide under `data-section` categories (`main`, `method`, `progress`, `upcoming`, optional `appendix`) "
+                "with section divider slides (`<section class=\"slide divider teal|sage|amber|slate\" data-section=\"...\">`) between categories.",
+                "",
+            ]
+        if req_clean:
+            L += ["## Requested change from the researcher", "> " + req_clean.replace("\n", "\n> "), ""]
+        if draft_html and feedback:
+            L += [
+                format_slides_review_feedback(feedback),
+                "",
+                "## Your earlier draft to revise",
+                "```html",
+                draft_html[:60000],
+                "```",
+                "",
+            ]
         L += [
-            "## Full regeneration requested",
-            "Build a fresh, cohesive slide deck from scratch from the current project record rather than patching old slides.",
-            "Organize every slide under `data-section` categories (`main`, `method`, `progress`, `upcoming`, optional `appendix`) "
-            "with section divider slides (`<section class=\"slide divider teal|sage|amber|slate\" data-section=\"...\">`) between categories.",
+            "## Output format",
+            "- Reply with a series of `<section class=\"slide\" data-section=\"...\">...</section>` elements (no `<html>`, `<head>`, `<body>`, or `<style>`).",
+            "- Put `data-section=\"main\"`, `\"method\"`, `\"progress\"`, `\"upcoming\"`, or `\"appendix\"` (or `\"slug:Label\"`) on EVERY `<section>`.",
+            "- Use only classes from the slide kit below, unique `<h2>` titles on content slides, `<section class=\"slide cover\" data-section=\"main\">` first, "
+            "inline `<svg viewBox=\"...\">` for drawings, `<img src=\"/path/in/repo.png\">` for repo images, and `<a href=\"#M1\">M1</a>` / `<a href=\"#claim-id\">...</a>` links.",
+            "- Optionally end with a brief `## Note` section (1–3 bullets) summarizing what changed.",
             "",
         ]
-    req_clean = str(request or "").strip()[:4000]
-    if req_clean:
-        L += ["## Requested change from the researcher", "> " + req_clean.replace("\n", "\n> "), ""]
-    L += [
-        "## Output format",
-        "- Reply with a series of `<section class=\"slide\" data-section=\"...\">...</section>` elements (no `<html>`, `<head>`, `<body>`, or `<style>`).",
-        "- Put `data-section=\"main\"`, `\"method\"`, `\"progress\"`, `\"upcoming\"`, or `\"appendix\"` (or `\"slug:Label\"`) on EVERY `<section>`.",
-        "- Use only classes from the slide kit below, unique `<h2>` titles on content slides, `<section class=\"slide cover\" data-section=\"main\">` first, "
-        "inline `<svg viewBox=\"...\">` for drawings, `<img src=\"/path/in/repo.png\">` for repo images, and `<a href=\"#M1\">M1</a>` / `<a href=\"#claim-id\">...</a>` links.",
-        "- Optionally end with a brief `## Note` section (1–3 bullets) summarizing what changed.",
-        "",
-    ]
-    if kit_text:
-        L += ["## Slide kit reference (`slides-kit.html`)", "```html", kit_text[:16000], "```", ""]
-    prompt = "\n".join(L)
+        if kit_text:
+            L += ["## Slide kit reference (`slides-kit.html`)", "```html", kit_text[:16000], "```", ""]
+        return "\n".join(L)
 
     busy_f, err_f = slides_busy_file(root), slides_err_file(root)
     trigger = "regenerate" if rebuild else "change"
-    save_json(busy_f, {"pid": os.getpid(), "t": time.time(), "model": chosen["name"], "trigger": trigger})
+    stopped = lambda: bool(is_stopped and is_stopped())  # noqa: E731
+    after, note, err, review, sent_back = "", "", "", None, 0
     try:
-        cmd = _guarded(_cli_command(chosen["kind"], chosen.get("args") or [], prompt, root), root)
-        text, err = run_readonly(chosen, cmd, root, env, on_proc, is_stopped, "Slides")
+        for rnd in range(SLIDES_REWRITES + 1):
+            if stopped():
+                break
+            save_json(busy_f, {
+                "pid": os.getpid(), "t": time.time(), "model": chosen["name"],
+                "reviewer": (reviewer or {}).get("name", ""),
+                "trigger": trigger, "stage": "revising" if rnd else "writing", "round": rnd + 1,
+            })
+            prompt = build_prompt(after, review) if rnd else build_prompt()
+            if call is not None:
+                text, err = call(chosen, prompt, root, env, on_proc, is_stopped, "Slides")
+                text = str(text or "")
+            else:
+                cmd = _guarded(_cli_command(chosen["kind"], chosen.get("args") or [], prompt, root), root)
+                text, err = run_readonly(chosen, cmd, root, env, on_proc, is_stopped, "Slides")
+            if stopped():
+                break
+            cand = extract_slides_html(text) if text else ""
+            if cand:
+                after = cand
+                note = _extract_slides_note(text) or note
+            elif not after:
+                break
+            else:
+                break  # keep earlier valid draft if revision call failed
+            if not reviewer or stopped():
+                break
+            save_json(busy_f, {
+                "pid": os.getpid(), "t": time.time(), "model": chosen["name"],
+                "reviewer": reviewer["name"], "trigger": trigger, "stage": "reviewing", "round": rnd + 1,
+            })
+            rev, _ = review_slides_deck(
+                root, after, reviewer, requests=requests_list, env=env,
+                on_proc=on_proc, is_stopped=is_stopped, call=call,
+            )
+            if not rev or stopped():
+                break
+            rev["rounds"] = rnd + 1
+            review = rev
+            if rev["pass"] or rnd == SLIDES_REWRITES:
+                break
+            sent_back += 1
     finally:
         try:
             busy_f.unlink()
         except OSError:
             pass
 
-    after = extract_slides_html(text) if text else ""
-    if after:
-        note = _extract_slides_note(text)
+    if after and not stopped():
         p.deck.write_text(after + "\n")
         ver = (vs[-1]["v"] if vs else 0) + 1
         (p.slides / "versions").mkdir(exist_ok=True)
         (p.slides / "versions" / f"v{ver:03d}.html").write_text(after + "\n")
         reasons = ["you asked to regenerate" if rebuild else "you asked"]
-        requests_list = [req_clean] if req_clean else []
         entry = dict(
             slides_diff(before, after),
             v=ver,
@@ -244,6 +476,7 @@ def generate_slides(
             note=note,
             slides=len(split_slides(after)),
             model=chosen["name"],
+            **({"review": review} if review else {}),
         )
         with p.deck_versions.open("a") as f:
             f.write(json.dumps(entry) + "\n")
@@ -258,13 +491,14 @@ def generate_slides(
             err_f.unlink()
         except OSError:
             pass
-        return {"ok": True, "v": ver, "slides": entry["slides"], "model": chosen["name"]}
+        return {"ok": True, "v": ver, "slides": entry["slides"], "model": chosen["name"],
+                "review": review, "sent_back": sent_back}
 
-    stopped = bool(is_stopped and is_stopped())
-    msg = "" if stopped else (err or "The model didn't return any <section> slides.")
+    was_stopped = stopped()
+    msg = "" if was_stopped else (err or "The model didn't return any <section> slides.")
     if msg:
         save_json(err_f, {"t": time.time(), "error": msg, "model": chosen["name"]})
-    return {"ok": False, "error": msg, "stopped": stopped}
+    return {"ok": False, "error": msg, "stopped": was_stopped}
 
 
 def slides_view(repo: Path, v: int = 0) -> dict:
@@ -284,11 +518,12 @@ def slides_view(repo: Path, v: int = 0) -> dict:
         pf = newest(sd / "versions" / f"v{int(v) - 1:03d}.html", sd / "versions" / f"v{int(v) - 1:03d}.md")
         if pf:
             prev_deck = read_text(pf)
-    _, configured, eff_lbl, _ = resolve_reporter_model()
+    w_chosen, configured, eff_lbl, _ = resolve_reporter_model()
     kind_labels = {"agy": "Antigravity", "codex": "Codex", "claude": "Claude Code"}
     avail = cfg.installed_clis()
     base_kind = (cfg._BASE_ROLE_KINDS or {}).get("REPORTER_MODEL") or cfg._DEFAULT_SETTINGS["REPORTER"]["kind"]
     eff_def_kind, _ = cfg._resolve_default_kind("reporter", base_kind, avail)
+    rev_chosen, rev_cfg, rev_eff = slides_reviewer_model((w_chosen or {}).get("kind") or eff_def_kind)
     err_info = load_json(slides_err_file(root), None)
     last_err = str(err_info.get("error") or "") if isinstance(err_info, dict) else ""
     return {
@@ -305,6 +540,8 @@ def slides_view(repo: Path, v: int = 0) -> dict:
         "model_configured": configured,
         "model_default": kind_labels.get(eff_def_kind, eff_def_kind),
         "model_effective": eff_lbl,
+        "review_configured": rev_cfg,
+        "review_effective": rev_chosen["name"] if rev_chosen else rev_eff,
     }
 
 

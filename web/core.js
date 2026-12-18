@@ -423,7 +423,7 @@ function modelSelectHtml(settingKey, currentVal, {ariaLabel = "Model", autoLabel
     ? String(currentVal)
     : String((MODEL_CAT && MODEL_CAT.values && MODEL_CAT.values[settingKey]) || "");
   const {base, effort} = splitModelSpec(raw);
-  const defAuto = autoLabel || (settingKey === "PLAIN_REVIEW_MODEL" ? "Auto (other provider)" : "Auto");
+  const defAuto = autoLabel || ((settingKey === "PLAIN_REVIEW_MODEL" || settingKey === "SLIDES_REVIEW_MODEL") ? "Auto (other provider)" : "Auto");
   let matched = base === "";
   let opts = `<option value=""${base === "" ? " selected" : ""}>${esc(defAuto)}</option>`;
   for (const grp of (MODEL_CAT && MODEL_CAT.groups) || []) {
@@ -504,11 +504,17 @@ document.addEventListener("change", async (e) => {
   }
   if (key === "DATAVIZ_MODEL" && typeof loadViz === "function" && VIEW === "viz") loadViz(true);
   if ((key === "PLAIN_MODEL" || key === "PLAIN_REVIEW_MODEL") && typeof loadExplorer === "function" && VIEW === "explorer") loadExplorer(true);
-  if (key === "REPORTER_MODEL" && typeof loadSlides === "function" && VIEW === "slides") loadSlides(true);
+  if ((key === "REPORTER_MODEL" || key === "SLIDES_REVIEW_MODEL") && typeof loadSlides === "function" && VIEW === "slides") loadSlides(true);
 });
 
 // ── state ──
-let OV = null, SEL = SNAP ? SNAP.repo : store.get("sel", null), VIEW = store.get("view", "overview"), ST = null, startSig = "", seenQ = new Set(), firstLoad = true;
+const VALID_VIEWS = new Set(["overview", "explorer", "slides", "viz", "code", "agents"]);
+let OV = null, SEL = SNAP ? SNAP.repo : store.get("sel", null), ST = null, startSig = "", seenQ = new Set(), firstLoad = true;
+function savedView(repo = SEL) {
+  const v = repo ? store.get("view:" + repo, "overview") : "overview";
+  return VALID_VIEWS.has(v) ? v : "overview";
+}
+let VIEW = savedView(SEL);
 const nice = {coder: "Coder", bugs: "Bug reviewer", science: "Science reviewer", planner: "Planner", reporter: "Reporter"};
 const kindName = {agy: "Antigravity", codex: "Codex", claude: "Claude Code"};
 const phaseText = {coder: "coding", review: "reviewing", wait: "waiting on a job"};

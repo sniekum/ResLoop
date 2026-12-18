@@ -247,7 +247,7 @@ document.addEventListener("keydown", (e) => {
 });
 
 // ── Settings Dialog (edits herdr_loop_config.py safely; single-surface models stay inline on their tabs, while shared loop agent role models live here) ──
-const MODEL_SETTING_KEYS = new Set(["BRIEFING_MODEL", "ADVISOR_MODEL", "DATAVIZ_MODEL", "PLAIN_MODEL", "PLAIN_REVIEW_MODEL", "REPORTER_MODEL"]);
+const MODEL_SETTING_KEYS = new Set(["BRIEFING_MODEL", "ADVISOR_MODEL", "DATAVIZ_MODEL", "PLAIN_MODEL", "PLAIN_REVIEW_MODEL", "REPORTER_MODEL", "SLIDES_REVIEW_MODEL"]);
 const ROLE_MODEL_KEYS = ["PLANNER_MODEL", "CODER_MODEL", "BUGS_MODEL", "SCIENCE_MODEL"];
 const ROLE_MODEL_SET = new Set(ROLE_MODEL_KEYS);
 const ROLE_MODEL_META = {
@@ -516,7 +516,8 @@ async function addProject() {
   if (!path) return;
   const r = await post("/api/projects/add", {path: path.trim()});
   if (!r.ok) return tell("Couldn't add it", `<p>${esc(r.msg)}</p>`);
-  SEL = r.path; store.set("sel", SEL); startSig = ""; await refreshAll();
+  await refreshAll();
+  selectProject(r.path);
 }
 $("#addp").onclick = addProject; $("#addp2").onclick = addProject;
 
@@ -542,7 +543,7 @@ function connectEvents(repo) {
       if (fp.glossary !== ssePrev.glossary) ensureGlossary(SEL, true);
       if (fp.plain !== ssePrev.plain && VIEW === "explorer") loadExplorer();
       if (fp.record !== ssePrev.record) { glossRepo = null; ensureGlossary(SEL, true); if (VIEW === "explorer") loadExplorer(); if (VIEW === "overview") loadBriefing(); }
-      if (fp.slides !== ssePrev.slides && VIEW === "slides") loadSlides();
+      if (fp.slides !== ssePrev.slides && VIEW === "slides") { loadSlides(); refreshProject(); }
       if (fp.viz !== ssePrev.viz && VIEW === "viz" && typeof loadViz === "function") loadViz(true);
       if ((fp.record !== ssePrev.record || fp.feed !== ssePrev.feed) && VIEW === "code" && typeof loadCodeTree === "function") loadCodeTree(true);
       if (fp.chat !== ssePrev.chat && chOpen) loadChat();
@@ -554,10 +555,14 @@ function connectEvents(repo) {
 }
 
 // ── views and refresh ──
-function setView(v) {
+const msgDrafts = new Map();
+function setView(v, {save = true} = {}) {
+  if (!VALID_VIEWS.has(v)) v = "overview";
   if (SNAP && !SNAP.tabs.includes(v)) v = "overview";
-  VIEW = v; store.set("view", v);
+  VIEW = v;
+  if (save && SEL) store.set("view:" + SEL, v);
   for (const x of ["overview", "explorer", "slides", "viz", "code", "agents"]) { $("#tab-" + x).setAttribute("aria-selected", v === x); $("#v-" + x).hidden = v !== x; }
+  if (!SEL) { showTerm(null); return; }
   if (v === "explorer") loadExplorer(true);
   if (v === "slides") loadSlides(true);
   if (v === "viz" && typeof loadViz === "function") loadViz(true);
@@ -573,12 +578,20 @@ $("#tab-viz").onclick = () => setView("viz");
 $("#tab-code").onclick = () => setView("code");
 function selectProject(p) {
   if (p === SEL) return;
+  if (SEL) {
+    if (typeof stashChatForProject === "function") stashChatForProject(SEL);
+    const oldMsg = $("#msg"); if (oldMsg) msgDrafts.set(SEL, oldMsg.value || "");
+  }
   SEL = p; store.set("sel", p); ST = null; startSig = ""; firstLoad = true; seenQ = new Set(); $("#reqs").innerHTML = ""; $("#requests").hidden = true; $("#convo").innerHTML = ""; delete $("#convo").dataset.sig;
+  const newMsg = $("#msg"); if (newMsg) newMsg.value = msgDrafts.get(p) || "";
   $("#start").innerHTML = ""; $("#start").hidden = true; $("#dash").hidden = true; $("#banners").innerHTML = "";
   const hb = $("#health-bar"); if (hb) { hb.hidden = true; hb.innerHTML = ""; delete hb.dataset.sig; }
   $("#state").textContent = ""; $("#sub").textContent = ""; $("#pname").textContent = p.split("/").pop();
   showTerm(null); resetExplorer(); resetFeed(); resetBriefing(); resetSlides(); if (typeof resetViz === "function") resetViz(); if (typeof resetCode === "function") resetCode(); resetChat();
+  if (typeof reSync === "function") reSync();
   glossRepo = null; glossFullRepo = null; GLOSSARY = []; GLOSS_MAP = new Map(); GLOSS_RE = null; ensureGlossary(p, true); connectEvents(p);
+  if (typeof syncChatForProject === "function") syncChatForProject(p);
+  setView(savedView(p), {save: false});
   renderSidebar(); refreshProject();
 }
 function renderProject() {
@@ -592,7 +605,7 @@ function renderProject() {
   if (ST.running) { startSig = ""; renderDash(ST.state); } else { $("#requests").hidden = true; $("#reqs").innerHTML = ""; if (!SNAP) renderStart(ST.setup); }
   if (VIEW === "agents") renderAgents();
   if (VIEW === "explorer" && xpRepo !== SEL) loadExplorer(true);
-  if (VIEW === "slides" && slRepo !== SEL) loadSlides(true);
+  if (VIEW === "slides") { if (slRepo !== SEL) loadSlides(true); else if (SL) renderSlides(); }
   if (VIEW === "viz" && typeof vzRepo !== "undefined" && vzRepo !== SEL) loadViz(true);
   if (VIEW === "code" && typeof cdRepo !== "undefined" && cdRepo !== SEL) loadCodeTree(true);
   if (VIEW === "overview" && fdRepo !== SEL) { loadFeed(true); loadBriefing(true); }
@@ -605,11 +618,17 @@ async function refreshProject() {
 }
 async function refreshAll() {
   try { OV = await get("/api/overview"); } catch (e) { return; }
+  const prev = SEL;
   if (SEL && !OV.projects.some(p => p.path === SEL)) SEL = null;
   if (!SEL && OV.projects.length) SEL = OV.projects[0].path;
   store.set("sel", SEL);
   renderSidebar();
   $("#empty").hidden = !!SEL; $("#project").hidden = !SEL; $("#project").style.display = SEL ? "flex" : "none";
+  if (SEL && prev !== SEL) {
+    if (typeof resetChat === "function") resetChat();
+    if (typeof syncChatForProject === "function") syncChatForProject(SEL);
+    setView(savedView(SEL), {save: false});
+  }
   if (SEL) { ensureGlossary(SEL); connectEvents(SEL); await refreshProject(); }
 }
 const PRINT = new URLSearchParams(location.search);
@@ -621,11 +640,11 @@ if (SNAP && typeof DecompressionStream === "undefined") {   // the snapshot's da
 } else if (SNAP) {
   document.body.classList.add("snap");
   for (const x of ["explorer", "slides", "viz"]) $("#tab-" + x).hidden = !SNAP.tabs.includes(x);
-  setView(VIEW); setChatOpen(false); refreshAll();
+  setView(VIEW, {save: false}); setChatOpen(false, {save: false, focus: false}); refreshAll();
 } else if (PRINT.get("print") === "slides") printDeck(PRINT.get("repo") || "");
 else {
   ensureModels();
-  setView(VIEW); setChatOpen(chOpen); refreshAll();
+  setView(VIEW, {save: false}); setChatOpen(chOpen, {save: false, focus: false}); refreshAll();
   setInterval(() => { if (!window.SSE_OK) refreshAll(); }, 3000);
   setInterval(() => { if (!window.SSE_OK) refreshProject(); }, 2000);
   setInterval(refreshAll, 12000);   // light background heartbeat for sidebar multi-project badges

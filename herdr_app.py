@@ -1648,16 +1648,19 @@ def slides_post(repo: Path, body: dict) -> dict:
     chosen, _, eff_name, _ = H.resolve_reporter_model(model_override)
     if not chosen or not chosen.get("ok"):
         return {"ok": False, "msg": f"Slides model '{eff_name}' isn't available on PATH."}
+    rev_chosen, _, _ = H.slides_reviewer_model(chosen["kind"])
     rebuild = op == "regenerate"
     trigger = "regenerate" if rebuild else "change"
     with SLIDES_LOCK:
         if key in SLIDES_RUNS or H.is_slides_busy(repo):
             return {"ok": True, "busy": True, "model": eff_name, "via": "standalone"}
-        SLIDES_RUNS[key] = {"proc": None, "stopped": False, "model": chosen["name"], "trigger": trigger}
+        SLIDES_RUNS[key] = {"proc": None, "stopped": False, "model": chosen["name"],
+                            "reviewer": (rev_chosen or {}).get("name", ""), "trigger": trigger, "stage": "writing"}
     try:
         H.Paths(repo).slides.mkdir(parents=True, exist_ok=True)
         H.save_json(H.slides_busy_file(repo), {
-            "pid": os.getpid(), "t": time.time(), "model": chosen["name"], "trigger": trigger,
+            "pid": os.getpid(), "t": time.time(), "model": chosen["name"],
+            "reviewer": (rev_chosen or {}).get("name", ""), "trigger": trigger, "stage": "writing",
         })
     except OSError:
         pass
@@ -1859,7 +1862,8 @@ def make_handler(conf: dict):
                     with SLIDES_LOCK:
                         run = SLIDES_RUNS.get(H.loop_key(repo))
                     if run and not res.get("busy"):
-                        res["busy"] = {"model": run.get("model") or "", "trigger": run.get("trigger") or "regenerate"}
+                        res["busy"] = {"model": run.get("model") or "", "reviewer": run.get("reviewer") or "",
+                                       "trigger": run.get("trigger") or "regenerate", "stage": run.get("stage") or "writing"}
                     return self._json(res)
                 if u.path == "/api/slides/export":  # standalone single-file HTML slide deck download
                     try:

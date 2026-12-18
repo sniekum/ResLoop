@@ -68,25 +68,52 @@ function renderSlides() {
   const canCompare = !!(prevMatch && SL.v > 1 && changed.has(s.title));
   if (!canCompare) slCompare = false;
 
-  const status = saBusy ? `Regenerating the slides${SL.busy.model ? " with " + SL.busy.model : ""}…`
-    : loopBusy ? "The reporter is updating the slides…" : loopQueued ? "An update is waiting to start."
+  const saStage = SL.busy && SL.busy.stage;
+  const loopStage = live && live.stage;
+  const status = saBusy
+    ? (saStage === "reviewing" ? `Reviewing the slides${SL.busy.reviewer ? " with " + SL.busy.reviewer : ""}…`
+      : saStage === "revising" ? `Revising the slides${SL.busy.model ? " with " + SL.busy.model : ""}…`
+      : `Regenerating the slides${SL.busy.model ? " with " + SL.busy.model : ""}…`)
+    : loopBusy
+      ? (loopStage === "reviewing" ? `Reviewing the slides${live.reviewer ? " with " + live.reviewer : ""}…`
+        : loopStage === "revising" ? "Revising the slides from reviewer feedback…"
+        : "The reporter is updating the slides…")
+    : loopQueued ? "An update is waiting to start."
     : cur ? `Version ${cur.v}, ${slWhen(cur.t)}${cur.reasons && cur.reasons.length ? ", after " + cur.reasons.join(", ") : ""}` : "";
+  const curRev = cur && cur.review;
+  const revFlagTip = curRev && curRev.pass === false
+    ? [curRev.summary, ...(curRev.issues || []).map(x => `${x.slide}: ${x.problem}`)].filter(Boolean).join(" · ")
+    : "";
+  const revFlagChip = !SNAP && curRev && curRev.pass === false
+    ? `<span class="pl-doubt" tabindex="0" data-tip="${esc(revFlagTip || "The slides reviewer flagged remaining issues.")}" data-tip-title="Slides reviewer note">Deck flagged</span>`
+    : "";
   const tools = `<div class="sltool">
       <select id="sl-ver" aria-label="Version"><option value="0">Latest</option>${SL.versions.map(x => `<option value="${x.v}"${x.v === slVer ? " selected" : ""}>Version ${x.v}, ${esc(slWhen(x.t))}</option>`).join("")}</select>
-      <span class="hint grow">${esc(status)}</span>
+      <span class="hint grow">${esc(status)}${revFlagChip ? " " + revFlagChip : ""}</span>
       ${canCompare ? `<button data-slcmp class="${slCompare ? "primary" : ""}">${slCompare ? "Hide diff" : `Compare with v${SL.v - 1}`}</button>` : ""}
       ${n ? `<button data-ask="slide" data-askid="${slIdx}">Ask Advisor</button><button data-slexport>Export HTML</button><button data-slprint>Print / PDF</button>` : ""}</div>`;
   const autoLbl = SL.model_default ? `Default (${SL.model_default})` : "Default";
-  const genPicker = typeof modelSelectHtml === "function"
-    ? modelSelectHtml("REPORTER_MODEL", SL.model_configured, {ariaLabel: "Overview Slides model", autoLabel: autoLbl})
+  const writerSel = typeof modelSelectHtml === "function"
+    ? `<label class="msel-lbl"><span>Writer</span>${modelSelectHtml("REPORTER_MODEL", SL.model_configured, {ariaLabel: "Overview Slides writer model", autoLabel: autoLbl})}</label>`
     : "";
+  const revSel = typeof modelSelectHtml === "function"
+    ? `<label class="msel-lbl"><span>Reviewer</span>${modelSelectHtml("SLIDES_REVIEW_MODEL", SL.review_configured, {ariaLabel: "Overview Slides reviewer model", autoLabel: "Auto (other provider)"})}</label>`
+    : "";
+  const saStageTxt = !saBusy ? ""
+    : saStage === "reviewing" ? `Reviewing${SL.busy.reviewer ? ` (${esc(SL.busy.reviewer)})` : ""}…`
+    : saStage === "revising" ? `Revising${SL.busy.model ? ` (${esc(SL.busy.model)})` : ""}…`
+    : `Regenerating${SL.busy.model ? ` (${esc(SL.busy.model)})` : ""}…`;
+  const loopStageTxt = !(loopBusy || loopQueued) ? ""
+    : loopStage === "reviewing" ? `Reviewing slides${live.reviewer ? ` (${esc(live.reviewer)})` : ""}…`
+    : loopStage === "revising" ? "Revising slides…"
+    : loopBusy ? "Updating slides…" : "Update queued…";
   const genActs = saBusy
-    ? `<span class="hint">Regenerating${SL.busy.model ? ` (${esc(SL.busy.model)})` : ""}…</span><button type="button" class="quiet" data-slstop>Stop</button>`
+    ? `<span class="dot working"></span><span class="hint">${saStageTxt}</span><button type="button" class="quiet" data-slstop>Stop</button>`
     : (loopBusy || loopQueued)
-      ? `<span class="hint">${loopBusy ? "Updating slides…" : "Update queued…"}</span>`
+      ? `<span class="dot working"></span><span class="hint">${loopStageTxt}</span>`
       : `<button type="button" data-slregen>${n ? "Regenerate" : "Generate slides"}</button><button type="button" data-slask>Ask for a change…</button>`;
   const genBar = SNAP ? "" : `<div class="slgen${anyBusy ? " slgen-busy" : ""}">
-      <span class="msel-lbl">Slides model</span>${genPicker}
+      ${writerSel}${revSel}
       <span class="slgen-acts">${genActs}</span>
       ${SL.last_error && !anyBusy ? `<div class="plbar-err">${esc(SL.last_error)}</div>` : ""}
     </div>`;
@@ -94,13 +121,18 @@ function renderSlides() {
     box.innerHTML = `<div class="slmain solo">${tools}${genBar}<section><h2>No slides yet</h2><p class="prose">Overview Slides summarize the project record after each checkpoint, or right now if you press <em>Generate slides</em> above.</p></section></div>`;
     return;
   }
-  const chg = cur && (cur.changed.length || cur.added.length || cur.removed.length || cur.note || (cur.requests || []).length)
-    ? `<details class="slchg"${slSig && store.get("slchg", false) ? " open" : ""}><summary><strong>What changed in version ${cur.v}</strong>: ${[
+  const revDetails = curRev
+    ? `<p><span class="hint">Reviewed by ${esc(curRev.reviewer || "reviewer")}${curRev.rounds > 1 ? ` (${curRev.rounds} passes)` : ""}:</span> ${curRev.pass ? (esc(curRev.summary || "Passed.")) : `<strong>Flagged</strong>${curRev.summary ? ` — ${esc(curRev.summary)}` : ""}`}</p>`
+      + (!curRev.pass && (curRev.issues || []).length ? `<ul class="plain">${curRev.issues.map(x => `<li><strong>${esc(x.slide)}:</strong> ${esc(x.problem)}${x.fix ? ` <span class="hint">(${esc(x.fix)})</span>` : ""}</li>`).join("")}</ul>` : "")
+    : "";
+  const chg = cur && (cur.changed.length || cur.added.length || cur.removed.length || cur.note || (cur.requests || []).length || curRev)
+    ? `<details class="slchg"${slSig && store.get("slchg:" + SEL, false) ? " open" : ""}><summary><strong>What changed in version ${cur.v}</strong>: ${[
         cur.changed.length && `${cur.changed.length} changed`, cur.added.length && `${cur.added.length} new`, cur.removed.length && `${cur.removed.length} removed`].filter(Boolean).join(", ") || "see the reporter's note"}</summary>
       ${(cur.requests || []).length ? `<p><span class="hint">You asked:</span> ${cur.requests.map(esc).join("; ")}</p>` : ""}
       ${cur.changed.length ? `<p><span class="hint">Changed:</span> ${cur.changed.map(t => titleLink(slides, t)).join(", ")}</p>` : ""}
       ${cur.added.length ? `<p><span class="hint">New:</span> ${cur.added.map(t => titleLink(slides, t)).join(", ")}</p>` : ""}
       ${cur.removed.length ? `<p><span class="hint">Removed:</span> ${cur.removed.map(esc).join(", ")}</p>` : ""}
+      ${revDetails}
       ${cur.note ? `<div class="prose">${md(cur.note)}</div>` : ""}</details>` : "";
   const oldList = box.querySelector(".sllist"), oldMain = box.querySelector(".slmain");
   const keep = {list: oldList ? oldList.scrollTop : 0, main: oldMain && +box.dataset.idx === slIdx ? oldMain.scrollTop : 0};
@@ -156,7 +188,7 @@ function renderSlides() {
   }
   const list = box.querySelector(".sllist"); list.scrollTop = keep.list; box.querySelector(".slmain").scrollTop = keep.main;
   const sel = list.querySelector(".sli.sel"); if (sel) sel.scrollIntoView({block: "nearest"});
-  const d = box.querySelector(".slchg"); if (d) d.ontoggle = () => store.set("slchg", d.open);
+  const d = box.querySelector(".slchg"); if (d) d.ontoggle = () => { if (SEL) store.set("slchg:" + SEL, d.open); };
   $("#sl-ver").onchange = (e) => { slVer = +e.target.value; slCompare = false; loadSlides(true); };
 }
 function titleLink(slides, t) { const i = slides.findIndex(x => x.title === t); return i < 0 ? esc(t) : `<button class="link" data-sl="${i}">${esc(t)}</button>`; }
