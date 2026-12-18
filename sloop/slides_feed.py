@@ -7,13 +7,23 @@ import json
 import mimetypes
 import os
 import re
+import shutil
+import tempfile
 import time
 from pathlib import Path
 
 from . import config as cfg
 from .prompts import load_rules, rules_dir
 from .record import parse_milestones
-from .slides_lint import compact_lint, deck_text, find_numbers, format_lint_feedback, lint_deck, parse_slides
+from .slides_lint import (
+    compact_lint,
+    deck_headlines,
+    deck_text,
+    find_numbers,
+    format_lint_feedback,
+    lint_repo_deck,
+    parse_slides,
+)
 from .slides_story import (
     _changes_since,
     build_inputs,
@@ -344,14 +354,46 @@ def _slides_json_block(text: str) -> dict:
     return {}
 
 
-def _slides_review_passes(r: dict) -> bool:
+SLIDES_COLD_READ_PROMPT = """# Slides cold read (read-only, deck text only)
+
+You are reading an Overview Slides deck as a smart researcher from an adjacent field who has NEVER seen this project before.
+**Do NOT read, search, create, modify, or delete any files.** Answer STRICTLY from the deck text pasted below. If the deck does not clearly answer a question, write `"can't tell"`.
+
+Reply with ONLY one fenced ```json block:
+```json
+{
+  "title_only_story": "2–3 plain sentences from the numbered headlines alone.",
+  "newcomer_answers": [{"q": 1, "answer": "Short answer from the deck, or can't tell."}],
+  "operator_answers": [{"q": 1, "answer": "Short answer from the deck, or can't tell."}],
+  "stuck_slides": ["Slide title: why you got stuck"],
+  "stuck_terms": ["unexplained term or phrase"]
+}
+```"""
+
+
+def _slides_review_rules() -> tuple:
+    """Load (cold_read_prompt, accuracy_prompt) from `rules/slides-review.md`, falling back to built-in prompts."""
+    raw = read_text(rules_dir() / "slides-review.md")
+    if raw.strip():
+        clean = re.sub(r"<!--.*?-->", "", raw, flags=re.S)
+        cold = heading_body(clean, "Cold read").strip()
+        acc = heading_body(clean, "Accuracy check").strip()
+        if cold and acc:
+            return cold, acc
+    return SLIDES_COLD_READ_PROMPT, SLIDES_REVIEW_PROMPT
+
+
+def _slides_review_passes(r: dict, has_cold_read: bool = False, lint_failures: int = 0) -> bool:
     try:
-        return (
-            bool(r.get("pass"))
-            and int(r.get("clarity") or 0) >= SLIDES_PASS
-            and int(r.get("narrative") or 0) >= SLIDES_PASS
-            and r.get("accurate") is not False
-        )
+        if lint_failures > 0:
+            return False
+        if not bool(r.get("pass")) or r.get("accurate") is False:
+            return False
+        if int(r.get("clarity") or 0) < SLIDES_PASS or int(r.get("narrative") or 0) < SLIDES_PASS:
+            return False
+        if has_cold_read and r.get("probes") is not None and int(r.get("probes") or 0) < SLIDES_PASS:
+            return False
+        return True
     except (TypeError, ValueError):
         return False
 
@@ -363,6 +405,18 @@ def format_slides_review_feedback(review: dict) -> str:
     lines = ["## Reviewer feedback to address"]
     if review.get("summary"):
         lines.append(f"Overall: {review['summary']}")
+    bad_probes = [
+        p for p in (review.get("probe_scores") or [])
+        if isinstance(p, dict) and str(p.get("grade") or "").lower() in ("wrong", "can't tell", "cant tell", "partly right")
+    ]
+    if bad_probes:
+        lines.append("Cold-reader comprehension gaps (deck alone failed to answer cleanly):")
+        for bp in bad_probes[:6]:
+            note = f" — {bp['note']}" if bp.get("note") else ""
+            lines.append(f"- Probe {bp.get('probe', '?')}: **{bp.get('grade', '?')}**{note}")
+    stuck = (review.get("cold_read") or {}).get("stuck_terms") or []
+    if stuck:
+        lines.append("- Terms that stalled the cold reader: " + ", ".join(str(x) for x in stuck[:8]))
     issues = review.get("issues") or []
     for it in issues[:12]:
         if not isinstance(it, dict):
@@ -376,6 +430,92 @@ def format_slides_review_feedback(review: dict) -> str:
         lines.append("- Improve narrative flow, clarity, and visual fit so a newcomer can follow cleanly.")
     lines.append("\nFix every issue above while preserving everything that already worked well.")
     return "\n".join(lines)
+
+
+def _format_cold_read_for_review(cold: dict) -> str:
+    """Render a cold-read report cleanly for the accuracy reviewer."""
+    if not isinstance(cold, dict) or not cold:
+        return ""
+    L = ["## Cold read (deck text only, zero project access)"]
+    if cold.get("title_only_story"):
+        L.append(f"**Title-only story:** {cold['title_only_story']}")
+    na = cold.get("newcomer_answers") or []
+    if na:
+        L.append("**Newcomer probe answers:**")
+        for a in na[:10]:
+            if isinstance(a, dict):
+                L.append(f"- N{a.get('q', '?')}: {a.get('answer', '')}")
+    oa = cold.get("operator_answers") or []
+    if oa:
+        L.append("**Operator probe answers:**")
+        for a in oa[:6]:
+            if isinstance(a, dict):
+                L.append(f"- O{a.get('q', '?')}: {a.get('answer', '')}")
+    if cold.get("stuck_slides"):
+        L.append("**Slides where the cold reader got stuck:** " + "; ".join(str(x) for x in cold["stuck_slides"][:8]))
+    if cold.get("stuck_terms"):
+        L.append("**Unexplained terms flagged by the cold reader:** " + ", ".join(str(x) for x in cold["stuck_terms"][:12]))
+    return "\n".join(L)
+
+
+def cold_read_slides_deck(
+    deck_html: str,
+    reviewer: dict,
+    env=None,
+    on_proc=None,
+    is_stopped=None,
+    call=None,
+) -> tuple:
+    """Run the blind cold read from an empty scratch folder with ONLY the deck's headlines and extracted text.
+    Returns (cold_read_dict_or_None, error_str)."""
+    from .briefing import _cli_command, _guarded, run_readonly
+
+    if not reviewer or not reviewer.get("ok") or not str(deck_html or "").strip():
+        return None, ""
+    cold_prompt, _ = _slides_review_rules()
+    prompt = "\n".join([
+        cold_prompt,
+        "",
+        "## Slide headlines only (for Step 1 — read these first)",
+        "```text",
+        deck_headlines(deck_html),
+        "```",
+        "",
+        "## Full deck text (for Steps 2–4)",
+        "```text",
+        _clip_text(deck_text(deck_html), REVIEW_TEXT_MAX),
+        "```",
+    ])
+    cold_dir = Path(tempfile.mkdtemp(prefix="sloop-cold-"))
+    try:
+        if call is not None:
+            raw, err = call(reviewer, prompt, cold_dir, env, on_proc, is_stopped, "Cold-reading the slides")
+            parsed = raw if isinstance(raw, dict) else _slides_json_block(str(raw or ""))
+        else:
+            cmd = _guarded(_cli_command(reviewer["kind"], reviewer.get("args") or [], prompt, cold_dir), cold_dir)
+            text, err = run_readonly(reviewer, cmd, cold_dir, env, on_proc, is_stopped, "Cold-reading the slides")
+            parsed = _slides_json_block(text)
+    finally:
+        shutil.rmtree(cold_dir, ignore_errors=True)
+    if err or not parsed:
+        return None, err or "The cold reader didn't return structured JSON."
+    na = [
+        {"q": x.get("q"), "answer": " ".join(str(x.get("answer") or "").split())[:260]}
+        for x in (parsed.get("newcomer_answers") or [])[:10] if isinstance(x, dict)
+    ]
+    oa = [
+        {"q": x.get("q"), "answer": " ".join(str(x.get("answer") or "").split())[:260]}
+        for x in (parsed.get("operator_answers") or [])[:6] if isinstance(x, dict)
+    ]
+    cold = {
+        "title_only_story": " ".join(str(parsed.get("title_only_story") or "").split())[:600],
+        "newcomer_answers": na,
+        "operator_answers": oa,
+        "stuck_slides": [" ".join(str(x).split())[:200] for x in (parsed.get("stuck_slides") or [])[:10] if str(x).strip()],
+        "stuck_terms": [" ".join(str(x).split())[:80] for x in (parsed.get("stuck_terms") or [])[:15] if str(x).strip()],
+        "reviewer": reviewer["name"],
+    }
+    return cold, ""
 
 
 REVIEW_TEXT_MAX = 90000   # chars of deck text in the review prompt: a prompt is one argument, and Linux caps one at 128 KB
@@ -395,13 +535,24 @@ def review_slides_deck(
     is_stopped=None,
     call=None,
     html_path: str = "",
+    cold_read: dict = None,
+    lint: dict = None,
+    story_text: str = "",
+    run_cold_read=None,
 ) -> tuple:
-    """Review an HTML slide deck with a read-only second model. Returns (review_dict_or_None, error_str)."""
+    """Review an HTML slide deck with a read-only second model (optionally preceded by a blind cold read).
+    Returns (review_dict_or_None, error_str)."""
     from .briefing import _cli_command, _guarded, run_readonly
 
     root = Path(repo)
     if not reviewer or not reviewer.get("ok") or not str(deck_html or "").strip():
         return None, ""
+    do_cold = bool(getattr(cfg, "SLIDES_COLD_READ", True)) if run_cold_read is None else bool(run_cold_read)
+    if cold_read is None and do_cold:
+        cold_read, _ = cold_read_slides_deck(
+            deck_html, reviewer, env=env, on_proc=on_proc, is_stopped=is_stopped, call=call,
+        )
+    _, acc_prompt = _slides_review_rules()
     rd = root / cfg.RECORD_DIR
     obj = read_text(objective_file(rd))
     q = section(obj, "Question") or section(obj, "The question")
@@ -411,14 +562,20 @@ def review_slides_deck(
     ms_list = parse_milestones(read_text(rd / "MILESTONES.md")) if (rd / "MILESTONES.md").exists() else []
     ms_txt = "\n".join(f"- {m['id']} ({m.get('status') or 'planned'}): {m.get('title', '')}" for m in ms_list)
     req_lines = ["## Researcher's requested changes", *(f"- {r}" for r in requests if r), ""] if requests else []
+    story_lines = ["## Story contract (`story.md`)", story_text.strip()[:4000], ""] if (story_text or "").strip() else []
+    cold_block = _format_cold_read_for_review(cold_read)
+    cur_lint = lint if isinstance(lint, dict) else lint_repo_deck(root, deck_html)
+    lint_fails = len(cur_lint.get("failures") or [])
     prompt = "\n".join([
-        SLIDES_REVIEW_PROMPT,
+        acc_prompt,
         "",
         "## Project context",
         f"Question: {' '.join(q.split())[:600]}",
         "Milestones:",
         ms_txt or "(none)",
         "",
+        *story_lines,
+        *([cold_block, ""] if cold_block else []),
         *req_lines,
         *([f"The deck's HTML is in `{html_path}` if you need to check how a slide is built.", ""] if html_path else []),
         "## The deck to review, as text",
@@ -426,7 +583,7 @@ def review_slides_deck(
         _clip_text(deck_text(deck_html), REVIEW_TEXT_MAX),
         "```",
         "",
-        format_lint_feedback(lint_deck(deck_html), "## Automatic checks (from code)", limit=25),
+        format_lint_feedback(cur_lint, "## Automatic checks (from code)", limit=25),
     ])
     if call is not None:
         raw, err = call(reviewer, prompt, root, env, on_proc, is_stopped, "Reviewing the slides")
@@ -445,14 +602,34 @@ def review_slides_deck(
                 "problem": " ".join(str(it.get("problem") or "").split())[:400],
                 "fix": " ".join(str(it.get("fix") or "").split())[:400],
             })
+    probe_scores = []
+    for ps in (parsed.get("probe_scores") or [])[:16]:
+        if isinstance(ps, dict) and ps.get("probe"):
+            probe_scores.append({
+                "probe": str(ps.get("probe"))[:12],
+                "grade": str(ps.get("grade") or "")[:24],
+                **({"note": " ".join(str(ps.get("note") or "").split())[:200]} if ps.get("note") else {}),
+            })
+    passed = _slides_review_passes(parsed, has_cold_read=bool(cold_read), lint_failures=lint_fails)
+    summary = " ".join(str(parsed.get("summary") or "").split())[:500]
+    if not passed and lint_fails and bool(parsed.get("pass")):
+        summary = (summary + f" ({lint_fails} blocking automatic check{'s' if lint_fails != 1 else ''} remaining.)").strip()
     rev = {
-        "pass": _slides_review_passes(parsed),
+        "pass": passed,
         "clarity": parsed.get("clarity"),
         "narrative": parsed.get("narrative"),
         "accurate": parsed.get("accurate"),
-        "summary": " ".join(str(parsed.get("summary") or "").split())[:500],
+        "summary": summary,
         "issues": issues,
         "reviewer": reviewer["name"],
+        **({"probes": parsed.get("probes")} if parsed.get("probes") is not None else {}),
+        **({"probe_scores": probe_scores} if probe_scores else {}),
+        **({"cold_read": {
+            "title_only_story": cold_read.get("title_only_story", ""),
+            "stuck_slides": cold_read.get("stuck_slides", [])[:6],
+            "stuck_terms": cold_read.get("stuck_terms", [])[:8],
+        }} if cold_read else {}),
+        **({"lint_failures": lint_fails} if lint_fails else {}),
     }
     return rev, ""
 
@@ -546,8 +723,8 @@ def run_slides_pipeline(
         # Stage 2: write HTML deck
         stage("writing", (reviewer or {}).get("name", ""), 0)
         after, note, err = html_step({
-            "round": 0, "inputs": inputs, "before": before, "draft": "",
-            "review": None, "critic": critic, "story_checks": story_checks, "critic_feedback": critic_fb,
+            "round": 0, "lint_fix": False, "inputs": inputs, "before": before, "draft": "",
+            "review": None, "lint_feedback": "", "critic": critic, "story_checks": story_checks, "critic_feedback": critic_fb,
             "story_needed": (story_needed and not two_stage), "story_reason": story_reason,
             "rebuild": rebuild, "requests": requests, "draft_file": draft_f,
         })
@@ -569,11 +746,48 @@ def run_slides_pipeline(
                     )
                     critic_fb = format_critic_feedback(critic, story_checks)
 
-        # Stage 3: independent review + revision loop
+        # Automatic pre-review lint fix turn: if deterministic checks flag blocking failures, fix them before calling
+        # the model reviewer (one automatic pass so obvious structure/jargon/ID issues don't waste a review round).
+        cur_sl = load_storyline(root) if story_on else {}
+        cur_lint = lint_repo_deck(root, after, storyline=cur_sl if cur_sl.get("slides") else None)
+        if cur_lint.get("failures") and not stopped():
+            stage("fixing_lint", (reviewer or {}).get("name", ""), 0)
+            if write_draft_for_review:
+                draft_f.write_text(after + "\n")
+            lf_txt = format_lint_feedback(
+                cur_lint, "## Blocking automatic checks to fix before review", limit=12, only_failures=True,
+            )
+            lf_after, lf_note, _ = html_step({
+                "round": 0, "lint_fix": True, "inputs": inputs, "before": before, "draft": after,
+                "review": None, "lint_feedback": lf_txt, "critic": None, "story_checks": None, "critic_feedback": "",
+                "story_needed": False, "story_reason": "", "rebuild": False,
+                "requests": requests, "draft_file": draft_f,
+            })
+            if stopped():
+                return {"ok": False, "stopped": True, "unchanged": False, "error": ""}
+            if lf_after.strip():
+                after = lf_after
+            if lf_note:
+                note = lf_note
+            cur_sl = load_storyline(root) if story_on else {}
+            cur_lint = lint_repo_deck(root, after, storyline=cur_sl if cur_sl.get("slides") else None)
+
+        # Stage 3: independent two-call review (cold read + accuracy check) and revision loop
+        cold_on = bool(getattr(cfg, "SLIDES_COLD_READ", True))
         if reviewer and not stopped():
             for rnd in range(SLIDES_REWRITES + 1):
                 if stopped():
                     break
+                cur_sl = load_storyline(root) if story_on else {}
+                cur_lint = lint_repo_deck(root, after, storyline=cur_sl if cur_sl.get("slides") else None)
+                cold_res = None
+                if cold_on:
+                    stage("cold_reading", reviewer["name"], rnd + 1)
+                    cold_res, _ = cold_read_slides_deck(
+                        after, reviewer, env=env, on_proc=on_proc, is_stopped=is_stopped, call=call,
+                    )
+                    if stopped():
+                        break
                 stage("reviewing", reviewer["name"], rnd + 1)
                 if write_draft_for_review:
                     draft_f.write_text(after + "\n")
@@ -583,6 +797,8 @@ def run_slides_pipeline(
                 rev, _ = review_slides_deck(
                     root, after, reviewer, requests=requests, env=env,
                     on_proc=on_proc, is_stopped=is_stopped, call=call, html_path=hpath,
+                    cold_read=cold_res, lint=cur_lint,
+                    story_text=read_story(root) if story_on else "", run_cold_read=False,
                 )
                 if not rev or stopped():
                     break
@@ -595,9 +811,13 @@ def run_slides_pipeline(
                 stage("revising", reviewer["name"], rnd + 1)
                 if write_draft_for_review:
                     draft_f.write_text(after + "\n")
+                lf_txt = format_lint_feedback(
+                    cur_lint, "## Automatic checks on your draft", limit=15,
+                    only_failures=bool(cur_lint.get("failures")),
+                )
                 rev_after, rev_note, _ = html_step({
-                    "round": rnd + 1, "inputs": inputs, "before": before, "draft": after,
-                    "review": rev, "critic": critic if critic_fail else None,
+                    "round": rnd + 1, "lint_fix": False, "inputs": inputs, "before": before, "draft": after,
+                    "review": rev, "lint_feedback": lf_txt, "critic": critic if critic_fail else None,
                     "story_checks": story_checks if critic_fail else None,
                     "critic_feedback": critic_fb if critic_fail else "",
                     "story_needed": False, "story_reason": "", "rebuild": False,
@@ -628,7 +848,7 @@ def run_slides_pipeline(
             if cur_sl.get("slides"):
                 save_json(p.slides / "versions" / f"v{ver:03d}.storyline.json", cur_sl)
         diff = slides_diff_detail(before, after, prev_sl, cur_sl)
-        lint = lint_deck(after, storyline=cur_sl if cur_sl.get("slides") else None, diff=diff)
+        lint = lint_repo_deck(root, after, storyline=cur_sl if cur_sl.get("slides") else None, diff=diff)
         compact_critic = None
         if isinstance(critic, dict):
             compact_critic = {
@@ -821,19 +1041,26 @@ def generate_slides(
             L += ["## Requested change from the researcher", "> " + req_clean.replace("\n", "\n> "), ""]
         if critic_fb:
             L += [critic_fb, ""]
-        if draft_html and feedback:
+        if draft_html and (feedback or ctx.get("lint_feedback")):
             draft_f.write_text(draft_html + "\n")
+            if feedback:
+                L += [format_slides_review_feedback(feedback), ""]
+            lf = ctx.get("lint_feedback") or format_lint_feedback(
+                lint_repo_deck(root, draft_html, storyline=load_storyline(root) if story_on else None),
+                "## Automatic checks on your draft",
+            )
+            if lf:
+                L += [lf, ""]
             L += [
-                format_slides_review_feedback(feedback),
-                "",
-                format_lint_feedback(lint_deck(draft_html), "## Automatic checks on your draft"),
-                "",
                 "## Your earlier draft to revise",
                 f"It's in `{draft_f.relative_to(root)}`. Read all of it first, then reply with the complete revised deck.",
                 "",
             ]
         elif not rebuild and prev and prev.exists() and is_html_deck(ctx["before"]):
-            L += [format_lint_feedback(lint_deck(ctx["before"]), "## Automatic checks on the existing deck"), ""]
+            L += [format_lint_feedback(
+                lint_repo_deck(root, ctx["before"], storyline=load_storyline(root) if story_on else None),
+                "## Automatic checks on the existing deck",
+            ), ""]
         L += [
             "## Output format",
             "- Reply with a series of `<section class=\"slide\" data-section=\"...\" data-slide-id=\"...\">...</section>` elements (no `<html>`, `<head>`, `<body>`, or `<style>`).",

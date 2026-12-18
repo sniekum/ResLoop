@@ -920,3 +920,141 @@ def inputs_note(repo: Path, f: Path) -> str:
 
 def read_inputs(repo: Path) -> str:
     return read_text(inputs_file(repo))
+
+
+_EVID_NUM_RE = re.compile(r"(?<![A-Za-z0-9_])(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?(%|×|[kKMB](?![A-Za-z0-9_]))?")
+_MULT = {"k": 1e3, "K": 1e3, "M": 1e6, "B": 1e9}
+
+
+def _parse_numeric_tokens(text: str) -> list:
+    """Return list of (float_val, is_pct) parsed from text, expanding percentages and k/M/B units."""
+    out = []
+    for m in _EVID_NUM_RE.finditer(str(text or "")):
+        raw = m.group(1).replace(",", "") + ("." + m.group(2) if m.group(2) else "")
+        try:
+            v = float(raw)
+        except ValueError:
+            continue
+        unit = m.group(3) or ""
+        if unit in _MULT:
+            v *= _MULT[unit]
+        is_pct = unit == "%"
+        out.append((v, is_pct))
+        if is_pct:
+            out.append((v / 100.0, False))
+        elif 0.0 < v <= 1.0 and m.group(2) and not unit:
+            out.append((v * 100.0, True))
+    return out
+
+
+def _num_matches(val: float, is_pct: bool, pool: list) -> bool:
+    for pv, ppct in pool:
+        if abs(val - pv) <= 1e-6:
+            return True
+        if is_pct or ppct:
+            if abs(val - pv) <= max(0.6, 0.015 * abs(pv)):
+                return True
+        elif abs(pv) >= 10:
+            if abs(val - pv) <= max(0.6, 0.015 * abs(pv)):
+                return True
+        else:
+            if abs(val - pv) <= 0.02:
+                return True
+    return False
+
+
+def trace_numbers(slides: list, storyline: dict, rv: dict, results: list = None) -> list:
+    """Check whether data numbers on slides appear (within rounding) in the findings/claims/results cited for that
+    slide. Returns warning dicts [{n, slide, check: 'untraced', level: 'warn', detail}]."""
+    from .slides_lint import find_numbers
+
+    if not slides or not isinstance(rv, dict) or not rv.get("on"):
+        return []
+    sl_by_id = {}
+    sl_by_title = {}
+    if isinstance(storyline, dict):
+        for s in storyline.get("slides") or []:
+            if not isinstance(s, dict):
+                continue
+            if s.get("id"):
+                sl_by_id[str(s["id"]).strip().lower()] = s
+            if s.get("headline"):
+                sl_by_title[" ".join(str(s["headline"]).split()).lower()] = s
+    claims = rv.get("claims") or {}
+    findings = rv.get("findings") or {}
+    res_map = {str(r.get("id")): r for r in (results or []) if isinstance(r, dict) and r.get("id")}
+
+    warnings = []
+    for s in slides:
+        if s.get("kind") != "content":
+            continue
+        sl_e = (sl_by_id.get(s.get("id") or "")
+                or sl_by_title.get(" ".join(str(s.get("title") or "").split()).lower()))
+        refs = list((sl_e or {}).get("evidence") or [])
+        for lnk in s.get("links") or []:
+            if lnk.startswith("claim-"):
+                cid = lnk[len("claim-"):]
+                if f"claim:{cid}" not in refs:
+                    refs.append(f"claim:{cid}")
+        if not refs:
+            continue
+        ev_parts = []
+        seen_c = set()
+        for ref in refs:
+            rs = str(ref or "").strip()
+            kind, _, ident = rs.partition(":")
+            if not ident:
+                ident = kind
+                kind = "finding" if ident in findings else "claim" if ident in claims else "result" if ident in res_map else ""
+            if kind == "finding" and ident in findings:
+                f = findings[ident]
+                ev_parts.append(str(f.get("statement") or ""))
+                ev_parts.append(str(f.get("why") or ""))
+                for cid in f.get("claims") or []:
+                    seen_c.add(cid)
+            elif kind == "claim" and ident in claims:
+                seen_c.add(ident)
+            elif kind == "result" and ident in res_map:
+                r = res_map[ident]
+                ev_parts.append(json.dumps(r.get("metrics") or {}))
+                ev_parts.append(str(r.get("expected") or ""))
+                ev_parts.append(str(r.get("notes") or ""))
+        for cid in seen_c:
+            c = claims.get(cid)
+            if not c:
+                continue
+            ev_parts.append(str(c.get("statement") or ""))
+            for ev in c.get("evidence") or []:
+                ev_parts.append(str(ev.get("shows") or ""))
+                src = str(ev.get("source") or "")
+                if src in res_map:
+                    ev_parts.append(json.dumps(res_map[src].get("metrics") or {}))
+                    ev_parts.append(str(res_map[src].get("expected") or ""))
+        ev_text = "\n".join(ev_parts)
+        pool = _parse_numeric_tokens(ev_text)
+        if not pool:
+            continue
+        vis = " ".join([s.get("title") or "", s.get("sub") or "", *(s.get("lines") or [])])
+        untraced = []
+        for raw_num in find_numbers(vis):
+            # Extract individual numeric components from e.g. "17 of 18" or "97%"
+            sub_toks = _parse_numeric_tokens(raw_num)
+            if not sub_toks:
+                continue
+            # Check primary token (before percentage/fraction expansion)
+            primary_val, primary_pct = sub_toks[0]
+            # Ignore plain years (1700-2099) and tiny bare counts (0..5) without %, decimals, multipliers, or ratios
+            if (not primary_pct and "." not in raw_num and "/" not in raw_num and "×" not in raw_num
+                    and "of" not in raw_num.lower() and not re.search(r"[kKMB]$", raw_num)):
+                if (0 <= primary_val <= 5) or (1700 <= primary_val <= 2099):
+                    continue
+            if not any(_num_matches(v, pct, pool) for v, pct in sub_toks[:2]):
+                if raw_num not in untraced:
+                    untraced.append(raw_num)
+        if untraced:
+            ex = ", ".join(untraced[:4]) + (f" (+{len(untraced) - 4} more)" if len(untraced) > 4 else "")
+            warnings.append({
+                "n": s["n"], "slide": s["title"], "check": "untraced", "level": "warn",
+                "detail": f"Number(s) not found in this slide's cited evidence: {ex}.",
+            })
+    return warnings

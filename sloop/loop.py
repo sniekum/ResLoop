@@ -1784,7 +1784,10 @@ class Loop(CardsMixin):
 
         def html_step(ctx: dict) -> tuple:
             rnd = ctx["round"]
-            if rnd == 0:
+            if ctx.get("lint_fix"):
+                card, out = self.p.slides / f"u{n:03d}-lint.task.md", self.p.slides / f"u{n:03d}-lint.report.md"
+                lbl = "fixing automatic slide checks"
+            elif rnd == 0:
                 card, out = self.p.slides / f"u{n:03d}.task.md", self.p.slides / f"u{n:03d}.report.md"
                 lbl = "regenerating the slides" if ctx["rebuild"] else "updating the slides"
             else:
@@ -1796,6 +1799,7 @@ class Loop(CardsMixin):
                     a, f, requests, out, rebuild=ctx["rebuild"],
                     review_feedback=ctx["review"], critic_feedback=ctx["critic_feedback"],
                     story_needed=ctx["story_needed"], story_reason=ctx["story_reason"],
+                    lint_feedback=ctx.get("lint_feedback", ""),
                 ),
                 out, "DECK", "UNCHANGED", lbl,
             )

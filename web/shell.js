@@ -266,6 +266,7 @@ const SETTING_META = {
   REVIEWER_RESET_TURNS: ["Reviewer hard-reset (turns)", "Clear reviewer context after this many turns if no directive boundary reset them sooner (0 = off)"],
   SLIDES_AFTER_CHECKPOINT: ["Update slides after checkpoints", "Run the reporter automatically after every checkpoint"],
   SLIDES_STORY: ["Plan slides from a story contract", "Keep a stable story contract (story.md) and headlines-only storyline before writing slide HTML"],
+  SLIDES_COLD_READ: ["Cold-read slide review", "Have the slides reviewer answer newcomer and operator questions from the deck alone before checking accuracy against the record"],
   BRIEFING_AFTER_CHECKPOINT: ["Auto-refresh Project Brief after checkpoints", "Synthesize recent progress, sticking points, and next steps after each checkpoint"],
   PLAIN_AFTER_CHECKPOINT: ["Plain words in Milestones after checkpoints", "After each checkpoint, rewrite the parts of the record that changed in plain words, and have a second model check them"],
   HEADLESS_REVIEWERS: ["Headless reviewers (beta)", "Run step/checkpoint reviews via codex exec / claude -p instead of herdr panes"],

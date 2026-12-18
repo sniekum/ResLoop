@@ -965,13 +965,18 @@ def unit(code: Path) -> None:
 
     def cap(model, prompt, r, env, on_proc, is_stopped, what):
         seen.append(prompt)
-        return {"pass": True, "clarity": 5, "narrative": 5, "accurate": True, "summary": "Fine.", "issues": []}, ""
+        if "# Slides cold read" in prompt:
+            return {"title_only_story": "Big deck.", "newcomer_answers": [], "operator_answers": [], "stuck_slides": [], "stuck_terms": []}, ""
+        return {"pass": True, "clarity": 5, "narrative": 5, "probes": 5, "accurate": True, "summary": "Fine.", "issues": []}, ""
     with tempfile.TemporaryDirectory() as t:
         rev, _ = H.review_slides_deck(Path(t), deck, {"ok": True, "name": "R", "kind": "codex"}, call=cap,
                                       html_path=".herdr-loop/slides/deck.html")
-    check(rev and rev["pass"] and seen and "Title: The very last slide" in seen[0] and "<section" not in seen[0]
-          and "## Automatic checks (from code)" in seen[0] and ".herdr-loop/slides/deck.html" in seen[0],
-          "the slides reviewer reads every slide as text, with the automatic checks, instead of HTML cut at 60,000 characters")
+    check(rev and len(seen) == 2
+          and "Title: The very last slide" in seen[0] and "<section" not in seen[0]
+          and "Title: The very last slide" in seen[1] and "<section" not in seen[1]
+          and "## Automatic checks (from code)" in seen[1] and ".herdr-loop/slides/deck.html" in seen[1]
+          and rev["pass"] is False and rev.get("lint_failures", 0) >= 3,
+          "the slides reviewer runs cold read + accuracy check on every slide as text (no 60k HTML cut) and blocks pass when lint failures remain")
 
     class DeckWait:
         brief_done_n = 0
@@ -1273,12 +1278,14 @@ def unit(code: Path) -> None:
                                  "summary": "Needs clearer takeaway.", "issues": [{"slide": "Deck", "problem": "Vague", "fix": "Add numbers"}]}, "")
                     return ({"pass": True, "clarity": 5, "narrative": 5, "accurate": True, "summary": "Clear and accurate.", "issues": []}, "")
 
-                orig_ss = cfg_mod.SLIDES_STORY
+                orig_ss, orig_cr = cfg_mod.SLIDES_STORY, cfg_mod.SLIDES_COLD_READ
                 try:
                     cfg_mod.SLIDES_STORY = False
+                    cfg_mod.SLIDES_COLD_READ = False
                     res_sr = H.generate_slides(sr_repo, rebuild=True, call=fake_sl_call)
                 finally:
                     cfg_mod.SLIDES_STORY = orig_ss
+                    cfg_mod.SLIDES_COLD_READ = orig_cr
                 sv_sr = H.slides_view(sr_repo)
                 check(res_sr["ok"] and res_sr["sent_back"] == 1 and res_sr["review"]["pass"] is True
                       and res_sr["review"]["rounds"] == 2
@@ -1383,8 +1390,8 @@ def unit(code: Path) -> None:
                     check(chk_good["ok"] and not chk_good["errors"] and not chk_good["warnings"],
                           f"check_storyline passes a valid acyclic storyline covering all key findings and live evidence ({chk_good})")
 
-                    # Two-stage standalone pipeline (storyline -> critic -> HTML -> review) + routine update critic gating
-                    p1_calls = []
+                    # Two-stage standalone pipeline (storyline -> critic -> HTML -> cold_read -> review) + routine update critic gating
+                    p1_calls, p1_cold_dirs = [], []
 
                     def fake_p1_call(model, prompt, r, env, on_proc, is_stopped, what):
                         if "# Overview Slides storyline (read-only)" in prompt:
@@ -1393,9 +1400,19 @@ def unit(code: Path) -> None:
                         if "# Narrative critic (read-only)" in prompt:
                             p1_calls.append("critic")
                             return ({"decision": "pass", "score": 4.7, "summary": "Coherent arc.", "title_only_story": "X beats Y by 10 points.", "fixes": []}, "")
+                        if "# Slides cold read (read-only, deck text only)" in prompt:
+                            p1_calls.append("cold_read")
+                            p1_cold_dirs.append((str(r), list(Path(r).iterdir())))
+                            return ({
+                                "title_only_story": "X beats Y by 10 points on held-out data.",
+                                "newcomer_answers": [{"q": 1, "answer": "Whether X beats Y."}],
+                                "operator_answers": [{"q": 1, "answer": "X beats Y by 10 points."}],
+                                "stuck_slides": [], "stuck_terms": [],
+                            }, "")
                         if "# Slides review (read-only)" in prompt:
                             p1_calls.append("review")
-                            return ({"pass": True, "clarity": 5, "narrative": 5, "accurate": True, "summary": "Great.", "issues": []}, "")
+                            return ({"pass": True, "clarity": 5, "narrative": 5, "probes": 5, "accurate": True,
+                                     "summary": "Great.", "probe_scores": [{"probe": "N1", "grade": "right"}], "issues": []}, "")
                         p1_calls.append("html")
                         bump_txt = "v2 body" if "v1" in prompt else "v1 body"
                         return (
@@ -1404,18 +1421,20 @@ def unit(code: Path) -> None:
                             "",
                         )
 
-                    # Fresh Regenerate: must run storyline -> critic -> html -> review
+                    # Fresh Regenerate: must run storyline -> critic -> html -> cold_read -> review
                     r_p1 = H.generate_slides(st_repo, rebuild=True, call=fake_p1_call)
-                    check(r_p1["ok"] and p1_calls == ["storyline", "critic", "html", "review"]
+                    check(r_p1["ok"] and p1_calls == ["storyline", "critic", "html", "cold_read", "review"]
+                          and p1_cold_dirs and p1_cold_dirs[0][0] != str(st_repo) and p1_cold_dirs[0][1] == []
                           and (st_repo / H.LOOP / "slides" / "story.md").exists()
                           and (st_repo / H.LOOP / "slides" / "storyline.json").exists()
                           and (st_repo / H.LOOP / "slides" / "versions" / "v001.storyline.json").exists()
-                          and (r_p1.get("critic") or {}).get("decision") == "pass",
-                          f"Phase 1 Regenerate runs two-stage storyline -> critic -> html -> review and saves story artifacts ({p1_calls})")
+                          and (r_p1.get("critic") or {}).get("decision") == "pass"
+                          and (r_p1.get("review") or {}).get("probes") == 5,
+                          f"Phase 1+3 Regenerate runs storyline -> critic -> html -> blind cold_read -> review ({p1_calls}, {p1_cold_dirs})")
                     # Routine update with unchanged storyline structure: must skip storyline turn AND skip critic!
                     p1_calls.clear()
                     r_p1_routine = H.generate_slides(st_repo, request="Clarify one bullet", rebuild=False, call=fake_p1_call)
-                    check(r_p1_routine["ok"] and p1_calls == ["html", "review"],
+                    check(r_p1_routine["ok"] and p1_calls == ["html", "cold_read", "review"],
                           f"routine slides update with unchanged storyline structure runs one writer turn and skips narrative critic ({p1_calls})")
 
                     # Phase 2: stable data-slide-id diffing, belief vs evidence vs wording classification, and churn lint
@@ -1457,6 +1476,93 @@ def unit(code: Path) -> None:
                     check(l_ch["counts"].get("churn", 0) == 1
                           and any(w["check"] == "churn" for w in l_ch["warnings"]),
                           f"lint_deck warns when more than a third of changed slides are wording-only edits ({l_ch['counts']})")
+
+                    # Phase 3: full slides lint (terms, untraced numbers, status firmness, filler, rules file)
+                    # + pre-review lint fix turn + cold-read probe gating
+                    lrules = H.load_lint_rules()
+                    check(lrules["words_cap"] == 125 and "mlp" in lrules["acronyms"] and "here's the thing" in lrules["filler"],
+                          f"load_lint_rules reads thresholds, allowed terms, and filler phrases from rules/slides-lint.md")
+                    (st_repo / "research" / "claims.jsonl").write_text(
+                        json.dumps({"id": "c-good", "milestone": "M1", "statement": "X reaches 90% on 50k held-out pairs.", "status": "supported",
+                                    "evidence": [{"source": "exp-1", "shows": "0.90 accuracy across 50k pairs"}], "history": []}) + "\n"
+                        + json.dumps({"id": "c-prop", "milestone": "M1", "statement": "X generalizes to Y.", "status": "proposed",
+                                      "evidence": [], "history": []}) + "\n"
+                    )
+                    rv_p3 = H.record_view(st_repo)
+                    res_p3 = H.jsonl_dicts(st_repo / H.RESULTS_FILE)
+                    d_p3_bad = (
+                        '<section class="slide cover" data-section="main" data-slide-id="cover"><h1>Question</h1></section>\n'
+                        '<section class="slide" data-section="main" data-slide-id="m-jargon">'
+                        '<h2>Method overview</h2>'
+                        '<p>Here\'s the thing — our quiet-head ZZZZ check — not just fast, but exact — tracks a Quantum Metric (QM) on D003.</p></section>\n'
+                        '<section class="slide" data-section="progress" data-slide-id="p-nums">'
+                        '<h2>X beats every benchmark decisively</h2>'
+                        '<p>Hit 90% on 50,000 pairs and 99% on unseen data <a href="#claim-c-good">c-good</a>.</p></section>\n'
+                        '<section class="slide" data-section="progress" data-slide-id="p-firm">'
+                        '<h2>X generalizes universally</h2>'
+                        '<p>Works on every task <a href="#claim-c-prop">c-prop</a>.</p></section>'
+                    )
+                    l_p3 = H.lint_deck(d_p3_bad, rv=rv_p3, results=res_p3, story_text=good_story)
+                    f_chks = {w["check"] for w in l_p3["failures"]}
+                    w_chks = {w["check"] for w in l_p3["warnings"]}
+                    term_details = " ".join(w["detail"] for w in l_p3["warnings"] if w["check"] == "terms")
+                    untr_details = " ".join(w["detail"] for w in l_p3["warnings"] if w["check"] == "untraced")
+                    check({"ids", "terms"} <= f_chks
+                          and "quiet-head" in term_details and "ZZZZ" in term_details and "QM" not in term_details
+                          and "untraced" in w_chks and "99%" in untr_details and "90%" not in untr_details and "50,000" not in untr_details
+                          and "firmness" in w_chks and "filler" in w_chks,
+                          f"Phase 3 lint catches undefined terms (skipping in-deck expansions), internal IDs, untraced numbers (normalizing 50k/50,000 & 0.90/90%), status firmness, and AI-tell filler ({l_p3['warnings']})")
+
+                    # Phase 3 pipeline: pre-review automatic lint fix turn + cold-read probe gating (<4 fails review even with clarity=5)
+                    p3_seq = []
+
+                    def fake_p3_call(model, prompt, r, env, on_proc, is_stopped, what):
+                        if "# Overview Slides storyline (read-only)" in prompt:
+                            p3_seq.append("storyline")
+                            return ("```story\n" + good_story + "```\n```storyline\n" + json.dumps(good_sl) + "\n```", "")
+                        if "# Narrative critic (read-only)" in prompt:
+                            p3_seq.append("critic")
+                            return ({"decision": "pass", "score": 4.8, "summary": "Good.", "title_only_story": "X beats Y.", "fixes": []}, "")
+                        if "# Slides cold read (read-only, deck text only)" in prompt:
+                            p3_seq.append("cold_read")
+                            stuck = [] if "(clarified)" in prompt else ["held-out"]
+                            return ({"title_only_story": "X beats Y.", "newcomer_answers": [{"q": 1, "answer": "can't tell" if stuck else "Whether X beats Y."}],
+                                     "operator_answers": [], "stuck_slides": [], "stuck_terms": stuck}, "")
+                        if "# Slides review (read-only)" in prompt:
+                            p3_seq.append("review")
+                            clarified = "(clarified)" in prompt
+                            # First review returns pass:True & clarity=5 & narrative=5, BUT probes=3 -> must FAIL and trigger revision!
+                            return ({"pass": True, "clarity": 5, "narrative": 5, "probes": 5 if clarified else 3, "accurate": True,
+                                     "summary": "Clear." if clarified else "Cold reader missed Q1.",
+                                     "probe_scores": [{"probe": "N1", "grade": "right" if clarified else "can't tell"}],
+                                     "issues": [] if clarified else [{"slide": "X beats Y by 10 points", "problem": "Missing context", "fix": "Spell out baseline."}]}, "")
+                        if "## Blocking automatic checks to fix before review" in prompt:
+                            p3_seq.append("lint_fix")
+                            return (
+                                '<section class="slide cover" data-section="main" data-slide-id="cover"><h1>Does X beat Y?</h1></section>\n'
+                                '<section class="slide" data-section="progress" data-slide-id="f-main"><h2>X beats Y by 10 points</h2><p>Clean body.</p></section>',
+                                "",
+                            )
+                        if "## Reviewer feedback to address" in prompt:
+                            p3_seq.append("revise")
+                            return (
+                                '<section class="slide cover" data-section="main" data-slide-id="cover"><h1>Does X beat Y?</h1></section>\n'
+                                '<section class="slide" data-section="progress" data-slide-id="f-main"><h2>X beats Y by 10 points</h2><p>Clean body (clarified).</p></section>',
+                                "",
+                            )
+                        p3_seq.append("html_bad_lint")
+                        # Round 0 intentionally includes internal ID D003 -> triggers automatic pre-review lint_fix turn!
+                        return (
+                            '<section class="slide cover" data-section="main" data-slide-id="cover"><h1>Does X beat Y?</h1></section>\n'
+                            '<section class="slide" data-section="progress" data-slide-id="f-main"><h2>X beats Y by 10 points</h2><p>From D003.</p></section>',
+                            "",
+                        )
+
+                    r_p3 = H.generate_slides(st_repo, rebuild=True, call=fake_p3_call)
+                    check(r_p3["ok"]
+                          and p3_seq == ["storyline", "critic", "html_bad_lint", "lint_fix", "cold_read", "review", "revise", "cold_read", "review"]
+                          and r_p3["sent_back"] == 1 and r_p3["review"]["pass"] is True and r_p3["review"]["probes"] == 5,
+                          f"Phase 3 pipeline runs pre-review lint_fix on blocking failures and enforces probes>=4 during cold-read review ({p3_seq}, {r_p3})")
                 finally:
                     shutil.rmtree(st_repo, ignore_errors=True)
             finally:

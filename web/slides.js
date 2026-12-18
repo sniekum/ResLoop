@@ -142,12 +142,16 @@ function renderSlides() {
   const status = saBusy
     ? (saStage === "storyline" ? `Planning the story${SL.busy.model ? " with " + SL.busy.model : ""}…`
       : saStage === "critiquing" ? `Critiquing the storyline${SL.busy.reviewer ? " with " + SL.busy.reviewer : ""}…`
+      : saStage === "fixing_lint" ? `Fixing automatic slide checks${SL.busy.model ? " with " + SL.busy.model : ""}…`
+      : saStage === "cold_reading" ? `Cold-reading the slides${SL.busy.reviewer ? " with " + SL.busy.reviewer : ""}…`
       : saStage === "reviewing" ? `Reviewing the slides${SL.busy.reviewer ? " with " + SL.busy.reviewer : ""}…`
       : saStage === "revising" ? `Revising the slides${SL.busy.model ? " with " + SL.busy.model : ""}…`
       : `Regenerating the slides${SL.busy.model ? " with " + SL.busy.model : ""}…`)
     : loopBusy
       ? (loopStage === "storyline" ? "Planning the slides story…"
         : loopStage === "critiquing" ? `Critiquing the storyline${live.reviewer ? " with " + live.reviewer : ""}…`
+        : loopStage === "fixing_lint" ? "Fixing automatic slide checks…"
+        : loopStage === "cold_reading" ? `Cold-reading the slides${live.reviewer ? " with " + live.reviewer : ""}…`
         : loopStage === "reviewing" ? `Reviewing the slides${live.reviewer ? " with " + live.reviewer : ""}…`
         : loopStage === "revising" ? "Revising the slides from reviewer feedback…"
         : "The reporter is updating the slides…")
@@ -175,12 +179,16 @@ function renderSlides() {
   const saStageTxt = !saBusy ? ""
     : saStage === "storyline" ? `Planning story${SL.busy.model ? ` (${esc(SL.busy.model)})` : ""}…`
     : saStage === "critiquing" ? `Critiquing storyline${SL.busy.reviewer ? ` (${esc(SL.busy.reviewer)})` : ""}…`
+    : saStage === "fixing_lint" ? `Fixing checks${SL.busy.model ? ` (${esc(SL.busy.model)})` : ""}…`
+    : saStage === "cold_reading" ? `Cold-reading${SL.busy.reviewer ? ` (${esc(SL.busy.reviewer)})` : ""}…`
     : saStage === "reviewing" ? `Reviewing${SL.busy.reviewer ? ` (${esc(SL.busy.reviewer)})` : ""}…`
     : saStage === "revising" ? `Revising${SL.busy.model ? ` (${esc(SL.busy.model)})` : ""}…`
     : `Regenerating${SL.busy.model ? ` (${esc(SL.busy.model)})` : ""}…`;
   const loopStageTxt = !(loopBusy || loopQueued) ? ""
     : loopStage === "storyline" ? "Planning story…"
     : loopStage === "critiquing" ? `Critiquing storyline${live.reviewer ? ` (${esc(live.reviewer)})` : ""}…`
+    : loopStage === "fixing_lint" ? "Fixing checks…"
+    : loopStage === "cold_reading" ? `Cold-reading${live.reviewer ? ` (${esc(live.reviewer)})` : ""}…`
     : loopStage === "reviewing" ? `Reviewing slides${live.reviewer ? ` (${esc(live.reviewer)})` : ""}…`
     : loopStage === "revising" ? "Revising slides…"
     : loopBusy ? "Updating slides…" : "Update queued…";
@@ -198,15 +206,19 @@ function renderSlides() {
     box.innerHTML = `<div class="slmain solo">${tools}${genBar}<section><h2>No slides yet</h2><p class="prose">Overview Slides summarize the project record after each checkpoint, or right now if you press <em>Generate slides</em> above.</p></section></div>`;
     return;
   }
+  const revProbes = curRev && curRev.probes != null ? ` · cold-read ${curRev.probes}/5` : "";
+  const revStuck = curRev && curRev.cold_read && (curRev.cold_read.stuck_terms || []).length && !curRev.pass
+    ? `<p><span class="hint">Terms that stalled the cold reader:</span> ${curRev.cold_read.stuck_terms.map(esc).join(", ")}</p>` : "";
   const revDetails = curRev
-    ? `<p><span class="hint">Reviewed by ${esc(curRev.reviewer || "reviewer")}${curRev.rounds > 1 ? ` (${curRev.rounds} passes)` : ""}:</span> ${curRev.pass ? (esc(curRev.summary || "Passed.")) : `<strong>Flagged</strong>${curRev.summary ? ` — ${esc(curRev.summary)}` : ""}`}</p>`
+    ? `<p><span class="hint">Reviewed by ${esc(curRev.reviewer || "reviewer")}${curRev.rounds > 1 ? ` (${curRev.rounds} passes)` : ""}${esc(revProbes)}:</span> ${curRev.pass ? (esc(curRev.summary || "Passed.")) : `<strong>Flagged</strong>${curRev.summary ? ` — ${esc(curRev.summary)}` : ""}`}</p>`
+      + revStuck
       + (!curRev.pass && (curRev.issues || []).length ? `<ul class="plain">${curRev.issues.map(x => `<li><strong>${esc(x.slide)}:</strong> ${esc(x.problem)}${x.fix ? ` <span class="hint">(${esc(x.fix)})</span>` : ""}</li>`).join("")}</ul>` : "")
     : "";
-  // Automatic checks (sloop/slides_lint.py): warnings only, shown just when something was flagged
+  // Automatic checks (sloop/slides_lint.py): shown just when something was flagged
   const curLint = cur && cur.lint && cur.lint.total ? cur.lint : null;
-  const lintWarn = (w) => `<li>${w.n && w.n <= n ? `<button class="link" data-sl="${w.n - 1}">Slide ${w.n}</button>` : "Deck"}: ${esc(w.detail)}</li>`;
+  const lintWarn = (w) => `<li>${w.level === "fail" ? "<strong>[fix]</strong> " : ""}${w.n && w.n <= n ? `<button class="link" data-sl="${w.n - 1}">Slide ${w.n}</button>` : "Deck"}: ${esc(w.detail)}</li>`;
   const lintDetails = curLint
-    ? `<p><span class="hint">Automatic checks:</span> ${esc(curLint.summary || `${curLint.total} warning${curLint.total === 1 ? "" : "s"}`)}</p>`
+    ? `<p><span class="hint">Automatic checks:</span> ${esc(curLint.summary || `${curLint.total} item${curLint.total === 1 ? "" : "s"}`)}</p>`
       + ((curLint.warnings || []).length ? `<details class="sllint"><summary class="hint">Show what was flagged</summary><ul class="plain">${curLint.warnings.map(lintWarn).join("")}${curLint.total > curLint.warnings.length ? `<li class="hint">…and ${curLint.total - curLint.warnings.length} more</li>` : ""}</ul></details>` : "")
     : "";
   const chgSummaryBits = [

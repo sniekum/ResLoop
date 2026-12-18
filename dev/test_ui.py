@@ -807,19 +807,24 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     pg.select_option("#slides select[data-effort-key='SLIDES_REVIEW_MODEL']", "high")
     pg.wait_for_function("() => !document.querySelector('#slides select[data-effort-key=\"SLIDES_REVIEW_MODEL\"]')?.disabled && document.querySelector('#slides select[data-effort-key=\"SLIDES_REVIEW_MODEL\"]')?.value === 'high'", timeout=5000)
     rev_file = app.tmp / "f" / "slides-review-calls.jsonl"
+    cold_file = app.tmp / "f" / "slides-cold-read-calls.jsonl"
     rev_before = len(rev_file.read_text().splitlines()) if rev_file.exists() else 0
+    cold_before = len(cold_file.read_text().splitlines()) if cold_file.exists() else 0
     pg.click("#slides [data-slregen]")
     pg.wait_for_function(f"() => document.querySelectorAll('#sl-ver option').length > {n0}", timeout=60000)
-    # Verify running loop restarted the reporter with the newly selected model & effort AND ran the chosen Slides Reviewer
+    # Verify running loop restarted the reporter with the newly selected model & effort AND ran blind cold-read + accuracy review
     rep_starts = [json.loads(x) for x in (app.tmp / "f" / "calls.jsonl").read_text().splitlines()
                   if '"cmd": "agent start"' in x and "-reporter" in x]
     rev_calls = [json.loads(x) for x in rev_file.read_text().splitlines()] if rev_file.exists() else []
+    cold_calls = [json.loads(x) for x in cold_file.read_text().splitlines()] if cold_file.exists() else []
     check(bool(rep_starts) and "--kind" in rep_starts[-1]["args"]
           and rep_starts[-1]["args"][rep_starts[-1]["args"].index("--kind") + 1] == "claude"
           and "opus" in rep_starts[-1]["args"] and "high" in rep_starts[-1]["args"]
+          and len(cold_calls) > cold_before and cold_calls[-1]["cwd"] != str(toy) and cold_calls[-1]["cwd_entries"] == []
           and len(rev_calls) > rev_before and rev_calls[-1]["kind"] == "codex"
-          and rev_calls[-1]["model"] == "gpt-6.3-astra" and rev_calls[-1]["effort"] == "high",
-          f"Regenerate uses the selected Slides Writer and reviews with the selected Slides Reviewer ({rep_starts[-1:]}, {rev_calls[-1:]})")
+          and rev_calls[-1]["model"] == "gpt-6.3-astra" and rev_calls[-1]["effort"] == "high"
+          and rev_calls[-1].get("saw_cold_read") is True,
+          f"Regenerate uses the selected Slides Writer, runs a blind cold read in an empty folder, and accuracy-reviews with the selected Slides Reviewer ({rep_starts[-1:]}, {cold_calls[-1:]}, {rev_calls[-1:]})")
     pg.select_option("#slides select[data-model-key='REPORTER_MODEL']", "")
     pg.wait_for_selector("#slides select[data-effort-key='REPORTER_MODEL']", state="detached", timeout=5000)
     pg.select_option("#slides select[data-model-key='SLIDES_REVIEW_MODEL']", "")

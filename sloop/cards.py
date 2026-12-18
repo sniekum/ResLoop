@@ -10,8 +10,8 @@ from .gitops import git, git_head, is_git
 from .prompts import marker_lines, rules_dir
 from .record import placed_claims
 from .slides_feed import format_slides_review_feedback
-from .slides_lint import format_lint_feedback, lint_deck
-from .slides_story import inputs_file, story_file, storyline_file
+from .slides_lint import format_lint_feedback, lint_repo_deck
+from .slides_story import inputs_file, load_storyline, story_file, storyline_file
 from .storage import disk_notice_for_agent, repo_prior_work
 from .util import Agent, clip_words, jsonl_dicts, mtime, objective_file, read_marker, read_text
 
@@ -577,11 +577,12 @@ class CardsMixin:
 
     def reporter_card(self, a: Agent, fresh: bool, requests: list, out: Path, rebuild: bool = False,
                       review_feedback: dict = None, critic_feedback: str = "", story_needed: bool = False,
-                      story_reason: str = "") -> str:
+                      story_reason: str = "", lint_feedback: str = "") -> str:
         R = lambda p: self.R(a, p)
         rd = self.repo / cfg.RECORD_DIR
         story_on = bool(getattr(cfg, "SLIDES_STORY", True))
         head = ("# Revise the slides from reviewer feedback" if review_feedback
+                else "# Fix blocking automatic checks on the slides" if lint_feedback
                 else "# Regenerate the slides from scratch" if rebuild else "# Update the slides")
         L = [head, "",
              f"_Task card from herdr_loop.py, {time.strftime('%Y-%m-%d %H:%M')}. You are the **REPORTER** of an "
@@ -626,10 +627,15 @@ class CardsMixin:
                   "rather than making minimal patches to old slides.", ""]
         if requests:
             L += ["## The human asked for these changes"] + ["> " + r.replace("\n", "\n> ") + "\n" for r in requests]
-        checks = format_lint_feedback(lint_deck(read_text(self.p.deck)), "## Automatic checks on the deck so far") \
-            if self.p.deck.exists() else ""
-        if checks:
-            L += [checks, ""]
+        if lint_feedback:
+            L += [lint_feedback, ""]
+        elif self.p.deck.exists():
+            checks = format_lint_feedback(
+                lint_repo_deck(self.repo, read_text(self.p.deck), storyline=load_storyline(self.repo) if story_on else None),
+                "## Automatic checks on the deck so far",
+            )
+            if checks:
+                L += [checks, ""]
         kit = rules_dir() / "slides-kit.html"
         story_fmt = (
             [f"- Keep `{R(slf)}` updated to match the final slides (`id`, `section`, `kind`, `headline`, `sub`, "

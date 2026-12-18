@@ -1,22 +1,32 @@
-"""Checks on an Overview Slides deck that don't depend on a model (SLIDES_PLAN.md, Phase 0).
+"""Checks on an Overview Slides deck that don't depend on a model (SLIDES_PLAN.md, Phases 0–3).
 
-`lint_deck()` measures each slide against rules the reporter already has in rules/reporter.md: words and decisive
-numbers per slide, claim links, internal IDs, and the deck's structure. Every finding is a warning for now; nothing
-here blocks an update. The results go into the version's line in versions.jsonl, into the reporter's next task card,
-and into the reviewer's prompt, and the Slides tab shows them under "What changed".
+`lint_deck()` measures each slide against the deck's rules:
+- Failures (blocking in the pipeline after Phase 3 tuning): structure (cover first, `data-section` everywhere,
+  divider at category changes on multi-section decks, unique titles & `data-slide-id` matching `storyline.json`),
+  hard word cap (>125), dense numbers (>4) in Main Story and Technical Explanations, internal IDs, undefined
+  acronyms/hyphenated compounds in Main Story and Technical Explanations, and concept teaching order.
+- Warnings (advisory): word count outside 50–105, >4 numbers in Progress/Upcoming/Appendix, >2 claim links,
+  undefined terms outside the first two sections, untraced numbers, unqualified proposed/contested headlines,
+  filler/AI-tell phrases, and wording-only churn (>1/3 of changed slides).
 
-`deck_text()` is the deck as plain text, slide by slide, for the slides reviewer: it sees every slide however long
-the HTML is, without the markup."""
+Thresholds, allowed terms/acronyms, and filler phrases can be edited in `rules/slides-lint.md`.
+`deck_text()` is the deck as plain text, slide by slide, for the cold reader and accuracy reviewer."""
 from __future__ import annotations
 
 import html as _html
 import re
 import statistics
 from html.parser import HTMLParser
+from pathlib import Path
+
+from .prompts import rules_dir
+from .util import heading_body, read_text
 
 WORDS_LOW, WORDS_HIGH, WORDS_CAP = 50, 105, 125   # rules/reporter.md: 50 to 105 words per content slide, cap ~125
 NUMBERS_MAX = 4                                    # rules/reporter.md: only the 2 to 4 decisive numbers
 CLAIM_LINKS_MAX = 2                                # rules/reporter.md: at most 1–2 claim links per slide
+EM_DASHES_MAX = 3
+DIVIDER_MIN_SLIDES = 8                             # small starter decks (<8 slides) warn rather than fail on dividers
 MAX_WARNINGS = 25                                  # kept per version in versions.jsonl
 
 SECTION_RE = re.compile(r"<section\b([^>]*)>(.*?)</section\s*>", re.S | re.I)
@@ -34,10 +44,20 @@ SECTION_LABELS = {"main": "Main Story", "method": "Technical Explanations", "pro
                   "upcoming": "Upcoming Work", "appendix": "Appendix"}
 
 _MATH_RE = re.compile(r"\$\$.*?\$\$|\$[^$\n]+\$|\\\(.*?\\\)|\\\[.*?\\\]", re.S)
+_DATE_RE = re.compile(
+    r"\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|"
+    r"Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2}(?:,\s*\d{4})?\b",
+    re.I,
+)
 # Numbers that only name a part of the deck or the project ("Step 2", "Milestone 6", "Criteria 1–3") aren't data.
 _LABEL_RE = re.compile(
     r"\b(?:steps?|milestones?|criteri(?:on|a)|phases?|parts?|pivots?|options?|versions?|slides?|teams?|stages?|"
-    r"rounds?|figures?|fig\.|tables?|sections?|chapters?|levels?)\s+\d+(?:\s*(?:[–—-]|to|and|&)\s*\d+)?\b", re.I)
+    r"rounds?|figures?|fig\.|tables?|sections?|chapters?|levels?|layers?|gates?|pools?|ranks?)\s+\d+"
+    r"(?:\s*(?:[–—-]|to|and|&)\s*\d+)?\b",
+    re.I,
+)
+# Quoted running-example strings (e.g. "The war lasted from 1732 to 17__") carry example years, not data dumps.
+_QUOTED_EXAMPLE_YEAR_RE = re.compile(r'["“][^"”\n]{0,80}\b1[0-9]{3}\b[^"”\n]{0,80}["”]')
 # A number as a reader sees it: 97%, 1,172, 3.01, 4.4×, 3.36M, "17 of 18", "20/20". Digits inside a name (GPT-2,
 # M6, t1, run3) don't count.
 _INT = r"(?:\d{1,3}(?:,\d{3})+|\d+)"
@@ -59,6 +79,111 @@ ID_PATTERNS = [
 ]
 _BLOCK = {"h1", "h2", "h3", "h4", "h5", "h6", "p", "li", "div", "tr", "br", "figcaption", "table", "ul", "ol",
           "blockquote", "pre", "dl", "dt", "dd", "figure", "header", "footer", "article"}
+
+_DEFAULT_ACRONYMS = {
+    "ai", "ml", "nlp", "llm", "llms", "mlp", "mlps", "gpu", "gpus", "cpu", "cpus", "tpu", "api", "cli", "os", "ui", "ux",
+    "html", "css", "svg", "pdf", "png", "jpg", "json", "csv", "tsv", "yaml", "url", "http", "https", "ssh", "pid", "id",
+    "ids", "ram", "vram", "gb", "mb", "kb", "tb", "ms", "sec", "fps", "hz", "khz", "mhz", "ghz", "sd", "se", "ci", "iqr",
+    "roc", "auc", "mse", "mae", "rmse", "kl", "pca", "svd", "sgd", "adam", "relu", "gelu", "rope", "lora", "gpt", "bert",
+    "pytorch", "numpy", "scipy", "huggingface", "qa", "cv", "ok", "vs", "usa", "uk", "eu", "mit",
+}
+_COMMON_CAPS_WORDS = {
+    "in", "of", "to", "on", "at", "by", "or", "as", "is", "it", "no", "so", "if", "an", "we", "up", "do", "be", "go",
+    "the", "and", "for", "not", "but", "all", "are", "was", "now", "new", "one", "two", "why", "how", "what", "who",
+    "ii", "iii", "iv", "vi", "vii", "viii", "ix", "xi", "xii",
+}
+_DEFAULT_HYPHENS = {
+    "held-out", "out-of-distribution", "in-distribution", "in-range", "out-of-range", "full-range", "full-span",
+    "end-to-end", "side-by-side", "step-by-step", "one-by-one", "point-by-point", "byte-for-byte", "head-to-head",
+    "from-scratch", "up-to-date", "out-of-date", "built-in", "opt-in", "opt-out", "plug-in", "stand-in", "read-only",
+    "pre-registered", "pre-registration", "pre-launch", "pre-trained", "post-hoc", "cross-validated", "cross-validation",
+    "low-rank", "high-rank", "full-rank", "single-token", "multi-token", "multi-task", "multi-step", "multi-layer",
+    "multi-round", "multi-seed", "non-linear", "non-trivial", "non-overlapping", "non-interventional", "non-blocking",
+    "non-zero", "real-world", "real-time", "small-scale", "large-scale", "fine-tuned", "fine-tuning", "zero-shot",
+    "few-shot", "one-shot", "one-line", "two-stage", "three-stage", "four-box", "single-file", "two-sided", "one-sided",
+    "left-to-right", "top-down", "bottom-up", "high-level", "low-level", "short-term", "long-term", "near-term",
+    "well-known", "well-tested", "self-contained", "self-deception", "trade-off", "trade-offs", "follow-up", "follow-ups",
+    "subject-verb", "greater-than", "country-capital", "high-to-low", "low-to-high", "lower-confidence", "higher-confidence",
+    "opposite-gender", "same-gender", "object-clause", "decision-margin", "direct-path", "later-layer", "frozen-layer",
+    "frozen-mlp", "random-direction", "answer-copying", "initially-correct", "feed-forward", "plain-language",
+    "plain-words", "title-only", "cold-read", "knife-edge", "rule-fitting", "effect-size", "wording-only",
+    "task-specific", "model-level", "code-level", "claim-pill", "high-value", "near-duplicate", "brand-new",
+    "hard-coded", "sub-goal", "sub-goals", "mid-run", "mid-way", "re-run", "re-analysis", "re-plan", "fail-closed",
+    "single-reviewed", "dual-reviewed", "first-pass", "second-pass", "pure-cpu",
+    "late-start", "early-start", "hand-tuned", "small-data", "dual-engine", "no-change", "nothing-changes",
+    "same-answer", "near-miss", "near-misses", "stress-tested", "many-valued", "single-valued", "os-level",
+}
+_DEFAULT_FILLER = [
+    "here's the thing", "here's what", "here's why", "the uncomfortable truth is", "it turns out", "let me be clear",
+    "the truth is", "i'll say it again", "i'm going to be honest", "full stop", "let that sink in", "make no mistake",
+    "at its core", "it's worth noting", "at the end of the day", "when it comes to", "in a world where", "in today's",
+    "the reality is", "game-changer", "deep dive", "delve into", "delve deeper", "rich tapestry", "testament to",
+    "in this section we'll", "let me walk you through", "plot twist", "spoiler alert",
+    "the implications are significant", "the stakes are high", "the reasons are structural",
+]
+_ANTITHESIS_RE = re.compile(r"\bnot\s+(?:just|only|merely)\s+[^.!?\n]{2,45},\s*but\b", re.I)
+_QUALIFIER_RE = re.compile(
+    r"\b(?:early|initial|preliminary|proposed|contested|open|unverified|unchecked|candidate|pending|diagnostic|"
+    r"hypothesis|hypotheses|awaiting|risk|uncertain|unresolved|could|may|might|needs?|check|under\s+review|"
+    r"not\s+yet|tentative|why|whether|still)\b|\?",
+    re.I,
+)
+_ACRONYM_RE = re.compile(r"\b([A-Z]{2,6})s?\b")
+_HYPHEN_RE = re.compile(r"\b([A-Za-z]{2,}(?:-[A-Za-z]{2,}){1,3})\b")
+_INTRO_ACRONYM_RE = re.compile(r"[A-Za-z][A-Za-z0-9\s–-]{3,65}\(\s*([A-Z][A-Z0-9]{1,6})s?\s*\)")
+
+
+def load_lint_rules() -> dict:
+    """Load editable thresholds, allowed terms/acronyms, and filler phrases from `rules/slides-lint.md`."""
+    cfg_d = {
+        "words_low": WORDS_LOW, "words_high": WORDS_HIGH, "words_cap": WORDS_CAP,
+        "numbers_max": NUMBERS_MAX, "claim_links_max": CLAIM_LINKS_MAX,
+        "em_dashes_max": EM_DASHES_MAX, "divider_min_slides": DIVIDER_MIN_SLIDES,
+        "acronyms": set(_DEFAULT_ACRONYMS),
+        "hyphens": set(_DEFAULT_HYPHENS),
+        "filler": list(_DEFAULT_FILLER),
+    }
+    raw = read_text(rules_dir() / "slides-lint.md")
+    if not raw.strip():
+        return cfg_d
+    raw = re.sub(r"<!--.*?-->", "", raw, flags=re.S)
+    th = heading_body(raw, "Thresholds")
+    for ln in th.splitlines():
+        m = re.match(r"^\s*[-*]\s*([a-z_]+)\s*:\s*(\d+)\s*$", ln.strip(), re.I)
+        if m and m.group(1).lower() in cfg_d:
+            cfg_d[m.group(1).lower()] = int(m.group(2))
+    ac = heading_body(raw, "Allowed acronyms")
+    if ac.strip():
+        parsed_ac = set()
+        for ln in ac.splitlines():
+            s = re.sub(r"^\s*[-*]\s*", "", ln).strip()
+            for tok in re.split(r"[,;]+", s):
+                t = tok.strip().rstrip(".").lower()
+                if t:
+                    parsed_ac.add(t)
+        if parsed_ac:
+            cfg_d["acronyms"] = parsed_ac
+    hy = heading_body(raw, "Allowed hyphenated words")
+    if hy.strip():
+        parsed_hy = set()
+        for ln in hy.splitlines():
+            s = re.sub(r"^\s*[-*]\s*", "", ln).strip()
+            for tok in re.split(r"[,;]+", s):
+                t = tok.strip().lower()
+                if t:
+                    parsed_hy.add(t)
+        if parsed_hy:
+            cfg_d["hyphens"] = parsed_hy
+    fl = heading_body(raw, "Filler phrases")
+    if fl.strip():
+        parsed_fl = []
+        for ln in fl.splitlines():
+            s = re.sub(r"^\s*[-*]\s*", "", ln).strip().strip('"').strip("'").lower()
+            if s:
+                parsed_fl.append(s)
+        if parsed_fl:
+            cfg_d["filler"] = parsed_fl
+    return cfg_d
 
 
 def _attr(attrs: str, name: str) -> str:
@@ -180,7 +305,7 @@ _STEPS_RE = re.compile(r"<div\b[^>]*\bclass\s*=\s*[\"'][^\"']*\bsteps\b[^\"']*[\
 
 
 def parse_slides(deck_html: str) -> list:
-    """The deck's slides: [{n, title, section, kind, title_tag, text parts…}], in order. Titles follow
+    """The deck's slides: [{n, id, title, section, kind, text parts…}], in order. Titles follow
     split_slides() (the first h1/h2, else "Slide N")."""
     out = []
     for i, m in enumerate(SECTION_RE.finditer(str(deck_html or "")), 1):
@@ -218,7 +343,9 @@ def count_words(text: str) -> int:
 
 
 def find_numbers(text: str) -> list:
-    t = _LABEL_RE.sub(" ", _MATH_RE.sub(" ", text))
+    t = _QUOTED_EXAMPLE_YEAR_RE.sub(" ", text)
+    t = _DATE_RE.sub(" ", t)
+    t = _LABEL_RE.sub(" ", _MATH_RE.sub(" ", t))
     return [" ".join(x.split()) for x in _NUM_RE.findall(t)]
 
 
@@ -240,39 +367,254 @@ def _ex(items: list, k: int = 3) -> str:
     return ", ".join(items[:k]) + (f" (+{len(items) - k} more)" if len(items) > k else "")
 
 
-def lint_deck(deck_html: str, storyline: dict = None, diff: dict = None) -> dict:
-    """Warnings for a deck, with counts: {"warnings": [{n, slide, check, detail}], "counts": {...}}. Checks:
-    structure (cover first, a category on every slide, a divider where the category changes, titles present and
-    unique, unique data-slide-id matching storyline when present), words per content slide, numbers per content
-    slide, claim links per slide, internal IDs, and wording-only churn (when diff is provided)."""
-    slides = parse_slides(deck_html)
-    warns, stats = [], []
+def _known_term_sets(rules: dict, glossary=None, storyline: dict = None, story_text: str = "",
+                     extra_terms: str = "") -> tuple:
+    """Build (known_acronyms_lower, known_hyphens_lower) from lint rules, glossary, story.md, OBJECTIVE.md Terms, and storyline."""
+    ac = set(rules["acronyms"]) | set(_COMMON_CAPS_WORDS)
+    hy = set(rules["hyphens"])
+    texts = []
+    if isinstance(glossary, dict):
+        for t in glossary.get("terms") or []:
+            if isinstance(t, dict) and t.get("term"):
+                texts.append(str(t["term"]))
+                texts.append(str(t.get("definition") or ""))
+    elif isinstance(glossary, (list, tuple, set)):
+        for t in glossary:
+            if isinstance(t, dict) and t.get("term"):
+                texts.append(str(t["term"]))
+                texts.append(str(t.get("definition") or ""))
+            elif isinstance(t, str):
+                texts.append(t)
+    if story_text:
+        texts.append(heading_body(story_text, "Terms"))
+    if extra_terms:
+        texts.append(extra_terms)
+    if isinstance(storyline, dict):
+        for c in storyline.get("concepts") or []:
+            if isinstance(c, dict):
+                if c.get("id"):
+                    hy.add(str(c["id"]).strip().lower())
+                if c.get("label"):
+                    texts.append(str(c["label"]))
+    for txt in texts:
+        low = txt.lower()
+        for m in _ACRONYM_RE.findall(txt):
+            ac.add(m.lower())
+        for m in _HYPHEN_RE.findall(low):
+            hy.add(m)
+            hy.add(m.rstrip("s"))
+        # Single-word glossary entries also authorize compound forms containing that exact lowercase phrase
+        clean = low.strip()
+        if "-" in clean and " " not in clean:
+            hy.add(clean)
+    return ac, hy
 
-    def warn(s, check, detail):
-        warns.append({"n": s["n"] if s else 0, "slide": s["title"] if s else "Deck", "check": check, "detail": detail})
+
+def _find_undefined_terms(slides: list, rules: dict, glossary=None, storyline: dict = None, story_text: str = "",
+                          extra_terms: str = "") -> list:
+    """Flag acronyms and hyphenated compounds not in the glossary/rules or taught earlier in the deck.
+    Returns [{n, slide, check: 'terms', level: 'fail'|'warn', detail}]."""
+    known_ac, known_hy = _known_term_sets(rules, glossary=glossary, storyline=storyline, story_text=story_text,
+                                          extra_terms=extra_terms)
+    taught_ac, taught_hy = set(), set()
+    # Concepts taught on each slide in storyline.json
+    sl_teaches = {}
+    if isinstance(storyline, dict):
+        c_labels = {str(c.get("id") or ""): str(c.get("label") or "") for c in (storyline.get("concepts") or []) if isinstance(c, dict)}
+        for idx, s in enumerate(storyline.get("slides") or [], 1):
+            if isinstance(s, dict):
+                sl_teaches[str(s.get("id") or "")] = [c_labels.get(str(x), str(x)) for x in (s.get("teaches") or [])]
+                sl_teaches[idx] = sl_teaches[str(s.get("id") or "")]
+
+    out = []
+    for s in slides:
+        sec = section_key(s["section_raw"])
+        text = _MATH_RE.sub(" ", _visible(s))
+        # Register concepts taught by storyline on this slide
+        for lbl in (sl_teaches.get(s.get("id") or "") or sl_teaches.get(s["n"]) or []):
+            for a in _ACRONYM_RE.findall(lbl):
+                taught_ac.add(a.lower())
+            for h in _HYPHEN_RE.findall(lbl.lower()):
+                taught_hy.add(h)
+        # Register acronyms explicitly introduced with their expansion: "Full Name (FN)"
+        for a in _INTRO_ACRONYM_RE.findall(text):
+            taught_ac.add(a.lower())
+        # Register hyphenated terms explicitly defined in prose ("term: ..." or "term — ..." or "called term")
+        for line in [s["sub"], *s["lines"]]:
+            for hm in re.finditer(r"(?:^|[.;]\s+|called\s+|termed\s+)([A-Za-z]{2,}(?:-[A-Za-z]{2,}){1,3})(?:\s*[:—–]|\s+means\b)", line, re.I):
+                taught_hy.add(hm.group(1).lower())
+
+        if s["kind"] != "content":
+            continue
+        bad = []
+        # Skip ALL-CAPS lines (like section badges) when looking for acronyms
+        for piece in [s["title"], s["sub"], *s["lines"]]:
+            if not piece or piece.isupper():
+                continue
+            for a in _ACRONYM_RE.findall(piece):
+                al = a.lower()
+                if al in known_ac or al in taught_ac or re.fullmatch(r"m\d+", al):
+                    continue
+                if a not in bad:
+                    bad.append(a)
+        for h in _HYPHEN_RE.findall(text):
+            hl = h.lower()
+            if hl in known_hy or hl in taught_hy or hl.rstrip("s") in known_hy or hl.rstrip("s") in taught_hy:
+                continue
+            # Ignore proper-name hyphenations like "GPT-2" (already excluded by alpha-only regex) or "Author-Year"
+            parts = hl.split("-")
+            # Ignore standard English prefix hyphenations (non-, pre-, post-, multi-, ...) and productive plain suffixes (-free, -only, -based, -valued, -level)
+            if parts[0] in ("non", "pre", "post", "multi", "anti", "self", "sub", "semi", "counter", "inter", "intra",
+                            "over", "under", "cross", "well", "half", "zero", "one", "two", "three", "four", "five", "six",
+                            "single", "double", "mid", "un", "de", "co", "re"):
+                continue
+            orig_parts = h.split("-")
+            if len(parts) == 2 and parts[1] in ("free", "only", "based", "valued", "level"):
+                if not orig_parts[0].isupper() or parts[0] in known_ac or parts[0] in taught_ac:
+                    continue
+            if h not in bad:
+                bad.append(h)
+        if bad:
+            lvl = "fail" if sec in ("main", "method") else "warn"
+            out.append({
+                "n": s["n"], "slide": s["title"], "check": "terms", "level": lvl,
+                "detail": f"Undefined acronym or coined compound (define, replace with plain words, or add to glossary): {_ex(bad, 4)}.",
+            })
+    return out
+
+
+def _find_firmness_warnings(slides: list, storyline: dict, rv: dict) -> list:
+    """Warn when a slide outside Upcoming/Appendix states a proposed or contested claim without qualification."""
+    if not slides or not isinstance(rv, dict) or not rv.get("on"):
+        return []
+    claims = rv.get("claims") or {}
+    findings = rv.get("findings") or {}
+    sl_by_id = {}
+    if isinstance(storyline, dict):
+        for s in storyline.get("slides") or []:
+            if isinstance(s, dict) and s.get("id"):
+                sl_by_id[str(s["id"]).strip().lower()] = s
+    out = []
+    for s in slides:
+        if s["kind"] != "content":
+            continue
+        sec = section_key(s["section_raw"])
+        if sec in ("upcoming", "appendix"):
+            continue
+        sl_e = sl_by_id.get(s.get("id") or "")
+        refs = list((sl_e or {}).get("evidence") or [])
+        for lnk in s.get("links") or []:
+            if lnk.startswith("claim-"):
+                refs.append("claim:" + lnk[len("claim-"):])
+        if not refs:
+            continue
+        statuses = set()
+        for ref in refs:
+            rs = str(ref or "").strip()
+            if rs.startswith("finding:"):
+                f = findings.get(rs.split(":", 1)[1].strip())
+                if f:
+                    for cid in f.get("claims") or []:
+                        if cid in claims and claims[cid].get("status") != "retracted":
+                            statuses.add(str(claims[cid].get("status") or "proposed"))
+            elif rs.startswith("claim:"):
+                c = claims.get(rs.split(":", 1)[1].strip())
+                if c and c.get("status") != "retracted":
+                    statuses.add(str(c.get("status") or "proposed"))
+        if statuses and "supported" not in statuses and statuses <= {"proposed", "contested"}:
+            head_and_sub = f"{s['title']} {s['sub']}"
+            if not _QUALIFIER_RE.search(head_and_sub):
+                st_lbl = "/".join(sorted(statuses))
+                out.append({
+                    "n": s["n"], "slide": s["title"], "check": "firmness", "level": "warn",
+                    "detail": f"Headline rests only on {st_lbl} claim(s) without a qualifier (e.g., 'early', 'contested', 'open').",
+                })
+    return out
+
+
+def _find_filler_warnings(slides: list, rules: dict) -> list:
+    """Warn on AI-tell phrases, 'not just X, but Y' crutches, and heavy em-dash overuse."""
+    phrases = rules.get("filler") or []
+    em_max = int(rules.get("em_dashes_max") or EM_DASHES_MAX)
+    out = []
+    for s in slides:
+        if s["kind"] != "content":
+            continue
+        text = _visible(s)
+        low = text.lower()
+        hits = []
+        for ph in phrases:
+            if ph and re.search(rf"(?<!\w){re.escape(ph)}(?!\w)", low):
+                hits.append(f'"{ph}"')
+        if _ANTITHESIS_RE.search(text):
+            hits.append('"not just X, but Y" pattern')
+        em_cnt = text.count("—")
+        if em_cnt >= em_max:
+            hits.append(f"{em_cnt} em dashes")
+        if hits:
+            out.append({
+                "n": s["n"], "slide": s["title"], "check": "filler", "level": "warn",
+                "detail": f"Filler or AI-tell phrasing to tighten: {_ex(hits, 3)}.",
+            })
+    return out
+
+
+def lint_deck(
+    deck_html: str,
+    storyline: dict = None,
+    diff: dict = None,
+    rv: dict = None,
+    glossary=None,
+    results: list = None,
+    story_text: str = "",
+    extra_terms: str = "",
+) -> dict:
+    """Checks on a deck, with severity (`fail` vs `warn`) and counts:
+    `{"v": 2, "counts": {...}, "failures": [...], "warnings": [...], "total": N}`
+    (`warnings` holds all items sorted failures-first for backward compatibility; `failures` holds blocking items)."""
+    from .slides_story import concept_order_problems, trace_numbers
+
+    rules = load_lint_rules()
+    w_low, w_high, w_cap = rules["words_low"], rules["words_high"], rules["words_cap"]
+    n_max, c_max, div_min = rules["numbers_max"], rules["claim_links_max"], rules["divider_min_slides"]
+
+    slides = parse_slides(deck_html)
+    items, stats = [], []
+
+    def add(s, check: str, detail: str, level: str = "warn"):
+        items.append({
+            "n": s["n"] if s else 0,
+            "slide": s["title"] if s else "Deck",
+            "check": check,
+            "level": level,
+            "detail": detail,
+        })
 
     if not slides:
-        warn(None, "structure", "The deck has no <section> slides.")
+        add(None, "structure", "The deck has no <section> slides.", "fail")
     elif slides[0]["kind"] != "cover":
-        warn(slides[0], "structure", "The first slide isn't the cover (class \"slide cover\").")
+        add(slides[0], "structure", "The first slide isn't the cover (class \"slide cover\").", "fail")
+
+    strict_dividers = len(slides) >= div_min or any(s["kind"] == "divider" for s in slides)
     titles, seen_sids, prev = {}, {}, ""
     for s in slides:
         key = section_key(s["section_raw"])
         if not key:
-            warn(s, "structure", "No category (data-section).")
+            add(s, "structure", "No category (data-section).", "fail")
         elif prev and key != prev and s["kind"] != "divider":
-            warn(s, "structure", f"The category changes to {section_label(s['section_raw'])} without a divider slide.")
+            add(s, "structure", f"The category changes to {section_label(s['section_raw'])} without a divider slide.",
+                "fail" if strict_dividers else "warn")
         prev = key or prev
         if s.get("id"):
             if s["id"] in seen_sids:
-                warn(s, "structure", f"Duplicate slide id '{s['id']}' (same as slide {seen_sids[s['id']]}).")
+                add(s, "structure", f"Duplicate slide id '{s['id']}' (same as slide {seen_sids[s['id']]}).", "fail")
             else:
                 seen_sids[s["id"]] = s["n"]
         if s["kind"] == "content":
             if not s["has_title"]:
-                warn(s, "structure", "No <h2> title.")
+                add(s, "structure", "No <h2> title.", "fail")
             elif s["title"] in titles:
-                warn(s, "structure", f"Same title as slide {titles[s['title']]}: each slide needs a distinct title.")
+                add(s, "structure", f"Same title as slide {titles[s['title']]}: each slide needs a distinct title.", "fail")
             titles.setdefault(s["title"], s["n"])
         text = _visible(s)
         words, nums = count_words(" ".join([text, *s["steps"]])), find_numbers(text)
@@ -280,55 +622,78 @@ def lint_deck(deck_html: str, storyline: dict = None, diff: dict = None) -> dict
         stats.append({"words": words, "numbers": len(nums), "kind": s["kind"]})
         if s["kind"] == "content":
             drawn = bool(s["labels"] or s["images"])
-            if words > WORDS_CAP:
-                warn(s, "words", f"{words} words, over the {WORDS_CAP}-word cap: split it into two slides.")
-            elif words > WORDS_HIGH:
-                warn(s, "words", f"{words} words (aim for {WORDS_LOW}–{WORDS_HIGH}).")
-            elif words < WORDS_LOW and not drawn:
-                warn(s, "words", f"Only {words} words and no drawing or figure (aim for {WORDS_LOW}–{WORDS_HIGH}).")
-            if len(nums) > NUMBERS_MAX:
-                warn(s, "numbers", f"{len(nums)} numbers (keep the 2–4 decisive ones, each with its baseline): "
-                                   f"{_ex(nums, 5)}.")
-        if s["claim_links"] > CLAIM_LINKS_MAX:
-            warn(s, "claims", f"{s['claim_links']} claim links (at most {CLAIM_LINKS_MAX}; the Explorer holds the rest).")
+            if words > w_cap:
+                add(s, "words", f"{words} words, over the {w_cap}-word cap: split it into two slides.", "fail")
+            elif words > w_high:
+                add(s, "words", f"{words} words (aim for {w_low}–{w_high}).", "warn")
+            elif words < w_low and not drawn:
+                add(s, "words", f"Only {words} words and no drawing or figure (aim for {w_low}–{w_high}).", "warn")
+            if len(nums) > n_max:
+                num_lvl = "fail" if key in ("main", "method") else "warn"
+                add(s, "numbers", f"{len(nums)} numbers (keep the 2–4 decisive ones, each with its baseline): "
+                    f"{_ex(nums, 5)}.", num_lvl)
+        if s["claim_links"] > c_max:
+            add(s, "claims", f"{s['claim_links']} claim links (at most {c_max}; the Explorer holds the rest).", "warn")
         if ids:
-            warn(s, "ids", "Internal names a reader won't know: " + _ex([f"{x} ({k})" for k, x in ids]) + ".")
+            add(s, "ids", "Internal names a reader won't know: " + _ex([f"{x} ({k})" for k, x in ids]) + ".", "fail")
 
-    if isinstance(storyline, dict) and storyline.get("slides") and any(s.get("id") for s in slides):
-        want_ids = [str(x.get("id") or "").strip().lower() for x in storyline["slides"] if isinstance(x, dict) and x.get("id")]
-        have_ids = {s["id"] for s in slides if s.get("id")}
-        missing = [x for x in want_ids if x not in have_ids]
-        if missing:
-            warn(None, "structure", f"Slide id(s) from storyline.json missing in HTML: {_ex(missing, 4)}.")
+    # Storyline id alignment + concept teaching order
+    if isinstance(storyline, dict) and storyline.get("slides"):
+        if any(s.get("id") for s in slides):
+            want_ids = [str(x.get("id") or "").strip().lower() for x in storyline["slides"] if isinstance(x, dict) and x.get("id")]
+            have_ids = {s["id"] for s in slides if s.get("id")}
+            missing = [x for x in want_ids if x not in have_ids]
+            if missing:
+                add(None, "structure", f"Slide id(s) from storyline.json missing in HTML: {_ex(missing, 4)}.", "fail")
+        for prob in concept_order_problems(storyline):
+            add(None, "teaching", prob, "fail")
+
+    # Phase 3 checks: undefined terms, untraced numbers, status firmness, filler/AI tells
+    items.extend(_find_undefined_terms(slides, rules, glossary=glossary, storyline=storyline, story_text=story_text,
+                                       extra_terms=extra_terms))
+    if rv is not None:
+        items.extend(trace_numbers(slides, storyline, rv, results=results))
+        items.extend(_find_firmness_warnings(slides, storyline, rv))
+    items.extend(_find_filler_warnings(slides, rules))
+
+    # Wording-only churn check
     if isinstance(diff, dict):
         all_ch = diff.get("changes") or []
         edited = [c for c in all_ch if c.get("kind") in ("belief", "evidence", "wording")]
         wording = [c for c in edited if c.get("kind") == "wording"]
         if len(edited) >= 3 and len(wording) * 3 > len(edited):
-            warn(None, "churn", f"{len(wording)} of {len(edited)} changed slides were wording-only edits; leave unchanged slides untouched.")
+            add(None, "churn", f"{len(wording)} of {len(edited)} changed slides were wording-only edits; leave unchanged slides untouched.", "warn")
 
     content = [x for x in stats if x["kind"] == "content"]
-    per = {c: len({w["n"] for w in warns if w["check"] == c}) for c in ("structure", "words", "numbers", "claims", "ids", "churn")}
+    checks_all = ("structure", "ids", "teaching", "terms", "numbers", "words", "claims", "untraced", "firmness", "filler", "churn")
+    per = {c: len({w["n"] for w in items if w["check"] == c}) for c in checks_all}
+    failures = [w for w in items if w.get("level") == "fail"]
     counts = {
         "slides": len(slides), "content": len(content),
+        "failures": len(failures),
         "over_numbers": per["numbers"], "words": per["words"],
-        "over_cap": sum(1 for x in content if x["words"] > WORDS_CAP),
-        "ids": per["ids"], "claims": per["claims"], "churn": len([w for w in warns if w["check"] == "churn"]),
-        "structure": len([w for w in warns if w["check"] == "structure"]),
+        "over_cap": sum(1 for x in content if x["words"] > w_cap),
+        "ids": per["ids"], "claims": per["claims"],
+        "terms": per["terms"], "teaching": len([w for w in items if w["check"] == "teaching"]),
+        "untraced": per["untraced"], "firmness": per["firmness"], "filler": per["filler"],
+        "churn": len([w for w in items if w["check"] == "churn"]),
+        "structure": len([w for w in items if w["check"] == "structure"]),
         "median_words": round(statistics.median([x["words"] for x in content])) if content else 0,
         "median_numbers": round(statistics.median([x["numbers"] for x in content])) if content else 0,
         "max_numbers": max([x["numbers"] for x in content] or [0]),
     }
-    order = {"structure": 0, "ids": 1, "numbers": 2, "words": 3, "claims": 4, "churn": 5}
-    warns.sort(key=lambda w: (order.get(w["check"], 9), w["n"]))
-    return {"v": 1, "counts": counts, "warnings": warns, "total": len(warns)}
+    order = {"structure": 0, "ids": 1, "teaching": 2, "terms": 3, "numbers": 4, "words": 5, "firmness": 6,
+             "untraced": 7, "claims": 8, "filler": 9, "churn": 10}
+    items.sort(key=lambda w: (0 if w.get("level") == "fail" else 1, order.get(w["check"], 99), w["n"]))
+    failures = [w for w in items if w.get("level") == "fail"]
+    return {"v": 2, "counts": counts, "failures": failures, "warnings": items, "total": len(items)}
 
 
 def compact_lint(lint: dict) -> dict:
     """What a version's line in versions.jsonl keeps: the counts and the first warnings."""
     if not isinstance(lint, dict):
         return {}
-    return {"v": lint.get("v", 1), "counts": lint.get("counts") or {}, "total": lint.get("total", 0),
+    return {"v": lint.get("v", 2), "counts": lint.get("counts") or {}, "total": lint.get("total", 0),
             "summary": lint_summary(lint),
             "warnings": [dict(w, detail=str(w.get("detail", ""))[:220]) for w in (lint.get("warnings") or [])][:MAX_WARNINGS]}
 
@@ -342,38 +707,57 @@ def lint_summary(lint: dict) -> str:
         if n:
             parts.append(f"{n} {one if n == 1 else many}")
     add(c.get("structure"), "structure problem", "structure problems")
+    add(c.get("teaching"), "teaching-order issue", "teaching-order issues")
     add(c.get("ids"), "slide with internal names", "slides with internal names")
+    add(c.get("terms"), "slide with undefined terms", "slides with undefined terms")
     add(c.get("over_numbers"), f"slide with more than {NUMBERS_MAX} numbers", f"slides with more than {NUMBERS_MAX} numbers")
     add(c.get("over_cap"), f"slide over {WORDS_CAP} words", f"slides over {WORDS_CAP} words")
+    add(c.get("firmness"), "slide overstating a proposed/contested claim", "slides overstating proposed/contested claims")
+    add(c.get("untraced"), "slide with untraced numbers", "slides with untraced numbers")
     add(c.get("claims"), "slide with too many claim links", "slides with too many claim links")
+    add(c.get("filler"), "slide with filler phrasing", "slides with filler phrasing")
     return " · ".join(parts)
 
 
-def format_lint_feedback(lint: dict, heading: str = "## Automatic checks on the deck", limit: int = 12) -> str:
-    """The warnings as a short list for the reporter (or the reviewer). '' when there are none."""
-    ws = (lint or {}).get("warnings") or []
+def format_lint_feedback(lint: dict, heading: str = "## Automatic checks on the deck", limit: int = 12,
+                         only_failures: bool = False) -> str:
+    """The checks as a short list for the reporter (or the reviewer). '' when there are none."""
+    ws = (lint or {}).get("failures" if only_failures else "warnings") or []
     if not ws:
         return ""
-    L = [heading,
-         "Code checked the deck against rules you already have (words and decisive numbers per slide, claim links, "
-         "internal names, categories and dividers). These are warnings: fix them where the fix makes the slide "
-         "clearer, and never add or split slides just to meet a count.", ""]
+    intro = ("Fix these blocking issues before review:" if only_failures else
+             "Code checked the deck against rules you already have (structure, teaching order, undefined terms, "
+             "words and decisive numbers per slide, claim links, internal names, and filler). Fix every blocking "
+             "item (`[fix]`), and address warnings where the fix makes the slide clearer.")
+    L = [heading, intro, ""]
     for w in ws[:limit]:
         where = f"Slide {w['n']} “{w['slide']}”" if w.get("n") else "Deck"
-        L.append(f"- **{where}:** {w['detail']}")
+        tag = "[fix] " if w.get("level") == "fail" else ""
+        L.append(f"- {tag}**{where}:** {w['detail']}")
     if len(ws) > limit:
         L.append(f"- …and {len(ws) - limit} more of the same kinds.")
     return "\n".join(L)
 
 
+def deck_headlines(deck_html: str) -> str:
+    """Numbered list of slide headlines only, for the cold reader's title-only test."""
+    slides = parse_slides(deck_html)
+    L = []
+    for s in slides:
+        sec = section_label(s["section_raw"]) or "Other"
+        L.append(f"{s['n']}. [{sec} · {s['kind']}] {s['title']}")
+    return "\n".join(L)
+
+
 def deck_text(deck_html: str) -> str:
     """The deck as text, slide by slide: number, category, kind, title, subtitle, body lines, drawing labels,
-    images and a count of claim links. The reviewer reads this instead of the HTML."""
+    images and a count of claim links. The cold reader and reviewer read this instead of raw HTML."""
     slides = parse_slides(deck_html)
     L = []
     for s in slides:
         sec = section_label(s["section_raw"]) or "no category"
-        L.append(f"--- Slide {s['n']} of {len(slides)} · {sec} · {s['kind']} ---")
+        sid_txt = f" · id={s['id']}" if s.get("id") else ""
+        L.append(f"--- Slide {s['n']} of {len(slides)} · {sec} · {s['kind']}{sid_txt} ---")
         L.append(f"Title: {s['title']}" if s["has_title"] else "Title: (none)")
         if s["sub"]:
             L.append(f"Subtitle: {s['sub']}")
@@ -387,3 +771,20 @@ def deck_text(deck_html: str) -> str:
             L.append(f"[{s['claim_links']} claim link{'s' if s['claim_links'] != 1 else ''}]")
         L.append("")
     return "\n".join(L).strip() + "\n" if L else ""
+
+
+def lint_repo_deck(repo: Path, deck_html: str, storyline: dict = None, diff: dict = None) -> dict:
+    """Convenience helper running full `lint_deck()` with the project's record, glossary, results, OBJECTIVE Terms, and story.md."""
+    from .glossary import glossary_view
+    from .record import record_view
+    from .slides_story import read_story
+    from .util import Paths, jsonl_dicts
+
+    root = Path(repo)
+    p = Paths(root)
+    rv = record_view(root)
+    gloss = glossary_view(root)
+    results = jsonl_dicts(p.results)
+    obj_terms = heading_body(read_text(p.objective), "Terms")
+    return lint_deck(deck_html, storyline=storyline, diff=diff, rv=rv, glossary=gloss, results=results,
+                     story_text=read_story(root), extra_terms=obj_terms)

@@ -119,6 +119,7 @@ from sloop.record import (  # noqa: E402, F401
 from sloop.slides_feed import (  # noqa: E402, F401
     SLIDES_REWRITES,
     briefing_since,
+    cold_read_slides_deck,
     export_slides_html,
     extract_slides_html,
     feed_view,
@@ -141,10 +142,13 @@ from sloop.slides_feed import (  # noqa: E402, F401
 )
 from sloop.slides_lint import (  # noqa: E402, F401
     compact_lint,
+    deck_headlines,
     deck_text,
     format_lint_feedback,
     lint_deck,
+    lint_repo_deck,
     lint_summary,
+    load_lint_rules,
     parse_slides,
 )
 from sloop.slides_story import (  # noqa: E402, F401
@@ -166,6 +170,7 @@ from sloop.slides_story import (  # noqa: E402, F401
     storyline_file,
     storyline_structure_changed,
     storyline_summary_text,
+    trace_numbers,
     write_story,
 )
 from sloop.util import (  # noqa: E402, F401
