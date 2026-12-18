@@ -572,6 +572,26 @@ def unit(code: Path) -> None:
         (vtmp / "scores.csv").write_text("seed,acc\n1,0.91\n2,0.93\n3,0.95\n")
         check(H.sources_stale(vtmp, snap), "sources_stale detects updated source data")
 
+        # DataViz runtime file-access audit, hard allowlist blocking, comparability audit & plain-language lint
+        (vtmp / "older.csv").write_text("seed,acc\n1,0.42\n")
+        pl_aud, opened_aud, blocked_aud, err_aud = H.run_extract_script_audited(
+            vtmp,
+            "import json\n"
+            "a = open('scores.csv').read(); b = open('older.csv').read()\n"
+            "print(json.dumps({'mode':'plotly','data':[{'x':[1],'y':[len(a)+len(b)]}]}))\n",
+        )
+        check(not err_aud and pl_aud and "scores.csv" in opened_aud and "older.csv" in opened_aud and not blocked_aud,
+              f"run_extract_script_audited records every repo data file actually opened at runtime ({opened_aud})")
+        pl_blk, opened_blk, blocked_blk, err_blk = H.run_extract_script_audited(
+            vtmp,
+            "import json\n"
+            "a = open('scores.csv').read(); b = open('older.csv').read()\n"
+            "print(json.dumps({'mode':'plotly','data':[{'x':[1],'y':[1]}]}))\n",
+            allowed_files=["scores.csv"],
+        )
+        check(pl_blk is None and bool(err_blk) and "older.csv" in blocked_blk and "DataViz source scope blocked" in err_blk,
+              f"run_extract_script_audited hard-blocks unapproved data files via sys.addaudithook ({blocked_blk}, {err_blk})")
+
         # Code tab unit checks: file tree, secret/traversal blocking, commit hunk line ranges, claim/experiment context
         (vtmp / "src").mkdir()
         (vtmp / "src" / "eval.py").write_text("def run():\n    return 0.91\n")
@@ -584,11 +604,54 @@ def unit(code: Path) -> None:
         (vtmp / ".herdr-loop" / "results.jsonl").write_text(
             json.dumps({"id": "exp-eval", "milestone": "M1", "commit": sha1, "command": "python3 src/eval.py --seed 1",
                         "metrics": {"acc": 0.91}, "artifacts": ["scores.csv"]}) + "\n"
+            + json.dumps({"id": "exp-old", "milestone": "M0", "commit": sha1, "metrics": {"acc": 0.42},
+                          "artifacts": ["older.csv"]}) + "\n"
         )
         (vtmp / "research" / "claims.jsonl").write_text(
             json.dumps({"id": "eval-works", "milestone": "M1", "status": "supported", "statement": "Eval hits 91%.",
                         "evidence": [{"kind": "result", "ref": "exp-eval"}], "history": []}) + "\n"
+            + json.dumps({"id": "old-retracted", "milestone": "M0", "status": "retracted", "statement": "Old broken run.",
+                          "evidence": [{"kind": "result", "ref": "exp-old"}], "history": []}) + "\n"
         )
+        vcat = H.viz_data_catalog(vtmp)
+        exp_by_id = {e["id"]: e for e in vcat["experiments"]}
+        check("exp-eval" in exp_by_id and exp_by_id["exp-eval"]["status"] == "supported"
+              and "exp-old" in exp_by_id and exp_by_id["exp-old"]["retracted"] is True,
+              f"viz_data_catalog classifies supported vs retracted experiments and links artifacts ({exp_by_id})")
+        prov_bad = H.audit_viz_provenance(
+            vtmp,
+            {"title": "Mix", "kind": "data", "sources": ["scores.csv"],
+             "series": [{"name": "Current", "experiments": ["exp-eval"], "files": ["scores.csv"], "milestone": "M1"},
+                        {"name": "Backfill", "experiments": ["exp-old"], "files": ["older.csv"], "milestone": "M0"}]},
+            {}, ["scores.csv", "older.csv"], {"mode": "strict"}, prompt="Compare current tasks", catalog=vcat,
+        )
+        check(prov_bad["integrity"] == "warning" and len(prov_bad["strict_failures"]) >= 2
+              and any("retracted" in w.lower() for w in prov_bad["warnings"])
+              and any("multiple milestones" in w.lower() for w in prov_bad["warnings"]),
+              f"audit_viz_provenance flags retracted and cross-milestone backfilling in strict mode ({prov_bad['warnings']})")
+        prov_omit = H.audit_viz_provenance(
+            vtmp,
+            {"title": "Clean", "kind": "data", "sources": ["scores.csv"],
+             "series": [{"name": "Current", "experiments": ["exp-eval"], "files": ["scores.csv"], "milestone": "M1"}],
+             "omitted": [{"item": "Older baseline", "reason": "No comparable run under the current protocol."}]},
+            {}, ["scores.csv"], {"mode": "strict"}, prompt="Compare current tasks", catalog=vcat,
+        )
+        check(prov_omit["integrity"] == "omitted" and not prov_omit["warnings"] and len(prov_omit["omitted"]) == 1,
+              f"audit_viz_provenance marks honest omission without warnings ({prov_omit})")
+        vl_bad = H.lint_viz_text(
+            vtmp,
+            {"title": "Results for exp-eval-v3 on D003", "caption": "Read scores.csv for mlp_delta_tol.", "how_to_read": ""},
+            {"data": [{"name": "raw_metric_val"}], "layout": {"yaxis": {"title": "mlp_delta_tol"}}},
+        )
+        vl_ok = H.lint_viz_text(
+            vtmp,
+            {"title": "Held-out accuracy clears the 85% target",
+             "caption": "Current evaluation runs reach 91% held-out accuracy, clearing the 85% bar.",
+             "how_to_read": "Each bar shows held-out accuracy for one evaluation run; the dashed line marks the 85% target."},
+            {"data": [{"name": "Held-out accuracy"}], "layout": {"yaxis": {"title": "Held-out accuracy (%)"}}},
+        )
+        check(len(vl_bad["failures"]) >= 3 and not vl_ok["failures"],
+              f"lint_viz_text blocks snake_case/paths/IDs/missing how_to_read and passes plain chart text ({vl_bad['failures']}, {vl_ok})")
         tr = H.code_tree(vtmp)
         tpaths = [f["path"] for f in tr["files"]]
         check("src/eval.py" in tpaths and ".env" not in tpaths and ".herdr-loop/results.jsonl" not in tpaths,

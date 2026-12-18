@@ -250,21 +250,28 @@ from sloop.glossary import (  # noqa: E402, F401
     merge_glossary_terms,
 )
 from sloop.viz import (  # noqa: E402, F401
+    audit_viz_provenance,
     create_viz_job,
     delete_viz,
     inspect_reference,
+    lint_viz_text,
+    normalize_viz_scope,
     parse_viz_response,
     peek_file_schema,
     render_viz_frame_html,
     rerun_viz_data,
+    resolve_allowed_files,
     run_extract_script,
+    run_extract_script_audited,
     run_viz_job,
     sources_stale,
     starter_suggestions,
+    viz_data_catalog,
     viz_dir,
     viz_index_file,
     viz_item_view,
     viz_list_view,
+    viz_progress,
 )
 from sloop.storage import (  # noqa: E402, F401
     check_volume_free,
@@ -319,10 +326,10 @@ __all__ = [
     "clear_plain_job", "generate_plain", "is_plain_busy", "lint_plain_piece", "lint_plain_text", "lint_request_text",
     "plain_busy_file", "plain_job_file", "plain_models", "plain_progress_pct", "plain_view", "read_live_plain_settings",
     "resumable_plain_job", "rewrite_request_plain", "strip_status_prefix",
-    "create_viz_job", "delete_viz", "inspect_reference",
-    "parse_viz_response", "peek_file_schema", "render_viz_frame_html", "rerun_viz_data", "run_extract_script",
-    "run_viz_job", "sources_stale", "starter_suggestions", "viz_dir", "viz_index_file", "viz_item_view",
-    "viz_list_view",
+    "audit_viz_provenance", "create_viz_job", "delete_viz", "inspect_reference", "lint_viz_text", "normalize_viz_scope",
+    "parse_viz_response", "peek_file_schema", "render_viz_frame_html", "rerun_viz_data", "resolve_allowed_files",
+    "run_extract_script", "run_extract_script_audited", "run_viz_job", "sources_stale", "starter_suggestions",
+    "viz_data_catalog", "viz_dir", "viz_index_file", "viz_item_view", "viz_list_view", "viz_progress",
 ]
 
 for _k in dir(_config):

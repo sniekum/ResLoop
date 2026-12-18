@@ -351,9 +351,14 @@ if "# Explain term" in prompt:
     else:
         print(json.dumps({"conversation_id": sid, "status": "SUCCESS", "response": reply}))
     sys.exit(0)
-if "# Sloop DataViz" in prompt or "## Refinement requested by the researcher" in prompt:
+if "# Sloop DataViz" in prompt or "## Refinement requested by the researcher" in prompt or "Before showing this visualization to the researcher, fix these automatic check issues:" in prompt:
     with open(fd / "viz-calls.jsonl", "a") as f:
-        f.write(json.dumps({"kind": kind, "model": model_arg, "effort": effort_arg, "session": session, "cwd": os.getcwd(), "refine": "## Refinement requested" in prompt}) + "\n")
+        f.write(json.dumps({
+            "kind": kind, "model": model_arg, "effort": effort_arg, "session": session, "cwd": os.getcwd(),
+            "refine": "## Refinement requested" in prompt,
+            "repair": "fix these automatic check issues:" in prompt,
+            "scope_selected": "Only selected sources" in prompt,
+        }) + "\n")
     sid = session or str(uuid.uuid4())
     user_part = prompt.split("## Visualization request", 1)[-1].split("## Refinement requested", 1)[-1].lower()
     if "conceptual" in user_part or "explainer" in user_part:
@@ -361,7 +366,9 @@ if "# Sloop DataViz" in prompt or "## Refinement requested by the researcher" in
             "```viz-meta\n"
             + json.dumps({
                 "title": f"Direct vs. MLP path explainer ({kind})",
-                "caption": "Interactive conceptual walkthrough showing how lower confidence amplifies direct-path flips.",
+                "caption": "Lower starting confidence amplifies direct-path flips when later MLP layers are held fixed.",
+                "how_to_read": "Drag the confidence slider to compare how strongly the direct path shifts the answer.",
+                "caveats": "Illustrative diagram using synthetic values rather than measured runs.",
                 "kind": "explainer",
                 "sources": [],
                 "milestone": "M1",
@@ -386,11 +393,28 @@ if "# Sloop DataViz" in prompt or "## Refinement requested by the researcher" in
         )
     else:
         is_ref = "## Refinement requested" in prompt
-        title = "Experiment accuracy comparison (refined)" if is_ref else "Experiment accuracy comparison"
+        want_omit = "missing comparable" in user_part
+        title = (
+            "Experiment accuracy comparison (refined)" if is_ref
+            else "Current M1 accuracy with incomplete comparison omitted" if want_omit
+            else "Experiment accuracy comparison"
+        )
         caption = (
-            "Refined log-scale view of measured experiment accuracies from results.jsonl."
+            "Log-scale view of measured experiment accuracies against the 85% target bar."
             if is_ref else
-            "Measured accuracy across experiments recorded in .herdr-loop/results.jsonl against the 0.85 reference bar."
+            "Only comparable M1 runs are plotted; the unfinished follow-up task is omitted rather than backfilled from older runs."
+            if want_omit else
+            "Measured accuracy across current M1 experiments clears the 85% reference bar."
+        )
+        how_to_read = (
+            "Each bar shows held-out accuracy on a logarithmic vertical scale across current runs."
+            if is_ref else
+            "Each bar shows held-out accuracy for one recorded run; higher bars indicate stronger accuracy."
+        )
+        caveats = (
+            "The follow-up ablation was omitted because no comparable current measurement exists yet."
+            if want_omit else
+            "Reflects recorded runs in the active milestone only."
         )
         ytype = "log" if is_ref else "linear"
         extract_code = (
@@ -412,8 +436,8 @@ if "# Sloop DataViz" in prompt or "## Refinement requested by the researcher" in
             "        rows.append({'experiment': xs[-1], 'accuracy': ys[-1], 'milestone': d.get('milestone') or ''})\n"
             "print(json.dumps({\n"
             "    'mode': 'plotly',\n"
-            "    'data': [{'type': 'bar', 'x': xs, 'y': ys, 'name': 'Observed accuracy'}],\n"
-            f"    'layout': {{'yaxis': {{'title': 'Accuracy', 'type': {ytype!r}}}, 'xaxis': {{'title': 'Experiment'}}}},\n"
+            "    'data': [{'type': 'bar', 'x': xs, 'y': ys, 'name': 'Held-out accuracy'}],\n"
+            f"    'layout': {{'yaxis': {{'title': 'Held-out accuracy', 'type': {ytype!r}}}, 'xaxis': {{'title': 'Evaluation run'}}}},\n"
             "    'table': rows,\n"
             "}))\n"
         )
@@ -422,9 +446,30 @@ if "# Sloop DataViz" in prompt or "## Refinement requested by the researcher" in
             + json.dumps({
                 "title": title,
                 "caption": caption,
+                "how_to_read": how_to_read,
+                "caveats": caveats,
                 "kind": "data",
                 "sources": [".herdr-loop/results.jsonl"],
                 "milestone": "M1",
+                "series": [
+                    {
+                        "name": "Held-out accuracy",
+                        "experiments": ["exp-1"],
+                        "files": [".herdr-loop/results.jsonl"],
+                        "milestone": "M1",
+                        "date": "2026-12-18",
+                        "n": 2,
+                        "comparable_group": "m1-eval",
+                        "note": "Recorded M1 runs under the same evaluation protocol",
+                    }
+                ],
+                "omitted": [
+                    {
+                        "item": "Unfinished follow-up ablation",
+                        "reason": "No comparable run under the current protocol exists yet.",
+                    }
+                ] if want_omit else [],
+                "comparability": {"all_comparable": True, "caveat": ""},
             })
             + "\n```\n\n"
             + "```viz-extract\n"

@@ -1180,6 +1180,7 @@ def snapshot_data(repo: Path) -> tuple:
         s["busy"] = None
         s["last_error"] = ""
     viz, items, frames = H.viz_list_view(repo, set()), {}, {}
+    viz.pop("catalog", None)
     for it in viz.get("items") or []:
         try:
             d0 = H.viz_item_view(repo, it["id"], 0, set())
@@ -1903,7 +1904,8 @@ def viz_post(repo: Path, body: dict) -> dict:
     if op in ("create", "refine"):
         prompt = str(body.get("prompt") or "").strip()
         ref = body.get("ref") if isinstance(body.get("ref"), dict) else None
-        item, chosen, err = H.create_viz_job(repo, prompt, ref=ref, vid=vid, mode=op)
+        scope = body.get("scope") if isinstance(body.get("scope"), dict) else None
+        item, chosen, err = H.create_viz_job(repo, prompt, ref=ref, vid=vid, mode=op, scope=scope)
         if err or not item:
             return {"ok": False, "msg": err or "Couldn't start visualization."}
         rkey = key_prefix + item["id"]
@@ -2098,9 +2100,11 @@ def make_handler(conf: dict):
                     return self._send(200, f.read_bytes(), IMAGE_TYPES[f.suffix.lower()], sandbox=True)
                 if u.path == "/api/chat":  # the chat about a project, or the record editor's (see chat_view)
                     return self._json(chat_view(known_project(q.get("repo", "")), q.get("mode", "chat")))
-                if u.path == "/api/viz":  # DataViz library list + staleness + starters
+                if u.path == "/api/viz":  # DataViz library list + staleness + starters + data catalog
                     repo = known_project(q.get("repo", ""))
                     return self._json(H.viz_list_view(repo, active_viz_ids(repo)))
+                if u.path == "/api/viz/sources":  # Curated experiments & project data files catalog for manual scope control
+                    return self._json(H.viz_data_catalog(known_project(q.get("repo", ""))))
                 if u.path == "/api/code/tree":  # Code tab file list + claim/experiment backlinks
                     return self._json(H.code_tree(known_project(q.get("repo", ""))))
                 if u.path == "/api/code/file":  # Code tab read-only file viewer

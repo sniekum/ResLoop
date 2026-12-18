@@ -1154,20 +1154,25 @@ def viz_checks(pg, app: App, toy: Path, out: Path) -> None:
     fr = pg.frame_locator("#vz-stage iframe.viz-frame")
     fr.locator("#viz-plot .main-svg").first.wait_for(timeout=15000)
     check("Experiment accuracy comparison" in pg.locator(".vz-head h2").inner_text()
+          and pg.locator(".vz-explain .vz-cap").is_visible()
+          and "how to read this" in pg.locator(".vz-explain").inner_text().lower()
+          and pg.locator(".vz-used").is_visible()
+          and "Held-out accuracy" in pg.locator(".vz-used").inner_text()
           and pg.locator(".vz-prov").get_attribute("open") is None,
-          "data-backed Plotly chart renders interactively with Data & provenance collapsed by default")
+          "data-backed Plotly chart renders with plain-language caption, How to read this, visible Data used table, and collapsed raw provenance")
     pg.screenshot(path=str(out / "dataviz-chart.png"))
 
     # Inspect Data & provenance + export standalone HTML
     pg.click(".vz-prov > summary")
     prov_txt = pg.locator(".vz-prov").inner_text()
-    check("results.jsonl" in prov_txt and "Re-run data" in prov_txt and pg.locator(".vz-tbl tbody tr").count() >= 1,
+    check("results.jsonl" in prov_txt and "Re-run data" in prov_txt and pg.locator(".vz-prov .vz-tbl tbody tr").count() >= 1,
           "Data & provenance shows source files, extracted summary table, and Re-run data")
     vid = pg.locator("[data-vz-del]").get_attribute("data-vz-del")
     with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/api/viz/export?repo={urllib.request.quote(str(toy))}&id={vid}&t={app.token}", timeout=10) as r:
         exp_html = r.read().decode("utf-8", "replace")
-        check(r.status == 200 and "Plotly.newPlot" in exp_html and "Experiment accuracy comparison" in exp_html,
-              "Export HTML returns a self-contained offline HTML visualization")
+        check(r.status == 200 and "Plotly.newPlot" in exp_html and "Experiment accuracy comparison" in exp_html
+              and "How to read this:" in exp_html and "Data used" in exp_html,
+              "Export HTML returns a self-contained offline HTML visualization with caption and Data used table")
 
     # 3. Staleness detection + instant zero-LLM Re-run data
     calls_before = viz_call_count()
@@ -1182,17 +1187,38 @@ def viz_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.locator(".vz-stale [data-vz-rerun]").click()
     pg.wait_for_selector(".vz-stale", state="detached", timeout=15000)
     pg.click(".vz-prov > summary")
-    check(viz_call_count() == calls_before and "exp-viz-extra" in pg.locator(".vz-tbl").inner_text(),
+    check(viz_call_count() == calls_before and "exp-viz-extra" in pg.locator(".vz-prov .vz-tbl").inner_text(),
           "Re-run data refreshes the chart from disk with zero LLM calls")
     res_f.write_text(res_before)
 
-    # 4. Iterative refinement creates v2 and reveals version switcher
+    # 4. Iterative refinement creates v2 and reveals version switcher; Edit sources pre-selects sources
     pg.click("#vz-refine-btn")
     pg.fill("#vz-refine-text", "Switch y-axis to log scale")
     pg.click("#vz-refine-go")
     pg.wait_for_selector("#vz-ver", timeout=30000)
     check("refined" in pg.locator(".vz-head h2").inner_text() and pg.locator("#vz-ver option").count() == 2,
           "Refining a visual creates v2 and shows a version switcher")
+    pg.click("#vz-edit-sources")
+    pg.wait_for_selector("#vz-refine-form .vz-picker", timeout=5000)
+    check(pg.locator("#vz-refine-scope-mode").input_value() == "selected"
+          and pg.locator('#vz-refine-form .vz-picker input[type="checkbox"]:checked').count() >= 1,
+          "Edit sources opens Refine pre-locked to the visual's current sources")
+
+    # 4b. Manual source allowlist + omitted incomparable data notice
+    pg.click("#vz-new")
+    pg.wait_for_selector("#vz-scope-mode", timeout=5000)
+    pg.select_option("#vz-scope-mode", "selected")
+    pg.wait_for_selector(".vz-create .vz-picker input[type='checkbox']", timeout=5000)
+    pg.locator(".vz-create .vz-picker input[type='checkbox']").first.check()
+    pg.screenshot(path=str(out / "dataviz-sources.png"))
+    pg.fill("#vz-prompt", "Compare M1 runs with missing comparable follow-up")
+    pg.click("#vz-go")
+    pg.wait_for_selector(".vz-omit", timeout=30000)
+    check("Not shown" in pg.locator(".vz-omit").inner_text()
+          and "Unfinished follow-up ablation" in pg.locator(".vz-omit").inner_text()
+          and "Selected sources" in pg.locator(".vz-meta").inner_text(),
+          "manual selected scope passes allowlist and surfaces honest omitted-data notice clearly")
+    pg.screenshot(path=str(out / "dataviz-omitted.png"))
 
     # 5. Switch DATAVIZ_MODEL inline in DataViz composer + conceptual explainer + iframe isolation check
     pg.click("#vz-new")

@@ -23,8 +23,8 @@ from pathlib import Path
 
 from . import config as cfg
 from .prompts import load_rules
-from .record import experiments_view, parse_milestones
-from .util import Paths, clip_words, jsonl_dicts, load_json, loop_key, read_text, save_json, state_dir
+from .record import CORRECTION_RE, experiments_view, parse_milestones
+from .util import Paths, clip_words, heading_body, jsonl_dicts, load_json, loop_key, objective_file, read_text, save_json, section, state_dir
 
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 EXTRACT_TIMEOUT_SEC = 30
@@ -36,12 +36,12 @@ VIZ_LOCK = threading.RLock()
 
 VIZ_PROMPT = """# Sloop DataViz (read-only visual analysis & explanation)
 
-You are building an interactive visualization or visual explanation for the researcher overseeing this project in Sloop.
+You are building a clear, plain-language interactive visualization or visual explanation for the researcher overseeing this project in Sloop.
 **You can read this folder, but NEVER create, modify, or delete any file.**
 
 Decide automatically whether the researcher's request is best served by:
 1. **A data-backed chart** (`"kind": "data"`): plotting real measurements, comparisons, distributions, trajectories, or
-   error bars from files in this project.
+   error bars from verified files in this project.
 2. **A data-backed interactive explainer** (`"kind": "data"` + both `viz-extract` and `viz-html`): extracting real
    numbers from project files via Python and presenting them in a bespoke interactive HTML/SVG/Canvas explainer
    (e.g., prompt inspector, layer/head breakdown, step-through comparison).
@@ -49,15 +49,44 @@ Decide automatically whether the researcher's request is best served by:
    builder, slider demo, or schematic explaining a mechanism, method, or concept without claiming plotted points are
    measured experimental data.
 
-## Strict Scientific Integrity Rules
+## Plain-Language & Visual Simplicity Rules (shared with Milestones & Overview Slides)
+- **Everyday words, zero internal clutter on the chart:** Write `title`, `caption`, `how_to_read`, `caveats`, axis
+  titles, legend names, and hover tooltips in plain words an adjacent-field researcher understands immediately.
+  **NEVER** put `snake_case` code identifiers (like `mlp_delta_tol`), raw file paths (`results/foo.json`), commit
+  hashes, team/directive/plan/checkpoint/question IDs (`t1`, `D036`, `c35`, `P026`, `q14`), or raw experiment slugs
+  (`exp-sva-v3-fresh`) in visible titles, captions, axes, or legends. Put exact experiment IDs and file paths ONLY in
+  the structured `sources` and `series` metadata fields.
+- **Match the project's shared vocabulary:** Follow the `Terms` decisions (*teach*, *replace*, *cut*) and running
+  examples provided under Project Vocabulary below when present.
+- **Keep charts calm and scannable:** Label axes clearly with units, add labeled dashed threshold/target lines when a
+  criterion defines a pass bar, keep legends short and human-readable, and avoid crowded walls of bars or subplots.
+- **Always explain what the reader is seeing:** Every visualization MUST include:
+  - `caption`: 1–2 plain sentences stating the **main takeaway** (honestly matching claim status firmness — never
+    overstate preliminary, diagnostic, or contested results).
+  - `how_to_read`: 1–2 short plain sentences explaining **what is plotted and how to read it** (what the axes, colors/groups,
+    and any dashed reference lines mean).
+  - `caveats`: key limits such as sample size, diagnostic vs. fresh data, or omitted items (`""` if none).
+
+## Strict Scientific Integrity & Data Comparability Rules
 - **NEVER fabricate, estimate, or hardcode experimental numbers.** For `"kind": "data"`, every plotted value MUST be
-  read directly from project files by your `viz-extract` Python script.
-- If a requested file is missing or lacks the requested columns/metrics, state that honestly in `caption` and plot only
-  what actually exists (or use `"kind": "explainer"` for a clearly conceptual illustration).
-- Keep the visual clean, high-signal, and legible: clear axis labels with units, sensible color palettes, informative
-  hover tooltips, threshold/reference lines when a milestone criterion defines a target, and no visual clutter.
+  read directly from project files by your `viz-extract` Python script. Sloop audits every file your script opens at
+  runtime.
+- **NEVER silently backfill missing data from older, superseded, retracted, or incompatible runs.**
+  - Under **`Current & comparable only` (`strict`, the default)**: ONLY combine data from comparable runs under the
+    same protocol/milestone/era (never pull from retracted claims or superseded runs). If current comparable data exists
+    for only part of the request (for example, one task declined or hasn't finished yet), **plot ONLY the valid
+    comparable data** and honestly list every excluded item in `omitted` (and mention it in `caveats`) rather than
+    filling gaps with older incompatible runs!
+  - Under **`Allow historical comparison` (`historical`)**: cross-era or cross-milestone comparisons are allowed, but
+    you MUST label every series' era/milestone clearly on the chart AND declare each series' exact provenance in `series`.
+  - Under **`Only selected sources` (`selected`)**: read **ONLY** the user-approved files listed in Data Scope — Sloop's
+    runtime sandbox will block reading any other project data file.
+- **Declare exact per-series provenance:** For every `"kind": "data"` visual, populate `series` (mapping each plotted
+  series or group to its exact `experiments`, `files`, `milestone`, `date`, sample count `n`, `comparable_group`, and
+  short `note`), `omitted` (any requested item left out because comparable data doesn't exist), and `comparability`
+  (`{"all_comparable": true|false, "caveat": "..."}`).
 - **Work fast:** prefer direct file-reading tools (`read_file`, `grep_search`, `find_by_name`) over running shell
-  commands; Sloop itself will execute your `viz-extract` script and automatically give you one repair pass if anything fails.
+  commands; Sloop executes your `viz-extract` script and automatically gives you one repair pass if anything fails.
 
 ## Required Output Format
 Respond ONLY with the fenced blocks below (no conversational filler outside them):
@@ -65,14 +94,38 @@ Respond ONLY with the fenced blocks below (no conversational filler outside them
 1. Metadata block (REQUIRED):
 ```viz-meta
 {
-  "title": "Concise plain-language title (<= 70 chars)",
-  "caption": "1-2 plain sentences stating what this shows and the main takeaway or caveat.",
+  "title": "Concise plain-language takeaway or subject (<= 75 chars)",
+  "caption": "1-2 plain sentences stating the main takeaway of what this figure shows.",
+  "how_to_read": "1-2 short plain sentences explaining the axes, groups/colors, and any threshold line.",
+  "caveats": "Short plain caveat on sample size, diagnostic vs. fresh scope, or missing data (or empty string).",
   "kind": "data",
   "sources": ["relative/path/to/file1.csv", ".herdr-loop/results.jsonl"],
-  "milestone": "M1"
+  "milestone": "M1",
+  "series": [
+    {
+      "name": "Plain legend/group name shown on the chart",
+      "experiments": ["exp-id-1"],
+      "files": ["relative/path/to/file1.csv"],
+      "milestone": "M1",
+      "date": "2026-12-17",
+      "n": 64,
+      "comparable_group": "short-protocol-tag",
+      "note": "Short plain description of this dataset"
+    }
+  ],
+  "omitted": [
+    {
+      "item": "Requested series or condition left out",
+      "reason": "Why it was omitted (e.g., declined before final test; no comparable current data)"
+    }
+  ],
+  "comparability": {
+    "all_comparable": true,
+    "caveat": ""
+  }
 }
 ```
-(`milestone` may be `""` if none applies; `sources` must list every project file read.)
+(`milestone` may be `""` if none applies; for `"kind": "explainer"`, `sources`, `series`, and `omitted` may be `[]`.)
 
 2. For **data-backed charts or hybrid explainers** (`"kind": "data"`), emit a self-contained Python 3 script that reads
    files relative to the current working directory (the project root) and prints ONE JSON object to stdout:
@@ -81,13 +134,14 @@ import json
 # ... read project files (never write anything) ...
 print(json.dumps({
     "mode": "plotly",
-    "data": [ ... ],     # standard Plotly trace dicts (scatter, bar, box, violin, heatmap, histogram, etc.)
-    "layout": { ... },   # Plotly layout (xaxis/yaxis titles, shapes for target thresholds, annotations, etc.)
-    "table": [ ... ]     # optional: up to 25 compact summary row dicts shown in Data & provenance
+    "data": [ ... ],     # standard Plotly trace dicts with plain-language trace names & hover templates
+    "layout": { ... },   # Plotly layout with plain axis titles + units, labeled target lines, clean margins
+    "table": [ ... ]     # optional: up to 25 compact summary row dicts shown in Verification & raw data
 }))
 ```
 (For a data-backed interactive HTML explainer, set `"mode": "html"`, put the extracted JSON under `"data": {...}`,
-and ALSO include a `viz-html` block whose JS reads `window.VIZ_DATA`.)
+and ALSO include a `viz-html` block whose JS reads `window.VIZ_DATA`. You may also emit dynamic `"series"`,
+`"omitted"`, or `"comparability"` keys in the JSON stdout to merge with `viz-meta`.)
 
 3. For **interactive HTML/SVG/Canvas explainers** (`"kind": "explainer"`, or `"mode": "html"` above), emit a clean
    self-contained HTML snippet (markup + `<style>` + `<script>`):
@@ -537,22 +591,411 @@ def parse_viz_response(text: str) -> dict:
     return {"meta": meta, "extract_py": extract_py, "html": viz_html, "plotly": plotly_spec}
 
 
-# ─────────────────────────────── sandboxed extract.py execution ───────────────────────────────
-def run_extract_script(repo: Path, script: str) -> tuple:
-    """Run an extraction script read-only (repo writes denied, network denied).
-    Returns (parsed_payload_dict_or_None, error_message).
-    """
+# ─────────────────────────────── data catalog, scope & plain context ───────────────────────────────
+VIZ_SCOPE_MODES = ("strict", "historical", "selected")
+VIZ_DATA_EXTS = {".csv", ".tsv", ".json", ".jsonl", ".npz", ".npy"}
+VIZ_SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", "dist", "build", ".mypy_cache", ".pytest_cache"}
+_HIST_PROMPT_RE = re.compile(
+    r"\b(?:histor(?:y|ical)|over\s+time|across\s+(?:milestones?|runs?|versions?|eras?|pivots?)|"
+    r"evolution|trajectory|earlier\s+runs?|old(?:er)?\s+runs?|all\s+runs?|compare\s+all|before\s+and\s+after)\b",
+    re.I,
+)
+_REGISTRY_FILES = {".herdr-loop/results.jsonl", "research/claims.jsonl", "research/findings.jsonl", "research/MILESTONES.md"}
+
+
+def _fmt_date(ts) -> str:
+    try:
+        v = float(ts or 0)
+        return time.strftime("%Y-%m-%d", time.localtime(v)) if v > 0 else ""
+    except (TypeError, ValueError, OSError):
+        return ""
+
+
+def normalize_viz_scope(scope=None, ref: dict = None) -> dict:
+    """Normalize a DataViz data-scope object: {mode: 'strict'|'historical'|'selected', experiments: [...], files: [...]}."""
+    s = scope if isinstance(scope, dict) else {}
+    mode = str(s.get("mode") or "strict").strip().lower()
+    if mode not in VIZ_SCOPE_MODES:
+        mode = "strict"
+    exps = []
+    for x in (s.get("experiments") or []):
+        xs = str(x or "").strip()
+        if xs and xs not in exps:
+            exps.append(xs[:120])
+    files = []
+    for f in (s.get("files") or []):
+        nf = _norm_rel(f)
+        if nf and nf not in files:
+            files.append(nf)
+    if mode == "selected" and not exps and not files and isinstance(ref, dict):
+        if ref.get("kind") == "experiment" and ref.get("id"):
+            exps.append(str(ref["id"])[:120])
+        for f in (ref.get("files") or []):
+            nf = _norm_rel(f)
+            if nf and nf not in files:
+                files.append(nf)
+    return {"mode": mode, "experiments": exps[:40], "files": files[:60]}
+
+
+def viz_data_catalog(repo: Path) -> dict:
+    """Curated catalog of milestones, experiments (with claim status & superseding), and repo data files."""
+    root = Path(repo)
+    p = Paths(root)
+    ms_list = parse_milestones(read_text(p.milestones)) if p.milestones.exists() else []
+    claims_map = {c["id"]: c for c in jsonl_dicts(p.claims) if isinstance(c, dict) and c.get("id")} if p.claims.exists() else {}
+    exps_raw = experiments_view(root, claims_map)
+
+    # Detect superseded experiments (when a newer correction/addendum corrects an earlier experiment id)
+    superseded_by: dict = {}
+    for e in exps_raw:
+        eid = str(e.get("id") or "")
+        if CORRECTION_RE.search(eid):
+            base = CORRECTION_RE.sub("", eid)
+            if base and base != eid and base not in superseded_by:
+                superseded_by[base] = eid
+
+    # Build file -> linked experiments/milestones/claim statuses map
+    file_links: dict = {}
+
+    def _link_file(rel: str, eid: str = "", ms: str = "", c_statuses=()):
+        nf = _norm_rel(rel)
+        if not nf or not _safe_repo_path(root, nf):
+            return
+        ent = file_links.setdefault(nf, {"experiments": [], "milestones": [], "claim_statuses": []})
+        if eid and eid not in ent["experiments"]:
+            ent["experiments"].append(eid)
+        if ms and ms not in ent["milestones"]:
+            ent["milestones"].append(ms)
+        for st in c_statuses or ():
+            if st and st not in ent["claim_statuses"]:
+                ent["claim_statuses"].append(st)
+
+    for cid, c in claims_map.items():
+        cst = str(c.get("status") or "proposed")
+        cms = str(c.get("milestone") or "")
+        for ev in c.get("evidence") or []:
+            if ev.get("kind") == "file" and ev.get("ref"):
+                _link_file(str(ev["ref"]), ms=cms, c_statuses=[cst])
+
+    exps_out = []
+    for e in exps_raw:
+        eid = str(e.get("id") or "")
+        ms = str(e.get("milestone") or "")
+        c_stats = [str(c.get("status") or "proposed") for c in (e.get("claims") or []) if isinstance(c, dict)]
+        retracted = bool(c_stats) and all(st == "retracted" for st in c_stats)
+        refuted = bool(c_stats) and any(st == "refuted" for st in c_stats) and "supported" not in c_stats
+        art_files = []
+        for a in (e.get("artifacts") or []):
+            ap = _norm_rel(a.get("path") or "")
+            if ap and not a.get("image") and _safe_repo_path(root, ap):
+                if ap not in art_files:
+                    art_files.append(ap)
+                _link_file(ap, eid=eid, ms=ms, c_statuses=c_stats)
+        if p.results.exists():
+            _link_file(".herdr-loop/results.jsonl", eid=eid, ms=ms, c_statuses=c_stats)
+        status = (
+            "retracted" if retracted else
+            "superseded" if eid in superseded_by else
+            "supported" if "supported" in c_stats else
+            "contested" if "contested" in c_stats else
+            "refuted" if refuted else
+            "proposed" if "proposed" in c_stats else
+            "unlinked"
+        )
+        summary = clip_words(str(e.get("hypothesis") or e.get("notes") or e.get("metrics_text") or ""), 140)
+        exps_out.append({
+            "id": eid,
+            "milestone": ms,
+            "t": float(e.get("t") or 0),
+            "date": _fmt_date(e.get("t")),
+            "commit": str(e.get("commit") or "")[:10],
+            "status": status,
+            "claim_statuses": c_stats,
+            "retracted": retracted,
+            "is_correction": bool(e.get("is_correction")),
+            "superseded_by": superseded_by.get(eid, ""),
+            "summary": summary,
+            "artifact_files": art_files,
+            "files": ([".herdr-loop/results.jsonl"] if p.results.exists() else []) + art_files,
+        })
+
+    # Discover repo data files (linked files first, then repo scan up to depth 4)
+    seen_files: set = set()
+    cand_paths: list = []
+    if p.results.exists():
+        cand_paths.append(".herdr-loop/results.jsonl")
+        seen_files.add(".herdr-loop/results.jsonl")
+    for rel in sorted(file_links.keys()):
+        if rel not in seen_files:
+            cand_paths.append(rel)
+            seen_files.add(rel)
+
+    for cur_dir, dirs, fnames in os.walk(str(root)):
+        rel_dir = os.path.relpath(cur_dir, str(root)).replace("\\", "/")
+        parts = [] if rel_dir == "." else rel_dir.split("/")
+        if len(parts) >= 4:
+            dirs[:] = []
+        else:
+            dirs[:] = sorted(
+                d for d in dirs
+                if d not in VIZ_SKIP_DIRS and not d.startswith(".venv")
+                and not (parts == [".herdr-loop"] and d in ("slides", "directives", "runs", "worktrees"))
+            )
+        if parts and parts[0] == ".herdr-loop" and len(parts) >= 2:
+            continue
+        for fn in sorted(fnames):
+            if len(cand_paths) >= 160:
+                break
+            ext = Path(fn).suffix.lower()
+            if ext not in VIZ_DATA_EXTS:
+                continue
+            if fn in ("package.json", "package-lock.json", "tsconfig.json", "state.json", "feed.jsonl",
+                      "plain.json", "briefing.json", "glossary.json", "storage.json", "record-pending.json",
+                      "decisions.jsonl", "progress.json", "claims.jsonl", "findings.jsonl"):
+                continue
+            rel = fn if rel_dir == "." else f"{rel_dir}/{fn}"
+            if rel in seen_files or not _safe_repo_path(root, rel):
+                continue
+            seen_files.add(rel)
+            cand_paths.append(rel)
+        if len(cand_paths) >= 160:
+            break
+
+    files_out = []
+    for rel in cand_paths:
+        full = _safe_repo_path(root, rel)
+        if not full or not full.is_file():
+            continue
+        try:
+            st = full.stat()
+        except OSError:
+            continue
+        lk = file_links.get(rel) or {}
+        c_st = list(lk.get("claim_statuses") or [])
+        retracted = bool(c_st) and all(x == "retracted" for x in c_st)
+        files_out.append({
+            "path": rel,
+            "mtime": st.st_mtime,
+            "date": _fmt_date(st.st_mtime),
+            "size": st.st_size,
+            "experiments": list(lk.get("experiments") or []),
+            "milestones": list(lk.get("milestones") or []),
+            "claim_statuses": c_st,
+            "retracted": retracted,
+            "linked": bool(lk.get("experiments") or lk.get("claim_statuses") or rel in _REGISTRY_FILES),
+        })
+    files_out.sort(key=lambda x: (0 if x["linked"] else 1, -(x["mtime"] or 0), x["path"]))
+
+    active_ms = [m["id"] for m in ms_list if m.get("status") == "active"]
+    latest_ms = (active_ms[0] if active_ms else (exps_out[0]["milestone"] if exps_out else (ms_list[-1]["id"] if ms_list else "")))
+    return {
+        "milestones": [{"id": m["id"], "title": m.get("title") or "", "status": m.get("status") or "planned"} for m in ms_list],
+        "experiments": exps_out[:80],
+        "files": files_out[:120],
+        "active_milestones": active_ms,
+        "latest_milestone": latest_ms,
+    }
+
+
+def resolve_allowed_files(repo: Path, scope: dict, catalog: dict = None) -> list:
+    """When scope.mode == 'selected', return the resolved allowlist of repo-relative paths. Otherwise return []."""
+    sc = normalize_viz_scope(scope)
+    if sc["mode"] != "selected":
+        return []
+    cat = catalog if isinstance(catalog, dict) else viz_data_catalog(repo)
+    exp_map = {e["id"]: e for e in (cat.get("experiments") or [])}
+    allowed = []
+    for eid in sc["experiments"]:
+        e = exp_map.get(eid)
+        if e:
+            for f in e.get("files") or []:
+                nf = _norm_rel(f)
+                if nf and nf not in allowed and _safe_repo_path(repo, nf):
+                    allowed.append(nf)
+        elif (Path(repo) / ".herdr-loop" / "results.jsonl").is_file() and ".herdr-loop/results.jsonl" not in allowed:
+            allowed.append(".herdr-loop/results.jsonl")
+    for f in sc["files"]:
+        nf = _norm_rel(f)
+        if nf and nf not in allowed and _safe_repo_path(repo, nf):
+            allowed.append(nf)
+    return allowed
+
+
+def _viz_plain_context(repo: Path) -> str:
+    """Compact shared plain-language vocabulary & running examples from story.md, OBJECTIVE.md, and glossary."""
+    from .glossary import glossary_view
+    from .slides_story import read_story
+
+    root = Path(repo)
+    lines = []
+    obj = read_text(objective_file(root / cfg.RECORD_DIR))
+    q = section(obj, "Question") or section(obj, "The question")
+    if q:
+        lines.append("Project question: " + clip_words(" ".join(q.split()), 260))
+    st = read_story(root)
+    if st.strip():
+        ex = heading_body(st, "Running examples").strip()
+        if ex:
+            lines.append("Running examples:\n" + clip_words(ex, 450))
+        terms_st = heading_body(st, "Terms").strip()
+        if terms_st:
+            lines.append("Shared project term choices (follow these — teach/replace/cut):\n" + clip_words(terms_st, 900))
+        oos = heading_body(st, "Keep out of the main story").strip()
+        if oos:
+            lines.append("Keep internal engineering details out of chart labels:\n" + clip_words(oos, 300))
+    obj_terms = heading_body(obj, "Terms").strip()
+    if obj_terms and not st.strip():
+        lines.append("Project terms:\n" + clip_words(obj_terms, 700))
+    if not lines:
+        gl = glossary_view(root)
+        proj_terms = [t for t in (gl.get("terms") or []) if t.get("source") != "core"][:12]
+        if proj_terms:
+            lines.append("Project terms: " + "; ".join(f"{t['term']}: {t['definition']}" for t in proj_terms))
+    return "\n\n".join(lines)
+
+
+def _viz_scope_prompt(repo: Path, scope: dict, catalog: dict) -> str:
+    """Format the Data Scope policy and curated experiment/file catalog for the DataViz prompt."""
+    sc = normalize_viz_scope(scope)
+    mode = sc["mode"]
+    L = ["## Data Scope & Allowed Sources"]
+    if mode == "strict":
+        L.append("**Active policy: `Current & comparable only` (STRICT — default).**")
+        L.append(
+            "- Plot ONLY current, comparable data from the same protocol/era. NEVER backfill missing bars/series from "
+            "older milestones, superseded runs, or retracted claims.\n"
+            "- If part of the request lacks current comparable data, plot ONLY what exists and list missing items in "
+            "`omitted` and `caveats`."
+        )
+    elif mode == "historical":
+        L.append("**Active policy: `Allow historical comparison`.**")
+        L.append(
+            "- Comparing across milestones, versions, or earlier runs is allowed when requested, PROVIDED every series "
+            "clearly labels its milestone/era on the chart and in `series` provenance. Still avoid retracted claims "
+            "unless explicitly asked to inspect a retraction."
+        )
+    else:
+        allowed = resolve_allowed_files(repo, sc, catalog)
+        L.append("**Active policy: `Only selected sources` (HARD ALLOWLIST — enforced at runtime).**")
+        if sc["experiments"]:
+            L.append("- Approved experiments: " + ", ".join(f"`{x}`" for x in sc["experiments"]))
+        if allowed:
+            L.append("- Approved files (reading ANY other project data file will raise `PermissionError`): "
+                     + ", ".join(f"`{f}`" for f in allowed))
+            schemas = [peek_file_schema(repo, f) for f in allowed[:6]]
+            if schemas:
+                L.append("### Approved file schemas\n" + "\n".join(schemas))
+        else:
+            L.append("- No specific files were selected; plot conceptually or explain that no files are selected.")
+        return "\n".join(L)
+
+    # Compact catalog of recent experiments & linked files so the model picks current valid data reliably
+    exps = catalog.get("experiments") or []
+    if exps:
+        L.append("\n### Recorded experiments (newest first — check status & milestone before combining)")
+        for e in exps[:18]:
+            flags = []
+            if e["milestone"]:
+                flags.append(e["milestone"])
+            if e["date"]:
+                flags.append(e["date"])
+            if e["status"] in ("retracted", "superseded", "refuted", "contested"):
+                flags.append(f"DO NOT USE AS CURRENT: {e['status']}" + (f" by {e['superseded_by']}" if e.get("superseded_by") else ""))
+            elif e["status"] != "unlinked":
+                flags.append(e["status"])
+            arts = f" · files: {', '.join(e['artifact_files'][:3])}" if e["artifact_files"] else ""
+            L.append(f"- `{e['id']}` ({', '.join(flags) or 'unlinked'}){arts}: {e['summary']}")
+    unlinked_files = [f for f in (catalog.get("files") or []) if not f["linked"]][:10]
+    if unlinked_files:
+        L.append("\n### Unlinked data files on disk (verify protocol/freshness before using; avoid mixing silently with recorded runs)")
+        for f in unlinked_files:
+            L.append(f"- `{f['path']}` ({f['date'] or 'unknown date'})")
+    return "\n".join(L)
+
+
+# ─────────────────────────────── sandboxed extract.py execution with runtime file audit ───────────────────────────────
+_EXTRACT_HARNESS = r"""
+import json, os, runpy, sys
+
+script_path, audit_path, repo_real, allow_json = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+repo_prefix = repo_real.rstrip(os.sep) + os.sep
+allowed_raw = json.loads(allow_json)
+allowed_set = set(allowed_raw) if allowed_raw is not None else None
+skip_exts = (".py", ".pyc", ".pyo", ".so", ".dylib", ".pth", ".egg-info", ".dist-info")
+opened, blocked = [], []
+active, guard = [True], [False]
+
+def _hook(ev, args):
+    if not active[0] or guard[0] or ev != "open" or not args:
+        return
+    p = args[0]
+    if not isinstance(p, (str, bytes, os.PathLike)):
+        return
+    guard[0] = True
+    try:
+        sp = os.fsdecode(p)
+        if not sp or sp == audit_path or sp == script_path:
+            return
+        full = os.path.realpath(sp)
+        if not (full == repo_real or full.startswith(repo_prefix)):
+            return
+        if os.path.isdir(full):
+            return
+        rel = os.path.relpath(full, repo_real).replace("\\", "/")
+        parts = rel.split("/")
+        if parts[0] in (".git", ".venv", "venv", "node_modules") or "__pycache__" in parts:
+            return
+        low = rel.lower()
+        if any(low.endswith(ext) for ext in skip_exts):
+            return
+        if rel not in opened:
+            opened.append(rel)
+        if allowed_set is not None and rel not in allowed_set:
+            if rel not in blocked:
+                blocked.append(rel)
+            allow_preview = ", ".join(sorted(allowed_set)[:12]) or "(none)"
+            raise PermissionError(
+                f"DataViz source scope blocked reading '{rel}'. Allowed files: {allow_preview}"
+            )
+    finally:
+        guard[0] = False
+
+sys.addaudithook(_hook)
+sys.argv = [script_path]
+try:
+    runpy.run_path(script_path, run_name="__main__")
+finally:
+    active[0] = False
+    try:
+        with open(audit_path, "w", encoding="utf-8") as af:
+            json.dump({"opened": opened, "blocked": blocked}, af)
+    except OSError:
+        pass
+"""
+
+
+def run_extract_script_audited(repo: Path, script: str, allowed_files: list = None) -> tuple:
+    """Run an extraction script read-only (repo writes denied, network denied) with a Python `sys.addaudithook`
+    recording every repo data file actually opened and optionally hard-enforcing an allowlist.
+    Returns `(parsed_payload_or_None, opened_files, blocked_files, error_message)`."""
     if not (script or "").strip():
-        return None, "No extraction script was provided."
+        return None, [], [], "No extraction script was provided."
+    repo_real = os.path.realpath(str(repo))
+    allow_norm = None
+    if allowed_files is not None:
+        allow_norm = sorted({_norm_rel(f) for f in allowed_files if _norm_rel(f)})
     with tempfile.TemporaryDirectory(prefix="sloop-viz-") as td:
         sf = Path(td) / "extract.py"
+        hf = Path(td) / "_sloop_harness.py"
+        af = Path(td) / "audit.json"
         sf.write_text(script, encoding="utf-8")
+        hf.write_text(_EXTRACT_HARNESS, encoding="utf-8")
         py = _project_python(repo)
         env = dict(os.environ)
         env.pop("PYTHONHOME", None)
         env["PYTHONUNBUFFERED"] = "1"
         env["MPLBACKEND"] = "Agg"
-        cmd = _guarded_extract([py, str(sf)], repo)
+        cmd = _guarded_extract([py, str(hf), str(sf), str(af), repo_real, json.dumps(allow_norm)], repo)
         try:
             proc = subprocess.Popen(
                 cmd, cwd=str(repo), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -563,18 +1006,21 @@ def run_extract_script(repo: Path, script: str) -> tuple:
             except subprocess.TimeoutExpired:
                 _kill_group(proc, signal.SIGKILL)
                 proc.communicate()
-                return None, f"Data extraction timed out after {EXTRACT_TIMEOUT_SEC}s."
+                return None, [], [], f"Data extraction timed out after {EXTRACT_TIMEOUT_SEC}s."
         except OSError as e:
-            return None, f"Couldn't run Python extractor: {e}"
+            return None, [], [], f"Couldn't run Python extractor: {e}"
+        audit_data = load_json(af, {}) or {}
+        opened = [_norm_rel(x) for x in (audit_data.get("opened") or []) if _norm_rel(x)]
+        blocked = [_norm_rel(x) for x in (audit_data.get("blocked") or []) if _norm_rel(x)]
         if proc.returncode != 0:
             err = err_b.decode(errors="replace").strip()
             tail = "\n".join(err.splitlines()[-12:])[:1200]
-            return None, tail or f"Extraction script exited with code {proc.returncode}."
+            return None, opened, blocked, tail or f"Extraction script exited with code {proc.returncode}."
         if len(out_b) > EXTRACT_MAX_BYTES:
-            return None, f"Extraction output exceeded {EXTRACT_MAX_BYTES // (1024 * 1024)} MB limit."
+            return None, opened, blocked, f"Extraction output exceeded {EXTRACT_MAX_BYTES // (1024 * 1024)} MB limit."
         raw = out_b.decode(errors="replace").strip()
         if not raw:
-            return None, "Extraction script produced no stdout JSON."
+            return None, opened, blocked, "Extraction script produced no stdout JSON."
         parsed = None
         for cand in (raw, *reversed(raw.splitlines())):
             try:
@@ -585,14 +1031,377 @@ def run_extract_script(repo: Path, script: str) -> tuple:
             except ValueError:
                 continue
         if not isinstance(parsed, dict):
-            return None, "Extraction script stdout was not valid JSON object."
+            return None, opened, blocked, "Extraction script stdout was not valid JSON object."
         mode = str(parsed.get("mode") or "").lower()
         if not mode:
             mode = "plotly" if isinstance(parsed.get("data"), list) else "html"
         if mode == "plotly" and not isinstance(parsed.get("data"), list):
-            return None, "Plotly extraction output must include a 'data' list of traces."
+            return None, opened, blocked, "Plotly extraction output must include a 'data' list of traces."
         parsed["mode"] = mode
-        return parsed, ""
+        return parsed, opened, blocked, ""
+
+
+def run_extract_script(repo: Path, script: str, allowed_files: list = None) -> tuple:
+    """Backward-compatible wrapper returning `(parsed_payload_dict_or_None, error_message)` with `_audit` attached."""
+    parsed, opened, blocked, err = run_extract_script_audited(repo, script, allowed_files=allowed_files)
+    if isinstance(parsed, dict):
+        parsed["_audit"] = {"opened": opened, "blocked": blocked}
+    return parsed, err
+
+
+# ─────────────────────────────── provenance comparability audit & plain-language lint ───────────────────────────────
+def _clean_series_list(raw_series) -> list:
+    out = []
+    for s in (raw_series or [])[:20]:
+        if not isinstance(s, dict):
+            continue
+        name = clip_words(str(s.get("name") or s.get("label") or "").strip(), 80)
+        if not name:
+            continue
+        exps = [str(x).strip() for x in (s.get("experiments") or []) if str(x or "").strip()][:8]
+        files = [_norm_rel(x) for x in (s.get("files") or []) if _norm_rel(x)][:8]
+        n_val = s.get("n")
+        try:
+            n_clean = int(n_val) if n_val is not None and str(n_val).strip() != "" else None
+        except (TypeError, ValueError):
+            n_clean = None
+        out.append({
+            "name": name,
+            "experiments": exps,
+            "files": files,
+            "milestone": str(s.get("milestone") or "").strip()[:24],
+            "date": str(s.get("date") or "").strip()[:32],
+            "n": n_clean,
+            "status": str(s.get("status") or "").strip()[:32],
+            "comparable_group": str(s.get("comparable_group") or "").strip()[:64],
+            "note": clip_words(str(s.get("note") or "").strip(), 180),
+        })
+    return out
+
+
+def _clean_omitted_list(raw_omitted) -> list:
+    out = []
+    seen = set()
+    for o in (raw_omitted or [])[:12]:
+        if isinstance(o, str) and o.strip():
+            item, reason = o.strip()[:100], "No comparable current data available."
+        elif isinstance(o, dict):
+            item = clip_words(str(o.get("item") or o.get("name") or "").strip(), 100)
+            reason = clip_words(str(o.get("reason") or "").strip(), 220)
+        else:
+            continue
+        if item and item.lower() not in seen:
+            seen.add(item.lower())
+            out.append({"item": item, "reason": reason or "No comparable current data available."})
+    return out
+
+
+def audit_viz_provenance(
+    repo: Path,
+    meta: dict,
+    payload: dict,
+    actual_files: list,
+    scope: dict,
+    ref: dict = None,
+    prompt: str = "",
+    catalog: dict = None,
+) -> dict:
+    """Deterministic provenance and comparability audit against the runtime-opened files and project record."""
+    cat = catalog if isinstance(catalog, dict) else viz_data_catalog(repo)
+    sc = normalize_viz_scope(scope, ref)
+    mode = sc["mode"]
+    exp_map = {e["id"]: e for e in (cat.get("experiments") or [])}
+    file_map = {f["path"]: f for f in (cat.get("files") or [])}
+    ref_files = {_norm_rel(f) for f in ((ref or {}).get("files") or []) if _norm_rel(f)}
+    scope_files = set(resolve_allowed_files(repo, sc, cat))
+
+    m = meta if isinstance(meta, dict) else {}
+    pl = payload if isinstance(payload, dict) else {}
+    kind = str(m.get("kind") or ("data" if actual_files else "explainer")).lower()
+
+    series = _clean_series_list(pl.get("series") or m.get("series"))
+    omitted = _clean_omitted_list([*(m.get("omitted") or []), *(pl.get("omitted") or [])])
+    comp_raw = pl.get("comparability") if isinstance(pl.get("comparability"), dict) else (m.get("comparability") if isinstance(m.get("comparability"), dict) else {})
+    all_comp = comp_raw.get("all_comparable", True) is not False
+    comp_caveat = clip_words(str(comp_raw.get("caveat") or "").strip(), 260)
+
+    declared_set = {_norm_rel(f) for f in (m.get("sources") or []) if _norm_rel(f)}
+    for s in series:
+        declared_set.update(s["files"])
+    actual_norm = []
+    for f in (actual_files or []):
+        nf = _norm_rel(f)
+        if nf and nf not in actual_norm:
+            actual_norm.append(nf)
+    undeclared = [f for f in actual_norm if f not in declared_set]
+
+    # Build enriched source list: runtime-opened files first, then declared/ref files
+    all_paths = list(actual_norm)
+    for f in sorted(declared_set):
+        if f not in all_paths:
+            all_paths.append(f)
+    if not actual_norm:
+        for f in sorted(ref_files):
+            if f not in all_paths:
+                all_paths.append(f)
+    snaps = _snapshot_sources(repo, all_paths)
+    enriched_sources = []
+    for sn in snaps:
+        rel = sn["path"]
+        fm = file_map.get(rel) or {}
+        enriched_sources.append({
+            **sn,
+            "date": fm.get("date") or _fmt_date(sn.get("mtime")),
+            "experiments": list(fm.get("experiments") or []),
+            "milestones": list(fm.get("milestones") or []),
+            "claim_statuses": list(fm.get("claim_statuses") or []),
+            "retracted": bool(fm.get("retracted")),
+            "linked": bool(fm.get("linked")),
+            "opened_at_runtime": rel in actual_norm,
+            "auto_detected": rel in undeclared,
+        })
+
+    # Enrich series dates/milestones from catalog when omitted by the model
+    for s in series:
+        for eid in s["experiments"]:
+            em = exp_map.get(eid)
+            if em:
+                if not s["milestone"] and em["milestone"]:
+                    s["milestone"] = em["milestone"]
+                if not s["date"] and em["date"]:
+                    s["date"] = em["date"]
+                if not s["status"] and em["status"] != "unlinked":
+                    s["status"] = em["status"]
+        for rel in s["files"]:
+            fm = file_map.get(rel)
+            if fm:
+                if not s["milestone"] and len(fm["milestones"]) == 1:
+                    s["milestone"] = fm["milestones"][0]
+                if not s["date"] and fm["date"]:
+                    s["date"] = fm["date"]
+
+    # Synthesize fallback series rows from runtime-opened files when a data chart has none
+    if kind == "data" and not series and enriched_sources:
+        for es in enriched_sources:
+            if not es.get("opened_at_runtime") and actual_norm:
+                continue
+            series.append({
+                "name": Path(es["path"]).name,
+                "experiments": es["experiments"][:4],
+                "files": [es["path"]],
+                "milestone": es["milestones"][0] if len(es["milestones"]) == 1 else "",
+                "date": es["date"],
+                "n": None,
+                "status": "retracted" if es["retracted"] else ("linked" if es["linked"] else "unlinked"),
+                "comparable_group": "",
+                "note": "Detected automatically from files read by the extraction script.",
+            })
+
+    warnings, strict_fails = [], []
+
+    def _warn(msg: str, strict_block: bool = False):
+        if msg not in warnings:
+            warnings.append(msg)
+        if strict_block and msg not in strict_fails:
+            strict_fails.append(msg)
+
+    if undeclared:
+        non_reg = [f for f in undeclared if f not in _REGISTRY_FILES]
+        _warn(
+            "Extraction read file(s) not listed in the chart's declared sources (added automatically): "
+            + ", ".join(undeclared[:4]) + ".",
+            strict_block=(mode == "strict" and bool(non_reg)),
+        )
+
+    # Check retracted / superseded experiments or files
+    used_exps = []
+    for s in series:
+        for eid in s["experiments"]:
+            if eid not in used_exps:
+                used_exps.append(eid)
+    explicit_exps = set(sc["experiments"])
+    for eid in used_exps:
+        em = exp_map.get(eid)
+        if not em or eid in explicit_exps:
+            continue
+        if em["retracted"]:
+            _warn(
+                f"Uses experiment '{eid}', whose linked claim(s) were retracted.",
+                strict_block=(mode == "strict"),
+            )
+        elif em["superseded_by"]:
+            _warn(
+                f"Uses superseded experiment '{eid}' (newer correction: '{em['superseded_by']}').",
+                strict_block=(mode == "strict"),
+            )
+    for es in enriched_sources:
+        if es["retracted"] and es["opened_at_runtime"] and es["path"] not in scope_files and es["path"] not in _REGISTRY_FILES:
+            _warn(
+                f"Reads '{es['path']}', which is linked only to retracted claim(s).",
+                strict_block=(mode == "strict"),
+            )
+
+    # Comparability checks (in strict mode, catch silent cross-milestone / multi-era / unlinked mixing)
+    hist_asked = bool(_HIST_PROMPT_RE.search(prompt or ""))
+    if not all_comp:
+        msg = "Plotted series are not fully comparable" + (f": {comp_caveat}" if comp_caveat else ".")
+        _warn(msg, strict_block=(mode == "strict"))
+
+    if kind == "data" and mode == "strict":
+        series_ms = sorted({s["milestone"] for s in series if s["milestone"]})
+        art_ms = sorted({
+            ms for es in enriched_sources
+            if es["opened_at_runtime"] and es["path"] not in _REGISTRY_FILES
+            for ms in (es["milestones"] or [])
+        })
+        distinct_ms = series_ms if len(series_ms) > 1 else art_ms
+        if len(distinct_ms) > 1 and not hist_asked:
+            _warn(
+                f"Combines data from multiple milestones ({', '.join(distinct_ms)}) under 'Current & comparable only'. "
+                "Verify they share the same protocol, omit incomparable series, or switch to 'Allow historical comparison'.",
+                strict_block=True,
+            )
+        comp_groups = sorted({s["comparable_group"].lower() for s in series if s["comparable_group"]})
+        if len(comp_groups) > 1 and not hist_asked:
+            _warn(
+                f"Combines series from different protocol groups ({', '.join(comp_groups)}) on one figure.",
+                strict_block=True,
+            )
+        # Flag unlinked stray files read alongside recorded experiment data
+        if cat.get("experiments"):
+            unlinked_opened = [
+                es for es in enriched_sources
+                if es["opened_at_runtime"] and not es["linked"]
+                and es["path"] not in ref_files and es["path"] not in scope_files
+            ]
+            linked_opened = [es for es in enriched_sources if es["opened_at_runtime"] and es["linked"]]
+            if unlinked_opened:
+                u_names = ", ".join(es["path"] for es in unlinked_opened[:3])
+                # Block if mixed with linked files whose mtimes differ by > 7 days
+                age_gap = False
+                if linked_opened:
+                    l_times = [es["mtime"] for es in linked_opened if es.get("mtime")]
+                    u_times = [es["mtime"] for es in unlinked_opened if es.get("mtime")]
+                    if l_times and u_times and abs(max(l_times) - min(u_times)) > 7 * 86400:
+                        age_gap = True
+                _warn(
+                    f"Reads unlinked file(s) not tied to the experiment record ({u_names}) — verify they belong to the current protocol.",
+                    strict_block=age_gap,
+                )
+
+    integrity = "warning" if warnings else ("omitted" if omitted else "verified")
+    return {
+        "sources": enriched_sources,
+        "series": series,
+        "omitted": omitted,
+        "comparability": {"all_comparable": all_comp and not warnings, "caveat": comp_caveat},
+        "warnings": warnings,
+        "strict_failures": strict_fails,
+        "integrity": integrity,
+        "opened_files": actual_norm,
+        "undeclared_files": undeclared,
+    }
+
+
+def _plotly_text_slots(spec_obj: dict) -> list:
+    """Extract (slot_name, text) pairs for all visible titles, axis labels, legend names, and annotations."""
+    if not isinstance(spec_obj, dict):
+        return []
+    slots = []
+    layout = spec_obj.get("layout") if isinstance(spec_obj.get("layout"), dict) else {}
+
+    def _title_of(obj) -> str:
+        if isinstance(obj, str):
+            return obj.strip()
+        if isinstance(obj, dict):
+            return str(obj.get("text") or "").strip()
+        return ""
+
+    lt = _title_of(layout.get("title"))
+    if lt:
+        slots.append(("chart title", lt))
+    for ax in ("xaxis", "yaxis", "xaxis2", "yaxis2"):
+        if isinstance(layout.get(ax), dict):
+            at = _title_of(layout[ax].get("title"))
+            if at:
+                slots.append((f"{ax} label", at))
+    for i, tr in enumerate(spec_obj.get("data") or []):
+        if isinstance(tr, dict):
+            nm = str(tr.get("name") or "").strip()
+            if nm:
+                slots.append((f"legend '{nm[:30]}'", nm))
+    for i, ann in enumerate((layout.get("annotations") or [])[:10]):
+        if isinstance(ann, dict):
+            at = str(ann.get("text") or "").strip()
+            if at:
+                slots.append((f"annotation {i + 1}", at))
+    return slots
+
+
+def lint_viz_text(repo: Path, meta: dict, spec_obj: dict = None) -> dict:
+    """Check DataViz titles, captions, explanations, and Plotly labels against Sloop's plain-language rules."""
+    from .plain import _repo_term_context, lint_plain_text
+    from .slides_lint import find_ids
+
+    m = meta if isinstance(meta, dict) else {}
+    lrules, known_ac, known_hy = _repo_term_context(repo)
+    failures, warnings = [], []
+
+    title = str(m.get("title") or "").strip()
+    caption = str(m.get("caption") or "").strip()
+    how_to_read = str(m.get("how_to_read") or "").strip()
+    caveats = str(m.get("caveats") or "").strip()
+
+    if not caption:
+        failures.append("Missing `caption`: include 1–2 plain sentences stating the figure's main takeaway.")
+    if not how_to_read:
+        failures.append("Missing `how_to_read`: add 1–2 short plain sentences explaining the axes, groups, and any threshold line.")
+
+    for slot, txt, wt, wc in (
+        ("title", title, 16, 28),
+        ("caption", caption, 55, 95),
+        ("how_to_read", how_to_read, 55, 95),
+        ("caveats", caveats, 55, 95),
+    ):
+        if not txt:
+            continue
+        f, w = lint_plain_text(
+            txt, known_ac, known_hy, lrules,
+            word_target=wt, word_cap=wc, numbers_max=6, check_terms=False,
+        )
+        for msg in f:
+            failures.append(f"{slot}: {msg}")
+        for msg in w:
+            warnings.append(f"{slot}: {msg}")
+
+    # Check Plotly visible axis/legend/title strings for raw code names, paths, or internal IDs
+    for slot, txt in _plotly_text_slots(spec_obj or {}):
+        clean_txt = re.sub(r"<[^>]+>", " ", txt)
+        ids = find_ids(clean_txt)
+        if ids:
+            ex = ", ".join(f"{x} ({k})" for k, x in ids[:3])
+            failures.append(f"{slot}: replace internal or code names with plain words ({ex}).")
+
+    return {"failures": failures[:12], "warnings": warnings[:12]}
+
+
+def viz_progress(stage_key: str, *, repair: bool = False, prev_pct: int = 0) -> dict:
+    """Monotonic progress snapshot for DataViz generation (compatible with web/core.js progressBarHtml)."""
+    st = str(stage_key or "generate").strip().lower()
+    base = [("generate", "Analyze & design"), ("extract", "Extract data"), ("audit", "Check provenance")]
+    if repair or st in ("repair", "reextract"):
+        base.append(("repair", "Refine"))
+    pct_map = {"inspect": 14, "generate": 32, "extract": 64, "audit": 80, "repair": 86, "reextract": 94}
+    raw_pct = pct_map.get(st, 32)
+    pct = max(int(prev_pct or 0), min(98, raw_pct))
+    active_key = "generate" if st == "inspect" else ("repair" if st == "reextract" else st)
+    keys = [k for k, _ in base]
+    pos = keys.index(active_key) if active_key in keys else 0
+    steps = [
+        {"key": k, "label": lbl, "state": "done" if i < pos else "active" if i == pos else "pending"}
+        for i, (k, lbl) in enumerate(base)
+    ]
+    return {"pct": pct, "steps": steps}
 
 
 # ─────────────────────────────── visualization lifecycle ───────────────────────────────
@@ -605,7 +1414,7 @@ def _set_item_state(repo: Path, vid: str, **updates) -> None:
             _save_index(repo, idx)
 
 
-def create_viz_job(repo: Path, prompt: str, ref: dict = None, vid: str = "", mode: str = "create") -> tuple:
+def create_viz_job(repo: Path, prompt: str, ref: dict = None, vid: str = "", mode: str = "create", scope: dict = None) -> tuple:
     """Create or queue a refinement job in index.json. Returns (item_dict, chosen_model_dict, error_str)."""
     prompt = str(prompt or "").strip()
     if not prompt:
@@ -614,6 +1423,7 @@ def create_viz_job(repo: Path, prompt: str, ref: dict = None, vid: str = "", mod
     if not chosen or not chosen.get("ok"):
         return None, None, f"DataViz model '{eff_name}' isn't installed or available on PATH."
     now = time.time()
+    prog0 = viz_progress("inspect")
     with VIZ_LOCK:
         idx = _load_index(repo)
         if mode == "refine" and vid:
@@ -622,10 +1432,16 @@ def create_viz_job(repo: Path, prompt: str, ref: dict = None, vid: str = "", mod
                 return None, None, "That visualization no longer exists."
             if it.get("busy"):
                 return None, None, "This visualization is already updating."
-            it.update(busy=True, stage="Refining with " + chosen["name"] + "…", error="", updated_t=now)
+            next_scope = normalize_viz_scope(scope if scope is not None else it.get("scope"), it.get("ref"))
+            it.update(
+                busy=True, stage="Refining with " + chosen["name"] + "…",
+                pct=prog0["pct"], steps=prog0["steps"], scope=next_scope,
+                error="", updated_t=now,
+            )
             _save_index(repo, idx)
             return dict(it), chosen, ""
         clean_ref, _ = inspect_reference(repo, ref or {})
+        clean_scope = normalize_viz_scope(scope, clean_ref)
         new_id = f"v{int(now * 1000)}"
         while _find_item(idx, new_id):
             new_id = f"v{int(now * 1000)}_{len(idx['items'])}"
@@ -633,6 +1449,8 @@ def create_viz_job(repo: Path, prompt: str, ref: dict = None, vid: str = "", mod
             "id": new_id,
             "title": clip_words(prompt, 64),
             "caption": "",
+            "how_to_read": "",
+            "caveats": "",
             "kind": "data",
             "model": chosen["name"],
             "created_t": now,
@@ -641,12 +1459,19 @@ def create_viz_job(repo: Path, prompt: str, ref: dict = None, vid: str = "", mod
             "versions": 0,
             "prompt": prompt,
             "ref": clean_ref,
+            "scope": clean_scope,
             "milestone": clean_ref.get("milestone") or "",
             "sources": [],
+            "series": [],
+            "omitted": [],
+            "warnings": [],
+            "integrity": "verified",
             "has_extract": False,
             "sessions": {},
             "busy": True,
-            "stage": "Reading project data with " + chosen["name"] + "…",
+            "stage": "Inspecting project data with " + chosen["name"] + "…",
+            "pct": prog0["pct"],
+            "steps": prog0["steps"],
             "error": "",
         }
         idx["items"].insert(0, it)
@@ -656,13 +1481,19 @@ def create_viz_job(repo: Path, prompt: str, ref: dict = None, vid: str = "", mod
 
 
 def _build_prompt(repo: Path, prompt: str, ref: dict, is_refine: bool, prev_ver: dict,
-                  prev_extract: str, prev_html: str, first_turn: bool) -> str:
+                  prev_extract: str, prev_html: str, first_turn: bool,
+                  scope: dict = None, catalog: dict = None) -> str:
     parts = []
     if first_turn:
         rules = load_rules()
         parts.append(VIZ_PROMPT)
         if rules.get("writing"):
             parts.append("## How to write captions & labels for the researcher\n\n" + rules["writing"])
+        plain_ctx = _viz_plain_context(repo)
+        if plain_ctx:
+            parts.append("## Project vocabulary & running examples (match Milestones and Slides)\n\n" + plain_ctx)
+    cat = catalog if isinstance(catalog, dict) else viz_data_catalog(repo)
+    parts.append(_viz_scope_prompt(repo, scope or {}, cat))
     if not is_refine:
         _, schema_ctx = inspect_reference(repo, ref or {})
         if ref and ref.get("label"):
@@ -672,26 +1503,32 @@ def _build_prompt(repo: Path, prompt: str, ref: dict, is_refine: bool, prev_ver:
         parts.append("## Visualization request\n" + prompt)
     else:
         if first_turn and prev_ver:
-            parts.append(f"## Existing visualization to refine\nTitle: {prev_ver.get('title')}\n"
-                         f"Caption: {prev_ver.get('caption')}\nKind: {prev_ver.get('kind')}")
+            parts.append(
+                f"## Existing visualization to refine\nTitle: {prev_ver.get('title')}\n"
+                f"Caption: {prev_ver.get('caption')}\nHow to read: {prev_ver.get('how_to_read') or ''}\n"
+                f"Caveats: {prev_ver.get('caveats') or ''}\nKind: {prev_ver.get('kind')}"
+            )
             if prev_extract:
                 parts.append("Current `viz-extract` script:\n```python\n" + prev_extract[:12000] + "\n```")
             if prev_html:
                 parts.append("Current `viz-html`:\n```html\n" + prev_html[:12000] + "\n```")
         parts.append("## Refinement requested by the researcher\n" + prompt
-                     + "\n\nReturn the complete updated fenced blocks (`viz-meta` and updated `viz-extract` / `viz-html`).")
+                     + "\n\nReturn the complete updated fenced blocks (`viz-meta` with `caption`, `how_to_read`, `caveats`, "
+                     "`series`, `omitted`, `comparability`, plus updated `viz-extract` / `viz-html`).")
     return "\n\n".join(parts)
 
 
 def run_viz_job(repo: Path, vid: str, prompt: str, chosen: dict, is_refine: bool = False,
                 env: dict = None, on_proc=None, is_stopped=None) -> dict:
-    """Execute model generation + sandboxed extract.py (with 1 auto-repair pass) and save a new version."""
+    """Execute model generation + audited sandboxed extract.py + provenance/plain-language check
+    (with 1 automatic same-session repair pass) and save a new version."""
     with VIZ_LOCK:
         idx = _load_index(repo)
         it = _find_item(idx, vid)
         if not it:
             return {"ok": False, "error": "Visualization deleted."}
         ref = dict(it.get("ref") or {})
+        scope = normalize_viz_scope(it.get("scope"), ref)
         sessions = dict(it.get("sessions") or {})
         prev_v = int(it.get("version") or 0)
 
@@ -702,66 +1539,122 @@ def run_viz_job(repo: Path, vid: str, prompt: str, chosen: dict, is_refine: bool
         prev_extract = read_text(pdir / "extract.py")
         prev_html = read_text(pdir / "view.html")
 
+    catalog = viz_data_catalog(repo)
+    allowed_files = resolve_allowed_files(repo, scope, catalog) if scope["mode"] == "selected" else None
+    cur_pct = 14
+
+    def _stage(stage_key: str, label: str, *, repair: bool = False) -> None:
+        nonlocal cur_pct
+        pr = viz_progress(stage_key, repair=repair, prev_pct=cur_pct)
+        cur_pct = pr["pct"]
+        _set_item_state(repo, vid, stage=label, pct=pr["pct"], steps=pr["steps"])
+
+    _stage("generate", ("Refining with " if is_refine else "Designing visualization with ") + chosen["name"] + "…")
     sess_key = str(chosen.get("spec") or chosen["name"])
-    session = sessions.get(sess_key, "") if is_refine else ""
-    full_prompt = _build_prompt(repo, prompt, ref, is_refine, prev_ver, prev_extract, prev_html, first_turn=not session)
+    # Start fresh session if scope changed on refine so the model cleanly adopts new allowlist/policy
+    prev_scope = normalize_viz_scope(prev_ver.get("scope"), ref) if prev_ver else None
+    scope_changed = bool(is_refine and prev_scope and prev_scope != scope)
+    session = "" if scope_changed else (sessions.get(sess_key, "") if is_refine else "")
+    full_prompt = _build_prompt(
+        repo, prompt, ref, is_refine, prev_ver, prev_extract, prev_html,
+        first_turn=not session, scope=scope, catalog=catalog,
+    )
 
     text, sid, err = _run_model(repo, chosen, full_prompt, session, env, on_proc, is_stopped)
     if session and not text and err != "Stopped.":
-        full_prompt = _build_prompt(repo, prompt, ref, is_refine, prev_ver, prev_extract, prev_html, first_turn=True)
+        full_prompt = _build_prompt(
+            repo, prompt, ref, is_refine, prev_ver, prev_extract, prev_html,
+            first_turn=True, scope=scope, catalog=catalog,
+        )
         text, sid, err = _run_model(repo, chosen, full_prompt, "", env, on_proc, is_stopped)
     if err or not text:
-        _set_item_state(repo, vid, busy=False, stage="", error=err or "No reply from model.")
+        _set_item_state(repo, vid, busy=False, stage="", pct=0, steps=[], error=err or "No reply from model.")
         return {"ok": False, "error": err or "No reply from model."}
 
     parsed = parse_viz_response(text)
     spec_obj, data_obj, table_rows, extract_err = None, None, [], ""
+    payload, opened_files, blocked_files = None, [], []
+    prov, text_lint = None, {"failures": [], "warnings": []}
 
-    # Run extract.py if provided, with 1 automatic repair pass if it fails
+    # Extract + provenance audit + plain-language lint, with 1 automatic same-session repair pass
     for attempt in range(2):
-        if not parsed["extract_py"]:
-            break
-        _set_item_state(repo, vid, stage="Running data extraction…" if attempt == 0 else "Fixing extraction script…")
-        payload, extract_err = run_extract_script(repo, parsed["extract_py"])
-        if payload and not extract_err:
-            table_rows = payload.get("table") if isinstance(payload.get("table"), list) else []
-            if payload.get("mode") == "plotly":
-                spec_obj = {"data": payload["data"], "layout": payload.get("layout") or {},
-                            "config": payload.get("config") or {}}
-            else:
-                data_obj = payload.get("data")
-            break
-        if attempt == 0 and not (is_stopped and is_stopped()):
-            fix_prompt = (
-                "Your `viz-extract` script failed when executed read-only against the project repo:\n\n"
-                f"```\n{extract_err}\n```\n\n"
-                "Inspect the actual file(s) and return the complete corrected `viz-meta`, `viz-extract` "
-                "(and `viz-html` if needed) blocks."
+        spec_obj, data_obj, table_rows, extract_err = None, None, [], ""
+        payload, opened_files, blocked_files = None, [], []
+        if parsed["extract_py"]:
+            _stage("extract" if attempt == 0 else "reextract",
+                   "Running verified data extraction…" if attempt == 0 else "Re-running verified extraction…",
+                   repair=(attempt > 0))
+            payload, opened_files, blocked_files, extract_err = run_extract_script_audited(
+                repo, parsed["extract_py"], allowed_files=allowed_files,
             )
-            _set_item_state(repo, vid, stage="Repairing extraction script with " + chosen["name"] + "…")
-            text2, sid2, err2 = _run_model(repo, chosen, fix_prompt, sid, env, on_proc, is_stopped)
-            if sid2:
-                sid = sid2
-            if text2 and not err2:
-                p2 = parse_viz_response(text2)
-                if p2["extract_py"] or p2["html"] or p2["plotly"]:
-                    if not p2["meta"]:
-                        p2["meta"] = parsed["meta"]
-                    if not p2["html"] and parsed["html"]:
-                        p2["html"] = parsed["html"]
-                    parsed = p2
-                    continue
-        break
+            if payload and not extract_err:
+                table_rows = payload.get("table") if isinstance(payload.get("table"), list) else []
+                if payload.get("mode") == "plotly":
+                    spec_obj = {"data": payload["data"], "layout": payload.get("layout") or {},
+                                "config": payload.get("config") or {}}
+                else:
+                    data_obj = payload.get("data")
+        if not spec_obj and parsed["plotly"]:
+            spec_obj = {"data": parsed["plotly"]["data"], "layout": parsed["plotly"].get("layout") or {},
+                        "config": parsed["plotly"].get("config") or {}}
 
-    if not spec_obj and parsed["plotly"]:
-        spec_obj = {"data": parsed["plotly"]["data"], "layout": parsed["plotly"].get("layout") or {},
-                    "config": parsed["plotly"].get("config") or {}}
+        _stage("audit", "Checking data provenance & plain language…", repair=(attempt > 0))
+        meta_cur = parsed["meta"] or {}
+        prov = audit_viz_provenance(
+            repo, meta_cur, payload or {}, opened_files, scope, ref=ref, prompt=prompt, catalog=catalog,
+        )
+        text_lint = lint_viz_text(repo, meta_cur, spec_obj)
+
+        repair_items = []
+        if parsed["extract_py"] and extract_err:
+            if blocked_files:
+                repair_items.append(
+                    "Data scope blocked reading unapproved file(s): " + ", ".join(blocked_files[:5])
+                    + ". Read ONLY the approved files listed in Data Scope, and record any missing data in `omitted`."
+                )
+            else:
+                repair_items.append(f"`viz-extract` failed when executed read-only:\n```\n{extract_err}\n```")
+        elif not spec_obj and not parsed["html"]:
+            repair_items.append("Return a valid visualization (`viz-extract`, `viz-html`, or `viz-plotly`).")
+        else:
+            for sf in prov["strict_failures"]:
+                repair_items.append(f"[Data comparability] {sf}")
+            for lf in text_lint["failures"]:
+                repair_items.append(f"[Plain language & caption] {lf}")
+
+        if not repair_items or attempt == 1 or (is_stopped and is_stopped()):
+            break
+
+        fix_prompt = (
+            "Before showing this visualization to the researcher, fix these automatic check issues:\n\n"
+            + "\n".join(f"- {x}" for x in repair_items[:10])
+            + "\n\nRemember: under strict scope, NEVER backfill missing data from older or incompatible runs — "
+            "omit missing items and explain why in `omitted` and `caveats`. Keep all visible titles, captions, "
+            "`how_to_read`, axis labels, and legends in plain words (zero `snake_case`, file paths, or internal IDs). "
+            "Return the complete corrected fenced blocks (`viz-meta` and `viz-extract` / `viz-html`)."
+        )
+        _stage("repair", "Refining provenance & plain language with " + chosen["name"] + "…", repair=True)
+        text2, sid2, err2 = _run_model(repo, chosen, fix_prompt, sid, env, on_proc, is_stopped)
+        if sid2:
+            sid = sid2
+        if text2 and not err2:
+            p2 = parse_viz_response(text2)
+            if p2["extract_py"] or p2["html"] or p2["plotly"] or p2["meta"]:
+                if not p2["meta"]:
+                    p2["meta"] = parsed["meta"]
+                if not p2["extract_py"] and parsed["extract_py"] and not p2["plotly"]:
+                    p2["extract_py"] = parsed["extract_py"]
+                if not p2["html"] and parsed["html"]:
+                    p2["html"] = parsed["html"]
+                parsed = p2
+                continue
+        break
 
     has_html = bool(parsed["html"])
     has_spec = bool(spec_obj)
     if not has_spec and not has_html:
         msg = extract_err or "The model didn't return a valid visualization (`viz-extract`, `viz-html`, or `viz-plotly`)."
-        _set_item_state(repo, vid, busy=False, stage="", error=msg)
+        _set_item_state(repo, vid, busy=False, stage="", pct=0, steps=[], error=msg)
         return {"ok": False, "error": msg}
 
     meta = parsed["meta"] or {}
@@ -769,14 +1662,16 @@ def run_viz_job(repo: Path, vid: str, prompt: str, chosen: dict, is_refine: bool
     if kind not in ("data", "explainer"):
         kind = "data" if parsed["extract_py"] else "explainer"
     if not parsed["extract_py"] and kind == "data":
-        # Without an extraction script, treat as conceptual explainer unless explicitly sourced
         kind = "explainer"
 
-    src_paths = list(meta.get("sources") or []) + list(ref.get("files") or [])
-    sources = _snapshot_sources(repo, src_paths)
+    if prov is None:
+        prov = audit_viz_provenance(repo, meta, payload or {}, opened_files, scope, ref=ref, prompt=prompt, catalog=catalog)
+    sources = prov["sources"]
     milestone = str(meta.get("milestone") or ref.get("milestone") or prev_ver.get("milestone") or "")
     title = clip_words(str(meta.get("title") or prev_ver.get("title") or prompt), 84)
     caption = clip_words(str(meta.get("caption") or ""), 650)
+    how_to_read = clip_words(str(meta.get("how_to_read") or ""), 650)
+    caveats = clip_words(str(meta.get("caveats") or ""), 500)
     now = time.time()
 
     with VIZ_LOCK:
@@ -801,10 +1696,21 @@ def run_viz_job(repo: Path, vid: str, prompt: str, chosen: dict, is_refine: bool
             "prompt": prompt,
             "title": title,
             "caption": caption,
+            "how_to_read": how_to_read,
+            "caveats": caveats,
             "kind": kind,
             "model": chosen["name"],
             "milestone": milestone,
+            "scope": scope,
             "sources": sources,
+            "series": prov["series"],
+            "omitted": prov["omitted"],
+            "comparability": prov["comparability"],
+            "warnings": prov["warnings"],
+            "integrity": prov["integrity"],
+            "opened_files": prov["opened_files"],
+            "undeclared_files": prov["undeclared_files"],
+            "text_lint": text_lint,
             "table": table_rows[:25],
             "has_extract": bool(parsed["extract_py"]),
             "has_spec": has_spec,
@@ -817,16 +1723,25 @@ def run_viz_job(repo: Path, vid: str, prompt: str, chosen: dict, is_refine: bool
         it.update(
             title=title,
             caption=caption,
+            how_to_read=how_to_read,
+            caveats=caveats,
             kind=kind,
             model=chosen["name"],
             milestone=milestone,
+            scope=scope,
             sources=sources,
+            series=prov["series"],
+            omitted=prov["omitted"],
+            warnings=prov["warnings"],
+            integrity=prov["integrity"],
             has_extract=bool(parsed["extract_py"]),
             version=new_v,
             versions=new_v,
             updated_t=now,
             busy=False,
             stage="",
+            pct=0,
+            steps=[],
             error="",
         )
         _save_index(repo, idx)
@@ -834,7 +1749,7 @@ def run_viz_job(repo: Path, vid: str, prompt: str, chosen: dict, is_refine: bool
 
 
 def rerun_viz_data(repo: Path, vid: str, v: int = 0) -> dict:
-    """Instant zero-LLM refresh: re-execute saved extract.py against current project files."""
+    """Instant zero-LLM refresh: re-execute saved extract.py against current project files (honoring saved data scope)."""
     with VIZ_LOCK:
         idx = _load_index(repo)
         it = _find_item(idx, vid)
@@ -845,10 +1760,15 @@ def rerun_viz_data(repo: Path, vid: str, v: int = 0) -> dict:
         ver_num = int(v or it.get("version") or 0)
         vdir = _ver_dir(repo, vid, ver_num)
         script = read_text(vdir / "extract.py")
+        ver_meta0 = load_json(vdir / "version.json", {}) or {}
+        scope = normalize_viz_scope(ver_meta0.get("scope") or it.get("scope"), it.get("ref"))
+        ref = dict(it.get("ref") or {})
         if not script:
             return {"ok": False, "msg": "This visualization doesn't have an extraction script to re-run."}
 
-    payload, err = run_extract_script(repo, script)
+    catalog = viz_data_catalog(repo)
+    allowed_files = resolve_allowed_files(repo, scope, catalog) if scope["mode"] == "selected" else None
+    payload, opened_files, _, err = run_extract_script_audited(repo, script, allowed_files=allowed_files)
     if err or not payload:
         return {"ok": False, "msg": err or "Re-run failed."}
 
@@ -867,11 +1787,24 @@ def rerun_viz_data(repo: Path, vid: str, v: int = 0) -> dict:
             save_json(vdir / "data.json", payload.get("data"))
         if isinstance(payload.get("table"), list):
             ver_meta["table"] = payload["table"][:25]
-        refreshed_sources = _snapshot_sources(repo, [s.get("path") for s in (ver_meta.get("sources") or it.get("sources") or [])])
-        ver_meta["sources"] = refreshed_sources
+        prov = audit_viz_provenance(
+            repo, ver_meta, payload, opened_files, scope, ref=ref, prompt=ver_meta.get("prompt") or "", catalog=catalog,
+        )
+        ver_meta["sources"] = prov["sources"]
+        ver_meta["series"] = prov["series"]
+        ver_meta["omitted"] = prov["omitted"]
+        ver_meta["comparability"] = prov["comparability"]
+        ver_meta["warnings"] = prov["warnings"]
+        ver_meta["integrity"] = prov["integrity"]
+        ver_meta["opened_files"] = prov["opened_files"]
+        ver_meta["undeclared_files"] = prov["undeclared_files"]
         ver_meta["refreshed_t"] = now
         save_json(vdir / "version.json", ver_meta)
-        it["sources"] = refreshed_sources
+        it["sources"] = prov["sources"]
+        it["series"] = prov["series"]
+        it["omitted"] = prov["omitted"]
+        it["warnings"] = prov["warnings"]
+        it["integrity"] = prov["integrity"]
         it["updated_t"] = now
         it["error"] = ""
         _save_index(repo, idx)
@@ -923,8 +1856,11 @@ def viz_list_view(repo: Path, active_runs: set = None) -> dict:
                 "versions": int(it.get("versions") or 0),
                 "has_extract": bool(it.get("has_extract")),
                 "stale": stale,
+                "integrity": it.get("integrity") or ("warning" if it.get("warnings") else "verified"),
+                "warn_count": len(it.get("warnings") or []),
                 "busy": bool(it.get("busy")),
                 "stage": it.get("stage") or "",
+                "pct": int(it.get("pct") or 0),
                 "error": it.get("error") or "",
                 "ref": it.get("ref") or {},
             })
@@ -937,6 +1873,7 @@ def viz_list_view(repo: Path, active_runs: set = None) -> dict:
         "model_ok": bool(chosen and chosen.get("ok")),
         "models": [{"name": m["name"], "kind": m["kind"], "ok": m["ok"]} for m in models],
         "starters": starter_suggestions(repo),
+        "catalog": viz_data_catalog(repo),
     }
 
 
@@ -966,20 +1903,34 @@ def viz_item_view(repo: Path, vid: str, v: int = 0, active_runs: set = None) -> 
                          "model": vm.get("model") or ""})
     sources = ver_meta.get("sources") or item.get("sources") or []
     stale = bool(ver_meta.get("has_extract")) and not item.get("busy") and sources_stale(repo, sources)
+    scope = normalize_viz_scope(ver_meta.get("scope") or item.get("scope"), item.get("ref"))
+    warnings = ver_meta.get("warnings") if "warnings" in ver_meta else (item.get("warnings") or [])
+    omitted = ver_meta.get("omitted") if "omitted" in ver_meta else (item.get("omitted") or [])
+    integrity = ver_meta.get("integrity") or item.get("integrity") or ("warning" if warnings else ("omitted" if omitted else "verified"))
     return {
         "id": vid,
         "title": ver_meta.get("title") or item.get("title") or "Untitled visual",
         "caption": ver_meta.get("caption") or item.get("caption") or "",
+        "how_to_read": ver_meta.get("how_to_read") or item.get("how_to_read") or "",
+        "caveats": ver_meta.get("caveats") or item.get("caveats") or "",
         "kind": ver_meta.get("kind") or item.get("kind") or "data",
         "model": ver_meta.get("model") or item.get("model") or "",
         "milestone": ver_meta.get("milestone") or item.get("milestone") or "",
         "prompt": ver_meta.get("prompt") or item.get("prompt") or "",
         "ref": item.get("ref") or {},
+        "scope": scope,
         "t": ver_meta.get("refreshed_t") or ver_meta.get("t") or item.get("updated_t") or 0,
         "started_t": item.get("updated_t") or 0,
         "v": ver_num,
         "versions": ver_list,
         "sources": sources,
+        "series": ver_meta.get("series") if "series" in ver_meta else (item.get("series") or []),
+        "omitted": omitted,
+        "comparability": ver_meta.get("comparability") or {"all_comparable": not warnings, "caveat": ""},
+        "warnings": warnings,
+        "integrity": integrity,
+        "opened_files": ver_meta.get("opened_files") or [],
+        "undeclared_files": ver_meta.get("undeclared_files") or [],
         "table": ver_meta.get("table") or [],
         "extract_py": extract_py,
         "has_extract": bool(ver_meta.get("has_extract")),
@@ -988,6 +1939,8 @@ def viz_item_view(repo: Path, vid: str, v: int = 0, active_runs: set = None) -> 
         "stale": stale,
         "busy": bool(item.get("busy")) and (vid in active_runs),
         "stage": item.get("stage") or "",
+        "pct": int(item.get("pct") or 0),
+        "steps": item.get("steps") or [],
         "error": item.get("error") or "",
     }
 
@@ -1072,17 +2025,65 @@ def render_viz_frame_html(repo: Path, vid: str, v: int = 0, theme: str = "light"
     )
 
     body_parts = []
+    standalone_foot = []
     if standalone:
         title_esc = _html.escape(ver_meta.get("title") or it.get("title") or "Visualization")
         cap_esc = _html.escape(ver_meta.get("caption") or it.get("caption") or "")
+        how_esc = _html.escape(ver_meta.get("how_to_read") or it.get("how_to_read") or "")
+        cav_esc = _html.escape(ver_meta.get("caveats") or it.get("caveats") or "")
         kind_note = " · Conceptual explainer (illustrative)" if ver_meta.get("kind") == "explainer" else ""
+        sc_mode = (ver_meta.get("scope") or {}).get("mode") or "strict"
+        sc_lbl = {"strict": "Current & comparable only", "historical": "Historical comparison", "selected": "Selected sources"}.get(sc_mode, sc_mode)
+        warns = ver_meta.get("warnings") or []
+        omits = ver_meta.get("omitted") or []
+        series_list = ver_meta.get("series") or []
         srcs = ", ".join(s.get("path", "") for s in (ver_meta.get("sources") or []) if s.get("path"))
         body_parts.append(
             f'<header class="ex-head"><h1>{title_esc}</h1>'
-            + (f'<p class="ex-cap">{cap_esc}</p>' if cap_esc else "")
             + f'<div class="ex-meta">{_html.escape(repo.name)}{_html.escape(kind_note)}'
-            + (f' · Sources: {_html.escape(srcs)}' if srcs else "") + '</div></header>'
+            + (f' · Scope: {_html.escape(sc_lbl)}' if ver_meta.get("kind") != "explainer" else "")
+            + '</div></header>'
         )
+        if warns:
+            body_parts.append(
+                '<div class="ex-warn"><strong>Data comparability warning:</strong> '
+                + " ".join(_html.escape(w) for w in warns) + '</div>'
+            )
+        if omits:
+            body_parts.append(
+                '<div class="ex-omit"><strong>Not shown (no comparable current data):</strong> '
+                + "; ".join(f"{_html.escape(o.get('item', ''))} ({_html.escape(o.get('reason', ''))})" for o in omits)
+                + '</div>'
+            )
+        if cap_esc or how_esc or cav_esc:
+            standalone_foot.append(
+                '<section class="ex-note">'
+                + (f'<p class="ex-cap"><strong>Takeaway:</strong> {cap_esc}</p>' if cap_esc else "")
+                + (f'<p class="ex-how"><strong>How to read this:</strong> {how_esc}</p>' if how_esc else "")
+                + (f'<p class="ex-cav"><strong>Caveats:</strong> {cav_esc}</p>' if cav_esc else "")
+                + '</section>'
+            )
+        if series_list:
+            row_parts = []
+            for s in series_list:
+                n_str = f"n={s.get('n')}" if s.get("n") is not None else ""
+                det_s = " · ".join(x for x in (s.get("date") or "", n_str, s.get("note") or "") if x) or "—"
+                where_s = ", ".join(s.get("experiments") or []) or s.get("milestone") or "—"
+                files_s = ", ".join(s.get("files") or []) or "—"
+                row_parts.append(
+                    f"<tr><td>{_html.escape(s.get('name', ''))}</td>"
+                    f"<td>{_html.escape(where_s)}</td>"
+                    f"<td>{_html.escape(files_s)}</td>"
+                    f"<td>{_html.escape(det_s)}</td></tr>"
+                )
+            rows_h = "".join(row_parts)
+            standalone_foot.append(
+                '<section class="ex-prov"><h2>Data used</h2>'
+                '<table><thead><tr><th>Series / group</th><th>Experiment / milestone</th><th>Source file(s)</th><th>Details</th></tr></thead>'
+                f'<tbody>{rows_h}</tbody></table></section>'
+            )
+        elif srcs:
+            standalone_foot.append(f'<p class="ex-meta" style="margin-top:12px">Sources: {_html.escape(srcs)}</p>')
 
     if spec and not raw_html:
         body_parts.append('<div id="viz-plot" style="width:100%;min-height:420px"></div>')
@@ -1145,12 +2146,17 @@ def render_viz_frame_html(repo: Path, vid: str, v: int = 0, theme: str = "light"
         f"<style>{vars_css}"
         "*{box-sizing:border-box}html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);font:14px/1.5 var(--ui)}"
         "body{padding:" + ("24px 28px;max-width:1100px;margin:0 auto" if standalone else "10px 12px") + "}"
-        ".ex-head{margin-bottom:18px;padding-bottom:12px;border-bottom:1px solid var(--rule)}"
-        ".ex-head h1{margin:0 0 6px;font-size:20px}.ex-cap{margin:0 0 6px;color:var(--ink);font-size:14.5px}"
-        ".ex-meta{color:var(--soft);font-size:12.5px}"
+        ".ex-head{margin-bottom:14px;padding-bottom:10px;border-bottom:1px solid var(--rule)}"
+        ".ex-head h1{margin:0 0 4px;font-size:20px}.ex-meta{color:var(--soft);font-size:12.5px}"
+        ".ex-warn{margin:0 0 12px;padding:10px 12px;border-radius:7px;border:1px solid var(--warn);background:rgba(168,98,0,.09);color:var(--ink);font-size:13px}"
+        ".ex-omit{margin:0 0 12px;padding:8px 12px;border-radius:7px;border:1px solid var(--rule);background:var(--panel);color:var(--soft);font-size:13px}"
+        ".ex-note{margin-top:14px;padding:12px 14px;border-radius:8px;border:1px solid var(--rule);background:var(--panel)}"
+        ".ex-note p{margin:0 0 6px;font-size:14px}.ex-note p:last-child{margin-bottom:0}.ex-cav{color:var(--soft)}"
+        ".ex-prov{margin-top:14px}.ex-prov h2{margin:0 0 8px;font-size:14px;color:var(--soft);text-transform:uppercase;letter-spacing:.04em}"
+        ".ex-prov table{border-collapse:collapse;width:100%;font-size:12.5px}.ex-prov th,.ex-prov td{text-align:left;padding:6px 10px;border-bottom:1px solid var(--rule)}"
         "svg{max-width:100%;height:auto}"
         "</style>"
-        f"{plotly_tag}</head><body>{''.join(body_parts)}{resize_script}</body></html>"
+        f"{plotly_tag}</head><body>{''.join(body_parts)}{''.join(standalone_foot)}{resize_script}</body></html>"
     )
     slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", (ver_meta.get("title") or vid).lower()).strip("-")[:48] or vid
     return f"{slug}-v{ver_num}.html", doc

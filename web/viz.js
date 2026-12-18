@@ -3,6 +3,32 @@
 let VZ = null, vzRepo = null, vzSig = "", vzPoll = null;
 let vzMode = "view", vzSel = null, vzVer = 0, vzDetail = null, vzDetailSig = "";
 let vzRef = null, vzDraftPrompt = "", vzRefineOpen = false, vzFrameKey = "", vzLoading = false;
+let vzScope = {mode: "strict", experiments: [], files: []}, vzSrcFilter = "";
+let vzRefineScope = {mode: "strict", experiments: [], files: []}, vzRefineFilter = "", vzRefineDraft = "";
+
+const VZ_SCOPE_LABELS = {
+  strict: "Current & comparable only",
+  historical: "Allow historical comparison",
+  selected: "Only selected sources",
+};
+const VZ_SCOPE_HINTS = {
+  strict: "Never backfills missing data from older, superseded, or retracted runs — omits missing items and explains why.",
+  historical: "Allows comparing across milestones or earlier runs; every series is labeled with its milestone or era.",
+  selected: "Enforced at runtime: the extraction script can read ONLY the experiments and files checked below.",
+};
+function cloneScope(sc) {
+  const s = sc && typeof sc === "object" ? sc : {};
+  const mode = VZ_SCOPE_LABELS[s.mode] ? s.mode : "strict";
+  return {mode, experiments: [...(s.experiments || [])], files: [...(s.files || [])]};
+}
+function vzScopeLabel(sc) {
+  const s = cloneScope(sc);
+  if (s.mode === "selected") {
+    const n = s.experiments.length + s.files.length;
+    return n ? `Selected sources (${n})` : "Selected sources";
+  }
+  return VZ_SCOPE_LABELS[s.mode] || VZ_SCOPE_LABELS.strict;
+}
 
 const vzDark = () => matchMedia("(prefers-color-scheme: dark)").matches;
 function vzAge(t) {
@@ -29,8 +55,13 @@ function vzAboutDetail(id) {
   const L = [
     `DataViz visualization “${d.title}” (${d.kind === "explainer" ? "conceptual explainer" : "data-backed chart"}, built by ${d.model || "DataViz model"}).`,
   ];
-  if (d.caption) L.push(`Caption: ${d.caption}`);
+  if (d.caption) L.push(`Takeaway: ${d.caption}`);
+  if (d.how_to_read) L.push(`How to read: ${d.how_to_read}`);
+  if (d.caveats) L.push(`Caveats: ${d.caveats}`);
   if (d.milestone) L.push(`Milestone: ${d.milestone}`);
+  if (d.scope && d.scope.mode) L.push(`Data scope: ${vzScopeLabel(d.scope)}`);
+  if ((d.warnings || []).length) L.push("Comparability warnings:", ...d.warnings.map(w => `- ${w}`));
+  if ((d.omitted || []).length) L.push("Omitted (no comparable data):", ...d.omitted.map(o => `- ${o.item}: ${o.reason}`));
   if (d.prompt) L.push(`Prompt: ${d.prompt}`);
   if ((d.sources || []).length) L.push("Source files:", ...d.sources.map(s => `- \`${s.path}\``));
   if ((d.table || []).length) L.push("Summary data (sample):", "```json\n" + JSON.stringify(d.table.slice(0, 12), null, 2).slice(0, 2000) + "\n```");
@@ -130,10 +161,12 @@ function vizSuggestionsFor(ref) {
   return (VZ && VZ.starters) || [];
 }
 
-function openDataViz({ref = null, prompt = "", autoRun = false} = {}) {
+function openDataViz({ref = null, prompt = "", autoRun = false, scope = null} = {}) {
   if ($("#dlg") && $("#dlg").open) $("#dlg").close();
   vzRef = ref;
   vzDraftPrompt = String(prompt || "");
+  vzScope = scope ? cloneScope(scope) : {mode: "strict", experiments: [], files: []};
+  vzSrcFilter = "";
   vzMode = "create";
   vzRefineOpen = false;
   setView("viz");
@@ -158,6 +191,8 @@ function openVizItem(id) {
 function resetViz() {
   VZ = null; vzRepo = null; vzSig = ""; vzSel = null; vzVer = 0;
   vzDetail = null; vzDetailSig = ""; vzRef = null; vzDraftPrompt = "";
+  vzScope = {mode: "strict", experiments: [], files: []}; vzSrcFilter = "";
+  vzRefineScope = {mode: "strict", experiments: [], files: []}; vzRefineFilter = ""; vzRefineDraft = "";
   vzRefineOpen = false; vzFrameKey = ""; vzMode = "view";
   clearTimeout(vzPoll);
   const el = $("#viz"); if (el) el.innerHTML = "";
@@ -273,15 +308,74 @@ function vizTableHtml(rows) {
     + `</tbody></table></div>`;
 }
 
+function vizScopePickerHtml(which, sc, filterTxt) {
+  const s = cloneScope(sc);
+  const modeId = which === "refine" ? "vz-refine-scope-mode" : "vz-scope-mode";
+  const filtId = which === "refine" ? "vz-refine-src-filter" : "vz-src-filter";
+  const cat = (VZ && VZ.catalog) || {experiments: [], files: []};
+  const exps = cat.experiments || [], files = cat.files || [];
+  const q = String(filterTxt || "").trim().toLowerCase();
+  const matchExp = (e) => !q || `${e.id} ${e.milestone || ""} ${e.summary || ""} ${e.date || ""}`.toLowerCase().includes(q);
+  const matchFile = (f) => !q || `${f.path} ${(f.milestones || []).join(" ")} ${(f.experiments || []).join(" ")}`.toLowerCase().includes(q);
+  let pickerBody = "";
+  if (s.mode === "selected") {
+    const expSet = new Set(s.experiments), fileSet = new Set(s.files);
+    const visExps = exps.filter(matchExp), visFiles = files.filter(matchFile);
+    const totalCount = exps.length + files.length;
+    const selCount = expSet.size + fileSet.size;
+    const expRows = visExps.map(e => {
+      const warnTag = ["retracted", "superseded", "refuted", "contested"].includes(e.status)
+        ? ` <span class="vz-st-tag vz-st-${esc(e.status)}">${esc(e.status)}</span>` : "";
+      const meta = [e.milestone, e.date, e.artifact_files && e.artifact_files.length ? `${e.artifact_files.length} file${e.artifact_files.length === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
+      return `<label class="vz-pick-row"><input type="checkbox" data-vz-pick="${esc(which)}" data-pick-kind="exp" value="${esc(e.id)}"${expSet.has(e.id) ? " checked" : ""}>`
+        + `<span class="vz-pick-main"><strong>${esc(e.id)}</strong>${warnTag}${meta ? ` <span class="hint">${esc(meta)}</span>` : ""}`
+        + `${e.summary ? `<span class="vz-pick-sub">${esc(e.summary)}</span>` : ""}</span></label>`;
+    }).join("");
+    const fileRows = visFiles.map(f => {
+      const warnTag = f.retracted ? ` <span class="vz-st-tag vz-st-retracted">retracted</span>` : !f.linked ? ` <span class="vz-st-tag">unlinked</span>` : "";
+      const meta = [(f.milestones || []).join(", "), f.date].filter(Boolean).join(" · ");
+      return `<label class="vz-pick-row"><input type="checkbox" data-vz-pick="${esc(which)}" data-pick-kind="file" value="${esc(f.path)}"${fileSet.has(f.path) ? " checked" : ""}>`
+        + `<span class="vz-pick-main"><code>${esc(f.path)}</code>${warnTag}${meta ? ` <span class="hint">${esc(meta)}</span>` : ""}</span></label>`;
+    }).join("");
+    pickerBody = `<div class="vz-picker">
+      <div class="vz-picker-head">
+        ${totalCount > 6 ? `<input type="search" id="${esc(filtId)}" class="vz-pick-search" data-vz-filter="${esc(which)}" value="${esc(filterTxt || "")}" placeholder="Filter experiments or files…">` : ""}
+        <span class="hint grow">${selCount ? `${selCount} selected` : "Select experiments or files below"}</span>
+        ${selCount ? `<button type="button" class="link" data-vz-pick-clear="${esc(which)}">Clear</button>` : ""}
+      </div>
+      ${totalCount ? `<div class="vz-picker-list">
+        ${visExps.length ? `<div class="vz-pick-sec">Experiments</div>${expRows}` : ""}
+        ${visFiles.length ? `<div class="vz-pick-sec">Project data files</div>${fileRows}` : ""}
+        ${(!visExps.length && !visFiles.length) ? `<p class="hint">No sources match “${esc(filterTxt)}”.</p>` : ""}
+      </div>` : `<p class="hint">No recorded experiments or data files found in this project yet.</p>`}
+    </div>`;
+  }
+  return `<div class="vz-scope-box">
+    <div class="vz-scope-row">
+      <label class="msel-lbl" for="${esc(modeId)}"><span>Data scope</span>
+        <select id="${esc(modeId)}" class="msel vz-scope-sel" data-vz-scope="${esc(which)}">
+          <option value="strict"${s.mode === "strict" ? " selected" : ""}>Current &amp; comparable only</option>
+          <option value="historical"${s.mode === "historical" ? " selected" : ""}>Allow historical comparison</option>
+          <option value="selected"${s.mode === "selected" ? " selected" : ""}>Only selected sources…</option>
+        </select>
+      </label>
+      <span class="hint vz-scope-hint">${esc(VZ_SCOPE_HINTS[s.mode] || "")}</span>
+    </div>
+    ${pickerBody}
+  </div>`;
+}
+
 function vizSidebarHtml() {
   const items = (VZ && VZ.items) || [];
   const list = items.map(it => {
     const sel = vzMode === "view" && vzSel === it.id;
-    const sub = it.busy ? (it.stage || "Generating…")
+    const sub = it.busy ? `${it.stage || "Generating…"}${it.pct ? ` (${it.pct}%)` : ""}`
       : [it.milestone, it.kind === "explainer" ? "Explainer" : "", vzAge(it.updated_t)].filter(Boolean).join(" · ");
+    const warnDot = !it.busy && (it.integrity === "warning" || (it.warn_count || 0) > 0)
+      ? `<span class="vz-warn-dot" title="Data comparability or provenance warning"></span>` : "";
     return `<button type="button" class="xi${sel ? " sel" : ""}" data-vz-sel="${esc(it.id)}">
       <span class="xt">${esc(it.title || "Untitled visual")}</span>
-      <span class="xs">${it.stale ? `<span class="wait-dot" title="Source data changed since this visual was built"></span>` : ""}${it.error && !it.versions ? `<span class="vz-err-dot" title="${esc(it.error)}"></span>` : ""}${esc(sub)}</span>
+      <span class="xs">${warnDot}${it.stale ? `<span class="wait-dot" title="Source data changed since this visual was built"></span>` : ""}${it.error && !it.versions ? `<span class="vz-err-dot" title="${esc(it.error)}"></span>` : ""}${esc(sub)}</span>
     </button>`;
   }).join("");
   return `<nav class="xlist vz-list">
@@ -294,8 +388,11 @@ function vizComposerHtml() {
   const modelLbl = (VZ && VZ.model_effective) || "configured model";
   const modelOk = !VZ || VZ.model_ok !== false;
   const sugs = vizSuggestionsFor(vzRef);
+  const refHasFiles = !!(vzRef && ((vzRef.files || []).length || vzRef.kind === "experiment"));
+  const lockChecked = vzScope.mode === "selected" && refHasFiles;
   const refChip = vzRef ? `<div class="vz-refbar">
     <span class="grow">Referencing <strong>${esc(vzRef.label)}</strong>${(vzRef.files || []).length ? ` <span class="hint">(${esc(vzRef.files.slice(0, 3).join(", "))}${vzRef.files.length > 3 ? ` +${vzRef.files.length - 3}` : ""})</span>` : ""}</span>
+    ${refHasFiles ? `<label class="vz-ref-lock"><input type="checkbox" id="vz-ref-lock"${lockChecked ? " checked" : ""}> Only these sources</label>` : ""}
     <button type="button" class="quiet" id="vz-ref-clear" aria-label="Remove reference" title="Remove reference">×</button>
   </div>` : "";
   const chips = sugs.length ? `<div class="vz-chips">${sugs.map(s =>
@@ -303,11 +400,12 @@ function vizComposerHtml() {
   const modelSel = !SNAP ? `<label class="msel-lbl"><span>Model</span>${modelSelectHtml("DATAVIZ_MODEL", VZ && VZ.model_configured, {ariaLabel: "DataViz model"})}</label>` : "";
   return `<div class="vz-create">
     <h2>Create a visualization or visual explainer</h2>
-    <p class="hint">Plot real measurements from experiment files (verified via a read-only Python extraction script) or ask for an interactive diagram explaining a mechanism.</p>
+    <p class="hint">Plot real measurements from project files (verified at runtime with plain-language captions and strict comparability checks) or ask for an interactive diagram explaining a mechanism.</p>
     ${refChip}
     <form id="vz-form">
-      <textarea id="vz-prompt" rows="4" placeholder="${vzRef ? "Describe what you want to plot or explain from this reference (or pick a suggestion below)" : "e.g. “Compare held-out accuracy across M1 experiments against the 80% target” or “Build an interactive explainer of the direct vs. MLP path”"}">${esc(vzDraftPrompt)}</textarea>
+      <textarea id="vz-prompt" rows="4" placeholder="${vzRef ? "Describe what you want to plot or explain from this reference (or pick a suggestion below)" : "e.g. “Compare held-out accuracy across current M1 experiments against the 80% target” or “Build an interactive explainer of the direct vs. MLP path”"}">${esc(vzDraftPrompt)}</textarea>
       ${chips}
+      ${vizScopePickerHtml("create", vzScope, vzSrcFilter)}
       <div class="row end">
         ${modelSel}
         <span id="vz-busy" class="busy${modelOk ? "" : " err"}">${modelOk ? "⌘↵ to create" : `${esc(modelLbl)} isn't installed — pick another model.`}</span>
@@ -317,10 +415,50 @@ function vizComposerHtml() {
   </div>`;
 }
 
+function vizDataUsedHtml(d) {
+  if (!d || d.busy || (!d.has_spec && !d.has_html)) return "";
+  if (d.kind === "explainer" && !(d.series || []).length && !(d.sources || []).length) {
+    return `<div class="vz-used vz-used-expl"><span class="hint">Illustrative visual explainer — no measured experiment data plotted.</span></div>`;
+  }
+  const series = d.series || [];
+  const openedCnt = (d.opened_files || []).length || (d.sources || []).filter(s => s.opened_at_runtime !== false).length;
+  const scopeTxt = vzScopeLabel(d.scope);
+  const editBtn = SNAP ? "" : `<button type="button" class="quiet" id="vz-edit-sources">Edit sources</button>`;
+  const rows = series.map(s => {
+    const expLinks = (s.experiments || []).map(eid => `<button type="button" class="link" data-vz-go="exp:${esc(eid)}">${esc(eid)}</button>`).join(", ");
+    const msLink = s.milestone ? `<button type="button" class="link" data-vz-go="ms:${esc(s.milestone)}">${esc(s.milestone)}</button>` : "";
+    const whereHtml = [msLink, expLinks].filter(Boolean).join(" · ") || `<span class="hint">—</span>`;
+    const fileHtml = (s.files || []).length
+      ? s.files.map(p => `<button type="button" class="src" data-preview-file="${esc(p)}" title="${esc(p)}">${esc(p)}</button>`).join(" ")
+      : `<span class="hint">—</span>`;
+    const warnTag = ["retracted", "superseded", "unlinked"].includes(s.status)
+      ? `<span class="vz-st-tag vz-st-${esc(s.status)}">${esc(s.status)}</span> ` : "";
+    const detBits = [s.date, s.n != null ? `n = ${s.n}` : "", s.note].filter(Boolean).join(" · ");
+    return `<tr><td><strong>${esc(s.name)}</strong></td><td>${whereHtml}</td><td>${fileHtml}</td><td class="vz-used-det">${warnTag}${esc(detBits || "—")}</td></tr>`;
+  }).join("");
+  const summaryBits = [
+    scopeTxt,
+    series.length ? `${series.length} series` : "",
+    openedCnt ? `${openedCnt} file${openedCnt === 1 ? "" : "s"} verified at runtime` : "",
+  ].filter(Boolean).join(" · ");
+  return `<section class="vz-used">
+    <div class="vz-used-head">
+      <span class="vz-used-title">Data used</span>
+      <span class="hint grow">${esc(summaryBits)}</span>
+      ${editBtn}
+    </div>
+    ${series.length ? `<div class="vz-tbl-wrap"><table class="vz-tbl vz-used-tbl">
+      <thead><tr><th>Series / group</th><th>Milestone / run</th><th>Source file(s)</th><th>Scope &amp; details</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>` : `<div class="vz-used-fallback">${(d.sources || []).map(s => `<button type="button" class="src" data-preview-file="${esc(s.path)}">${esc(s.path)}</button>`).join(" ") || `<span class="hint">No source files recorded.</span>`}</div>`}
+  </section>`;
+}
+
 function vizViewHtml(d) {
   if (!d) return `<p class="hint">Loading visualization…</p>`;
   const metaBits = [];
   if (d.kind === "explainer") metaBits.push(`<span class="vz-kind-note">Conceptual explainer (illustrative)</span>`);
+  else if (d.scope && d.scope.mode) metaBits.push(`<span>${esc(vzScopeLabel(d.scope))}</span>`);
   if (d.milestone) metaBits.push(`<button type="button" class="link" data-vz-go="ms:${esc(d.milestone)}">${esc(d.milestone)}</button>`);
   const rLink = vizRefLinkHtml(d.ref);
   if (rLink && (!d.milestone || d.ref.kind !== "milestone")) metaBits.push(rLink);
@@ -330,6 +468,23 @@ function vizViewHtml(d) {
   const verSel = (d.versions || []).length > 1
     ? `<select id="vz-ver" class="vz-ver" aria-label="Version">${d.versions.map(v =>
         `<option value="${v.v}"${v.v === d.v ? " selected" : ""}>v${v.v}${v.v === d.versions[0].v ? " (latest)" : ""}</option>`).join("")}</select>`
+    : "";
+
+  const warnBanner = !d.busy && (d.warnings || []).length
+    ? `<div class="vz-warn" role="alert">
+        <div class="vz-warn-body">
+          <strong>Data comparability notice</strong>
+          <ul>${d.warnings.map(w => `<li>${esc(w)}</li>`).join("")}</ul>
+        </div>
+        ${SNAP ? "" : `<button type="button" class="quiet" id="vz-warn-edit">Edit sources</button>`}
+      </div>`
+    : "";
+
+  const omitNote = !d.busy && (d.omitted || []).length
+    ? `<div class="vz-omit">
+        <strong>Not shown (no comparable current data):</strong>
+        <ul>${d.omitted.map(o => `<li><strong>${esc(o.item)}:</strong> ${esc(o.reason)}</li>`).join("")}</ul>
+      </div>`
     : "";
 
   const staleBar = d.stale && !d.busy
@@ -347,34 +502,51 @@ function vizViewHtml(d) {
 
   const refineModelSel = !SNAP ? `<label class="msel-lbl"><span>Model</span>${modelSelectHtml("DATAVIZ_MODEL", VZ && VZ.model_configured, {ariaLabel: "DataViz model"})}</label>` : "";
   const refineBox = vzRefineOpen && !d.busy ? `<form id="vz-refine-form" class="vz-refine">
-    <textarea id="vz-refine-text" rows="2" placeholder="Describe how to adjust this visual, e.g. “use a log y-axis”, “separate seeds by color”, or “add a threshold line at 0.8”"></textarea>
-    <div class="row end">${refineModelSel}<span id="vz-refine-busy" class="busy">⌘↵ to refine</span>
+    <textarea id="vz-refine-text" rows="2" placeholder="Describe how to adjust this visual (or just change Data scope / sources below and press Update visual)">${esc(vzRefineDraft)}</textarea>
+    ${vizScopePickerHtml("refine", vzRefineScope, vzRefineFilter)}
+    <div class="row end">${refineModelSel}<span id="vz-refine-busy" class="busy">⌘↵ to update</span>
       <button type="submit" class="primary" id="vz-refine-go">Update visual</button></div>
   </form>` : "";
 
   let stageHtml;
   if (d.busy) {
-    const el = vzElapsed(d.started_t || d.t);
-    stageHtml = `<div class="vz-working"><p><strong>${esc(d.stage || "Building visualization…")}</strong>${el ? ` <span class="hint">(${esc(el)})</span>` : ""}</p><p class="hint">Inspecting project files read-only and verifying the data. This usually takes 30–90 seconds.</p></div>`;
+    const prog = typeof progressBarHtml === "function"
+      ? progressBarHtml({
+          pct: d.pct || 18,
+          ariaLabel: "DataViz generation progress",
+          steps: Array.isArray(d.steps) && d.steps.length ? d.steps : null,
+          detail: "Inspecting project files read-only and verifying data comparability",
+          startedAt: d.started_t || d.t || 0,
+        })
+      : "";
+    stageHtml = `<div class="vz-working"><div class="prog-head"><span class="dot working"></span><span class="prog-head-title">${esc(d.stage || "Building visualization…")}</span></div>${prog}</div>`;
   } else if (d.error && !d.has_spec && !d.has_html) {
     stageHtml = `<div class="vz-failed"><p class="busy err">${esc(d.error)}</p><div class="row"><button type="button" id="vz-retry">Edit prompt &amp; retry</button></div></div>`;
   } else {
     stageHtml = `${d.error ? `<div class="hint br-err">Last update issue: ${esc(d.error)}</div>` : ""}<div id="vz-stage" class="vz-stage"><p class="hint">Rendering…</p></div>`;
   }
 
+  const explainBox = (!d.busy && (d.caption || d.how_to_read || d.caveats))
+    ? `<section class="vz-explain">
+        ${d.caption ? `<p class="vz-cap">${mdInline(d.caption)}</p>` : ""}
+        ${d.how_to_read ? `<p class="vz-how"><span class="vz-elbl">How to read this:</span> ${mdInline(d.how_to_read)}</p>` : ""}
+        ${d.caveats ? `<p class="vz-cav"><span class="vz-elbl">Caveats:</span> ${mdInline(d.caveats)}</p>` : ""}
+      </section>`
+    : "";
+
   const srcList = (d.sources || []).length
-    ? `<div class="vz-prov-row"><span class="lbl">Source files:</span> ${d.sources.map(s =>
-        `<button type="button" class="src" data-preview-file="${esc(s.path)}" title="${esc(s.path)}">${esc(s.path)}</button>`).join(" ")}</div>`
+    ? `<div class="vz-prov-row"><span class="lbl">Verified files read:</span> ${d.sources.map(s =>
+        `<button type="button" class="src" data-preview-file="${esc(s.path)}" title="${esc(s.path)}">${esc(s.path)}${s.auto_detected ? " (auto-detected)" : ""}</button>`).join(" ")}</div>`
     : "";
   const provHint = (d.sources || []).length
-    ? ` — ${d.sources.length} file${d.sources.length === 1 ? "" : "s"} read${d.has_extract ? " · verified by extract.py" : ""}`
+    ? ` — ${d.sources.length} file${d.sources.length === 1 ? "" : "s"} audited${d.has_extract ? " · verified by extract.py" : ""}`
     : d.kind === "explainer" ? " — illustrative visual explainer" : "";
   const provDrawer = (!d.busy && (d.has_spec || d.has_html)) ? `<details class="vz-prov">
     <summary>Data &amp; provenance<span class="hint">${esc(provHint)}</span></summary>
     <div class="vz-prov-body">
       ${d.prompt ? `<div class="vz-prov-row"><span class="lbl">Prompt:</span> ${esc(d.prompt)}</div>` : ""}
       ${srcList}
-      ${d.has_extract ? `<div class="row" style="margin:6px 0"><button type="button" data-vz-rerun="${esc(d.id)}">Re-run data (no LLM)</button><span class="hint">Re-executes the saved read-only extraction script against current files.</span></div>` : ""}
+      ${d.has_extract ? `<div class="row" style="margin:6px 0"><button type="button" data-vz-rerun="${esc(d.id)}">Re-run data (no LLM)</button><span class="hint">Re-executes the saved read-only extraction script against current files under the same data scope.</span></div>` : ""}
       ${vizTableHtml(d.table)}
       ${d.extract_py ? `<details class="vz-code-det"><summary>Extraction script (<code>extract.py</code>)</summary><pre class="prev-code">${esc(d.extract_py)}</pre></details>` : ""}
     </div>
@@ -388,10 +560,13 @@ function vizViewHtml(d) {
       </div>
       <div class="vz-acts">${acts}</div>
     </div>
+    ${warnBanner}
+    ${omitNote}
     ${staleBar}
-    ${d.caption ? `<p class="vz-cap">${mdInline(d.caption)}</p>` : ""}
     ${refineBox}
     ${stageHtml}
+    ${explainBox}
+    ${vizDataUsedHtml(d)}
     ${provDrawer}
   </div>`;
 }
@@ -400,17 +575,22 @@ function renderViz() {
   const box = $("#viz");
   if (!box) return;
   if (!SEL) { box.innerHTML = ""; return; }
-  // Preserve active draft prompt and caret if composer is focused
-  const curTa = $("#vz-prompt");
-  const hadFocus = curTa && document.activeElement === curTa;
-  const selA = hadFocus ? curTa.selectionStart : 0, selB = hadFocus ? curTa.selectionEnd : 0;
-  if (curTa) vzDraftPrompt = curTa.value;
+  // Preserve active input focus and caret across re-renders
+  const activeEl = document.activeElement;
+  const focusId = activeEl && box.contains(activeEl) && activeEl.id ? activeEl.id : "";
+  const selA = (focusId && typeof activeEl.selectionStart === "number") ? activeEl.selectionStart : 0;
+  const selB = (focusId && typeof activeEl.selectionEnd === "number") ? activeEl.selectionEnd : 0;
+  if ($("#vz-prompt")) vzDraftPrompt = $("#vz-prompt").value;
+  if ($("#vz-refine-text")) vzRefineDraft = $("#vz-refine-text").value;
   const mainHtml = vzMode === "create" ? vizComposerHtml() : vizViewHtml(vzDetail);
   // Keep existing iframe intact if the exact same frame key is still active
   const existingFrame = (vzMode === "view" && vzDetail && !vzDetail.busy) ? $("#vz-stage iframe.viz-frame") : null;
   const keepKey = existingFrame && vzFrameKey === `${SEL}|${vzDetail.id}|${vzDetail.v}|${vzDetail.t}|${vzDark() ? "dark" : "light"}`;
   box.innerHTML = `<div class="xp vz-layout">${vizSidebarHtml()}<div class="xdetail vz-main">${mainHtml}</div></div>`;
-  if (hadFocus && $("#vz-prompt")) { const ta = $("#vz-prompt"); ta.focus(); try { ta.setSelectionRange(selA, selB); } catch (e) {} }
+  if (focusId) {
+    const el = document.getElementById(focusId);
+    if (el) { el.focus(); if (typeof el.setSelectionRange === "function") try { el.setSelectionRange(selA, selB); } catch (e) {} }
+  }
   if (vzMode === "view" && vzDetail && !vzDetail.busy && (vzDetail.has_spec || vzDetail.has_html)) {
     if (keepKey) {
       const st = $("#vz-stage");
@@ -420,39 +600,76 @@ function renderViz() {
       mountVizFrame(vzDetail);
     }
   }
-  markTerms(box.querySelector(".vz-cap"));
+  markTerms(box.querySelector(".vz-explain"));
 }
 
 // ── actions ──
 async function submitVizCreate(promptText) {
   if (!SEL || !promptText) return;
   const btn = $("#vz-go"), busy = $("#vz-busy");
+  if (vzScope.mode === "selected" && !vzScope.experiments.length && !vzScope.files.length) {
+    if (busy) { busy.className = "busy err"; busy.textContent = "Select at least one experiment or data file, or switch Data scope."; }
+    return;
+  }
   if (btn) btn.disabled = true;
   if (busy) { busy.className = "busy"; busy.textContent = "Starting…"; }
-  const r = await post("/api/viz", {repo: SEL, op: "create", prompt: promptText, ref: vzRef});
+  const r = await post("/api/viz", {repo: SEL, op: "create", prompt: promptText, ref: vzRef, scope: vzScope});
   if (!r.ok) {
     if (btn) btn.disabled = false;
     if (busy) { busy.className = "busy err"; busy.textContent = r.msg || "Couldn't start visualization."; }
     return;
   }
-  vzSel = r.id; vzVer = 0; vzMode = "view"; vzRef = null; vzDraftPrompt = ""; vzRefineOpen = false; vzFrameKey = "";
+  vzSel = r.id; vzVer = 0; vzMode = "view"; vzRef = null; vzDraftPrompt = "";
+  vzScope = {mode: "strict", experiments: [], files: []}; vzSrcFilter = "";
+  vzRefineOpen = false; vzFrameKey = "";
   store.set("vz:" + SEL, vzSel);
   loadViz(true);
 }
 
 async function submitVizRefine(promptText) {
-  if (!SEL || !vzSel || !promptText) return;
+  if (!SEL || !vzSel) return;
   const btn = $("#vz-refine-go"), busy = $("#vz-refine-busy");
+  if (vzRefineScope.mode === "selected" && !vzRefineScope.experiments.length && !vzRefineScope.files.length) {
+    if (busy) { busy.className = "busy err"; busy.textContent = "Select at least one experiment or data file, or switch Data scope."; }
+    return;
+  }
+  const cleanPrompt = String(promptText || "").trim()
+    || "Rebuild this visualization using the updated data scope and selected sources.";
   if (btn) btn.disabled = true;
   if (busy) { busy.className = "busy"; busy.textContent = "Updating…"; }
-  const r = await post("/api/viz", {repo: SEL, op: "refine", id: vzSel, prompt: promptText});
+  const r = await post("/api/viz", {repo: SEL, op: "refine", id: vzSel, prompt: cleanPrompt, scope: vzRefineScope});
   if (!r.ok) {
     if (btn) btn.disabled = false;
     if (busy) { busy.className = "busy err"; busy.textContent = r.msg || "Couldn't refine visualization."; }
     return;
   }
-  vzVer = 0; vzRefineOpen = false; vzFrameKey = "";
+  vzVer = 0; vzRefineOpen = false; vzRefineDraft = ""; vzFrameKey = "";
   loadViz(true);
+}
+
+function openRefineSources(d, forceSelected = false) {
+  if (!d) return;
+  const base = cloneScope(d.scope);
+  if (forceSelected) {
+    base.mode = "selected";
+    if (!base.experiments.length && !base.files.length) {
+      const exps = new Set(), files = new Set();
+      for (const s of (d.series || [])) {
+        for (const e of (s.experiments || [])) exps.add(e);
+        for (const f of (s.files || [])) files.add(f);
+      }
+      if (!exps.size && !files.size) {
+        for (const s of (d.sources || [])) if (s.path) files.add(s.path);
+      }
+      base.experiments = [...exps];
+      base.files = [...files];
+    }
+  }
+  vzRefineScope = base;
+  vzRefineFilter = "";
+  vzRefineOpen = true;
+  renderViz();
+  requestAnimationFrame(() => $("#vz-refine-text")?.focus());
 }
 
 document.addEventListener("click", async (e) => {
@@ -466,11 +683,19 @@ document.addEventListener("click", async (e) => {
   if (!e.target.closest("#viz")) return;
   const b = e.target.closest("button"); if (!b) return;
   if (b.id === "vz-new") {
-    vzMode = "create"; vzRef = null; vzDraftPrompt = ""; vzRefineOpen = false; renderViz();
+    vzMode = "create"; vzRef = null; vzDraftPrompt = "";
+    vzScope = {mode: "strict", experiments: [], files: []}; vzSrcFilter = "";
+    vzRefineOpen = false; renderViz();
     requestAnimationFrame(() => $("#vz-prompt")?.focus());
     return;
   }
   if (b.id === "vz-ref-clear") { vzRef = null; renderViz(); $("#vz-prompt")?.focus(); return; }
+  if (b.dataset.vzPickClear) {
+    const tgt = b.dataset.vzPickClear === "refine" ? vzRefineScope : vzScope;
+    tgt.experiments = []; tgt.files = [];
+    renderViz();
+    return;
+  }
   if (b.dataset.vzSel) {
     vzSel = b.dataset.vzSel; vzVer = 0; vzMode = "view"; vzRefineOpen = false; vzFrameKey = "";
     store.set("vz:" + SEL, vzSel);
@@ -483,12 +708,16 @@ document.addEventListener("click", async (e) => {
     return;
   }
   if (b.id === "vz-refine-btn") {
+    if (!vzRefineOpen && vzDetail) { openRefineSources(vzDetail, false); return; }
     vzRefineOpen = !vzRefineOpen; renderViz();
-    if (vzRefineOpen) requestAnimationFrame(() => $("#vz-refine-text")?.focus());
+    return;
+  }
+  if (b.id === "vz-edit-sources" || b.id === "vz-warn-edit") {
+    openRefineSources(vzDetail, true);
     return;
   }
   if (b.id === "vz-retry" && vzDetail) {
-    openDataViz({ref: vzDetail.ref && vzDetail.ref.id ? vzDetail.ref : null, prompt: vzDetail.prompt || ""});
+    openDataViz({ref: vzDetail.ref && vzDetail.ref.id ? vzDetail.ref : null, prompt: vzDetail.prompt || "", scope: vzDetail.scope});
     return;
   }
   if (b.dataset.vzStop) {
@@ -523,10 +752,47 @@ document.addEventListener("click", async (e) => {
 });
 
 document.addEventListener("change", (e) => {
-  if (e.target && e.target.id === "vz-ver" && vzSel) {
-    vzVer = parseInt(e.target.value, 10) || 0;
+  const t = e.target;
+  if (!t) return;
+  if (t.id === "vz-ver" && vzSel) {
+    vzVer = parseInt(t.value, 10) || 0;
     vzFrameKey = "";
     loadVizDetail(vzSel, vzVer, true);
+  } else if (t.id === "vz-ref-lock" && vzRef) {
+    if (t.checked) {
+      vzScope = {
+        mode: "selected",
+        experiments: vzRef.kind === "experiment" && vzRef.id ? [vzRef.id] : [],
+        files: [...(vzRef.files || [])],
+      };
+    } else {
+      vzScope = {mode: "strict", experiments: [], files: []};
+    }
+    renderViz();
+  } else if (t.dataset && t.dataset.vzScope) {
+    const tgt = t.dataset.vzScope === "refine" ? vzRefineScope : vzScope;
+    tgt.mode = t.value;
+    if (tgt.mode === "selected" && !tgt.experiments.length && !tgt.files.length && t.dataset.vzScope === "create" && vzRef) {
+      if (vzRef.kind === "experiment" && vzRef.id) tgt.experiments = [vzRef.id];
+      if ((vzRef.files || []).length) tgt.files = [...vzRef.files];
+    }
+    renderViz();
+  } else if (t.dataset && t.dataset.vzPick) {
+    const tgt = t.dataset.vzPick === "refine" ? vzRefineScope : vzScope;
+    const list = t.dataset.pickKind === "exp" ? tgt.experiments : tgt.files;
+    const val = t.value;
+    if (t.checked) { if (!list.includes(val)) list.push(val); }
+    else { const idx = list.indexOf(val); if (idx >= 0) list.splice(idx, 1); }
+    renderViz();
+  }
+});
+
+document.addEventListener("input", (e) => {
+  const t = e.target;
+  if (t && t.dataset && t.dataset.vzFilter) {
+    if (t.dataset.vzFilter === "refine") vzRefineFilter = t.value;
+    else vzSrcFilter = t.value;
+    renderViz();
   }
 });
 
@@ -538,7 +804,8 @@ document.addEventListener("submit", (e) => {
   } else if (e.target && e.target.id === "vz-refine-form") {
     e.preventDefault();
     const txt = ($("#vz-refine-text")?.value || "").trim();
-    if (txt) submitVizRefine(txt);
+    const scopeChanged = vzDetail && JSON.stringify(cloneScope(vzDetail.scope)) !== JSON.stringify(cloneScope(vzRefineScope));
+    if (txt || scopeChanged) submitVizRefine(txt);
   }
 });
 
