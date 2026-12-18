@@ -580,7 +580,7 @@ class Loop(CardsMixin):
             return False
 
     def turn(self, a: Agent, card: Path, make_card, check, fix_msg: str, label: str, default=None, keep=False,
-             headless: bool = False):
+             headless: bool = False, resume_out: Path = None):
         """Run one task card. `check()` returns the result or None. Returns (result, malformed).
         Sets `self._last_turn_meta[a.id]` with elapsed seconds and diagnostic tail when a turn fails."""
         r = check()
@@ -589,7 +589,14 @@ class Loop(CardsMixin):
         t0 = time.time()
         diag_tail = ""
         with a.lock:
-            if not headless:
+            if resume_out is not None and not headless:
+                a.set(f"reconnecting for {label}")
+                try:
+                    self.settle(a)
+                    self.wait_hold(a)
+                finally:
+                    a.set("idle")
+            elif not headless:
                 self.settle(a)  # never type into a busy agent
             r = check()
             if r is not None:  # it was still finishing this when we (re)started
@@ -599,6 +606,9 @@ class Loop(CardsMixin):
             except Exception:
                 pass
             ast = self.st["agents"][a.id]
+            # The interrupted step already went through context rotation. Defer new resets to the next task.
+            if resume_out is not None:
+                keep = True
             prev_turns = int(ast.get("turns", 0) or 0)
             tsr = int(ast.get("turns_since_reset", prev_turns) or 0)
             tsc = int(ast.get("turns_since_compact", tsr) or 0)
@@ -626,20 +636,25 @@ class Loop(CardsMixin):
             self.refresh_rules()
             if a.team:
                 self.mirror_shared(a.team)
-            card.parent.mkdir(parents=True, exist_ok=True)
-            with self.lock:
-                if cleared or (fresh and prev_turns == 0):
-                    ast["turns_since_reset"] = 0
-                    ast["turns_since_compact"] = 0
-                    ast["compact"] = False
-                elif compacted:
-                    ast["turns_since_compact"] = 0
-                    ast["compact"] = False
-                card.write_text(make_card(fresh))
-                self.save()
+            if resume_out is not None:
+                label = f"resuming {label}"
+                prompt = self.step_resume_prompt(a, card, resume_out)
+                r = check()  # a late report can arrive during the checkout scan
+                if r is not None:
+                    return r, False
+            else:
+                card.parent.mkdir(parents=True, exist_ok=True)
+                with self.lock:
+                    if cleared or (fresh and prev_turns == 0):
+                        ast["turns_since_reset"] = 0
+                    if cleared or compacted or (fresh and prev_turns == 0):
+                        ast["turns_since_compact"] = 0
+                        ast["compact"] = False
+                    card.write_text(make_card(fresh))
+                    self.save()
+                prompt = f"New task: read `{self.R(a, card)}` and do exactly what it says."
             a.set(label + (" (headless)" if headless else ""))
             self.ev(f"{a.label}: {label}" + (" [headless]" if headless else ""))
-            prompt = f"New task: read `{self.R(a, card)}` and do exactly what it says."
             try:
                 if headless:
                     hspec = self.role_spec(a.role)
@@ -690,11 +705,11 @@ class Loop(CardsMixin):
         return r, False
 
     def marker_turn(self, a: Agent, card: Path, make_card, out: Path, key: str, default: str, label: str,
-                    fail_closed: bool = False, headless: bool = False):
+                    fail_closed: bool = False, headless: bool = False, resume: bool = False):
         fix = (f"Your file `{self.R(a, out)}` is missing, or its last line isn't a valid marker. Write or fix it as "
                f"your task card `{self.R(a, card)}` says. Its last line must be exactly one of: {marker_options(key)}")
         (v, det), bad = self.turn(a, card, make_card, lambda: read_marker(out, key), fix, label,
-                                  (default, ""), headless=headless)
+                                  (default, ""), headless=headless, resume_out=out if resume else None)
         if bad:
             if fail_closed:
                 self.ev(f"{a.label}: no valid {key} marker — fail-closed (awaiting human decision)")
@@ -712,9 +727,11 @@ class Loop(CardsMixin):
         Retry, Restart agent, or explicit Proceed single-reviewed once (or direct fix of `out`)."""
         headless = bool(cfg.HEADLESS_REVIEWERS and a.role in cfg.REVIEW_ROLES)
         missing_val = "SKIPPED" if key == "VERDICT" else "UNAVAILABLE"
+        resume = scope == "step" and card.is_file()
         while True:
             v, det, bad = self.marker_turn(a, card, make_card, out, key, missing_val, label,
-                                           fail_closed=True, headless=headless)
+                                           fail_closed=True, headless=headless, resume=resume)
+            resume = False  # an explicit retry requests a fresh review
             if not bad:
                 return v, det, False
             meta = getattr(self, "_last_turn_meta", {}).get(a.id, {})
@@ -1873,7 +1890,8 @@ class Loop(CardsMixin):
             return
         t, a = self.team(tid), self.agent_of(tid, "coder")
         with self.lock:
-            if not t.get("step"):
+            assigned = bool(t.get("step"))
+            if not assigned:
                 t["step"] = self.st["next_step"]
                 self.st["next_step"] += 1
                 t["phase_head"] = git_head(self.team_dir(tid))
@@ -1882,8 +1900,13 @@ class Loop(CardsMixin):
         n = t["step"]
         d = self.step_dir(tid, n)
         card, out = d / "coder.task.md", d / "coder.md"
-        v, det, _ = self.marker_turn(a, card, lambda f: self.coder_card(tid, n, f), out, "STATUS", "STEP_DONE",
-                                     f"step {n}")
+        resume = assigned and card.is_file()
+        v, det, bad = self.marker_turn(a, card, lambda f: self.coder_card(tid, n, f), out, "STATUS", "STEP_DONE",
+                                       f"step {n}", resume=resume, fail_closed=resume)
+        if bad and self.stop_req.is_set():
+            raise StopLoop("stopped before the coder finished its report")
+        if resume and bad:
+            raise RuntimeError(f"Step {n} still needs a valid coder report. Check the coder's terminal and resume.")
         v, det = self.resolve_human(a, card, out, "STATUS", v, det, "STEP_DONE")
         self.scan_record(a, out, {"team": tid, "step": n})
         w = None
@@ -1900,6 +1923,8 @@ class Loop(CardsMixin):
             if w:
                 w.update(since=time.time(), step=n)
             else:
+                if resume:
+                    raise RuntimeError(f"Step {n} needs a valid WAIT_FOR before Sloop can resume the job wait.")
                 self.ev(f"{tid}: WAITING without a usable WAIT_FOR line; not waiting")
                 v = "STEP_DONE"
         self.ev(f"{tid} step {n}: coder -> {v} {det}".rstrip())
@@ -2636,7 +2661,8 @@ class Loop(CardsMixin):
     # ── threads ──
     def hold_needed(self, tid: str) -> bool:
         t = self.team(tid)
-        return bool(self.st.get("paused") or self.stop_req.is_set() or self.st.get("checkpoint")
+        # A requested checkpoint waits for assigned steps, including across a coordinator restart.
+        return bool(self.st.get("paused") or self.stop_req.is_set() or (self.st.get("checkpoint") and not t.get("step"))
                     or t.get("error") or not t.get("active") or self.st.get("phase") == "done")
 
     def team_loop(self, tid: str) -> None:
@@ -2728,7 +2754,8 @@ class Loop(CardsMixin):
             if (self.stop_req.is_set() and self.all_parked() and not self.st["pending"]
                     and not self.st.get("review_errors") and not self.deck_busy):
                 raise StopLoop("stop requested")
-            if self.st.get("checkpoint") and not self.st.get("paused") and self.all_parked():
+            if (self.st.get("checkpoint") and not self.st.get("paused") and self.all_parked()
+                    and not any(self.team(tid).get("step") for tid in self.active_teams())):
                 try:
                     self.run_checkpoint()
                 except AgentGone as e:

@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 from . import config as cfg
-from .gitops import git, git_head, is_git
+from .gitops import dirty, git, git_head, is_git
 from .prompts import marker_lines, rules_dir
 from .record import placed_claims
 from .slides_feed import format_slides_review_feedback
@@ -223,6 +223,39 @@ class CardsMixin:
         if self.p.kickoff.exists():
             lines.append(f"- The human's kickoff prompt: `{self.R(a, self.loop_dir(a.team) / 'KICKOFF.md')}`")
         return lines
+
+    def step_resume_prompt(self, a: Agent, card: Path, out: Path) -> str:
+        """Inspect the agent's checkout after it settles. Keep the original one-off instructions intact."""
+        t = self.team(a.team)
+        ld = self.loop_dir(a.team)
+        parts = [
+            f"Resume step {t['step']} where you left off. Re-read `{self.R(a, card)}` as the original assignment.",
+            f"Check the current PROTOCOL.md, DIRECTIVE.md, NOTEBOOK.md and any NOTES.md in `{self.R(a, ld)}`.",
+        ]
+        if out.exists():
+            parts.append(f"Read your partial report `{self.R(a, out)}` and preserve its useful content.")
+        if a.role == "coder":
+            base = t.get("phase_head")
+            if is_git(a.cwd):
+                if base:
+                    try:
+                        commits = git(a.cwd, "log", "-8", "--format=%h", f"{base}..HEAD").splitlines()
+                        parts.append(f"Check `git log {base}..HEAD` for this step "
+                                     f"(latest commits: {', '.join(commits) or 'none'}).")
+                    except RuntimeError:
+                        parts.append("The starting commit is unavailable. Check recent history before continuing.")
+                if dirty(a.cwd):
+                    parts.append("There are uncommitted changes. Check staged, unstaged and untracked files.")
+                parts.append("Check git status and preserve unrelated edits.")
+            mark = t.get("results_mark") or 0
+            count = len(self.results_since(a.team, mark))
+            parts += [f"Check `{cfg.RESULTS_FILE}` from line {mark + 1} (team results found: {count}), artifacts and active jobs.",
+                      "Verify what is complete. Do only the remaining work for this same step. Do not duplicate "
+                      "commits, results or job launches. If work is complete, only finish the report."]
+        else:
+            parts.append("Continue your independent review. Check what remains against the current work.")
+        parts.append(f"Finish `{self.R(a, out)}` with the required final marker from the card.")
+        return " ".join(parts)
 
     def coder_card(self, tid: str, n: int, fresh: bool) -> str:
         a, t = self.agent_of(tid, "coder"), self.team(tid)

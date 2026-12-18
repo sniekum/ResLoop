@@ -164,7 +164,7 @@ $("#replan").onclick = async () => {
 $("#stop").onclick = async () => { $("#stopmenu").open = false;
   if (await ask({title: "Stop after the current turns?", body: "<p>The agents finish what they're doing, then the loop stops. The agents stay up in herdr, and you can resume any time.</p>", ok: "Stop"})) { const r = await runCmd("stop"); setBusy(r.msg, !r.ok); } };
 $("#stopnow").onclick = async () => { $("#stopmenu").open = false;
-  if (await ask({title: "Stop right now?", body: "<p>Turns in progress are abandoned (each one re-runs when you resume). The agents stay up in herdr.</p>", ok: "Stop now", danger: true})) { try { await runCmd("stop", ["now"]); } catch (e) {} } };
+  if (await ask({title: "Stop right now?", body: "<p>Sloop stops coordinating now. Agents can keep working in herdr. When you resume, Sloop checks for finished reports and asks agents to continue unfinished steps.</p>", ok: "Stop now", danger: true})) { try { await runCmd("stop", ["now"]); } catch (e) {} } };
 $("#reveal").onclick = () => post("/api/reveal", {repo: SEL});
 $("#composer").onsubmit = async (e) => {
   e.preventDefault();

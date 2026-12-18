@@ -21,6 +21,7 @@ import threading
 import time
 import types
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 REPO = Path(__file__).resolve().parent.parent
 FAILS = []
@@ -71,6 +72,7 @@ MILESTONES = """# Milestones
 def unit(code: Path) -> None:
     print("unit checks", flush=True)
     H = load(code / "herdr_loop.py", "hl_new")
+    interrupted_steps(H)
     ms = H.parse_milestones(MILESTONES + "\n## M3. Later\n- Status: Active (since May)\nSome note.\n")
     check([m["id"] for m in ms] == ["M1", "M2", "M3"], "milestones are read with their ids")
     check(ms[0]["done_when"] == ["held-out accuracy is reported with three seeds", "the split is checked for leakage"],
@@ -2184,6 +2186,91 @@ def unit(code: Path) -> None:
         warm_card = cl.coder_card("t1", 3, fresh=False)
         check("Fresh context" not in warm_card and "**New directive" in warm_card and "> ### Objective" in warm_card,
               "warm coder_card with new_directive inlines short DIRECTIVE.md directly")
+
+
+def interrupted_steps(H):
+    """Reload a saved step from disk as a new coordinator would. No real agent processes."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Path(tmp)
+        H.git(repo, "init", "-q")
+        H.git(repo, "config", "user.name", "test")
+        H.git(repo, "config", "user.email", "test@example.com")
+        H.git(repo, "commit", "--allow-empty", "-qm", "before")
+        base = H.git_head(repo)
+        p = H.Paths(repo)
+        p.root.mkdir()
+        loop = H.Loop(p, H.base_state("test", repo, "test", None, [], [], 5), None)
+        loop.add_team("t1")
+        loop.team("t1").update(active=True, step=7, phase_head=base, results_mark=1)
+        loop.st["next_step"] = 8
+        loop.st["agents"]["t1.coder"].update(turns=100, fresh=True, compact=True)
+        loop.request_checkpoint("after this step")
+        d = loop.step_dir("t1", 7)
+        d.mkdir(parents=True)
+        card, out = d / "coder.task.md", d / "coder.md"
+        original = "# Original card\nOne-time human guidance\n"
+        card.write_text(original)
+        out.write_text("Partial report\n")
+        p.results.write_text('{"id":"old"}\n{"id":"new"}\n{"team":"t2","id":"other"}\n')
+        H.git(repo, "commit", "--allow-empty", "-qm", "progress")
+        (repo / "unfinished.txt").write_text("preserve")
+        saved = p.state.read_text()
+
+        def restart():
+            resumed = H.Loop(p, json.loads(saved), None)
+            resumed.check_disk_guard = lambda: False
+            resumed.settle = Mock()
+            resumed.prompt_and_wait = Mock()
+            resumed.clear_context = resumed.compact_context = Mock(side_effect=AssertionError("lost context"))
+            return resumed
+
+        resumed = restart()
+        check(not resumed.hold_needed("t1"), "pending checkpoint lets an interrupted step finish")
+        with patch("sloop.loop.agent_read_tail", return_value=""):
+            try:
+                resumed.phase_coder("t1")
+            except RuntimeError as e:
+                check("valid coder report" in str(e), "no report after a repair request leaves the step open")
+            else:
+                check(False, "missing report should not count as a completed step")
+        prompt = resumed.prompt_and_wait.call_args_list[0].args[1]
+        check(resumed.team("t1")["phase"] == "coder" and card.read_text() == original
+              and all(s in prompt for s in ("Resume step 7", base, H.git(repo, "rev-parse", "--short", "HEAD"),
+                                             "uncommitted", "partial report", "team results found: 1", "job launches")),
+              "recovery preserves the original card and inspects commits, edits, partial report and team results")
+
+        resumed = restart()
+        def finish_while_busy(a):
+            check("reconnecting" in a.activity, "the dashboard shows the agent reconnecting while still busy")
+            out.write_text("STATUS: STEP_DONE\n")
+
+        resumed.settle.side_effect = finish_while_busy
+        resumed.phase_coder("t1")
+        check(not resumed.prompt_and_wait.called and resumed.team("t1")["phase"] == "review"
+              and resumed.team("t1")["step"] == 7 and resumed.st["next_step"] == 8,
+              "a busy agent finishing on reconnect needs no second prompt or new step")
+        out.unlink()
+        resumed = restart()
+        resumed.prompt_and_wait.side_effect = lambda a, prompt: out.write_text("WAIT_FOR: file done\nSTATUS: WAITING\n")
+        resumed.phase_coder("t1")
+        check(resumed.prompt_and_wait.call_count == 1 and resumed.team("t1")["wait"]["target"] == "done"
+              and resumed.team("t1")["phase"] == "review", "a resumed coder can report a job already running")
+        out.write_text("STATUS: STEP_DONE\n")
+        resumed = restart()
+        resumed.phase_coder("t1")
+        check(not resumed.prompt_and_wait.called and resumed.team("t1")["phase"] == "review",
+              "an already finished report survives another restart")
+        for role in ("science", "bugs"):
+            (d / f"review-{role}.task.md").write_text(original)
+        (d / "review-bugs.md").write_text("VERDICT: OK\n")
+        resumed.prompt_and_wait.side_effect = lambda a, prompt: (d / f"review-{a.role}.md").write_text("VERDICT: OK\n")
+        with patch("sloop.loop.cfg.HEADLESS_REVIEWERS", False):
+            resumed.phase_review("t1")
+        resumed.pool.shutdown()
+        a, prompt = resumed.prompt_and_wait.call_args.args
+        check(resumed.prompt_and_wait.call_count == 1 and a.role == "science" and "independent review" in prompt
+              and resumed.hold_needed("t1") and resumed.team("t1")["last_step"] == 7,
+              "only the unfinished reviewer continues, then the team parks for its checkpoint")
 
 
 # ─────────────────────────────── runs with the stand-in herdr ───────────────────────────────
