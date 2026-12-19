@@ -308,7 +308,7 @@ function renderSlides() {
   const revStuck = curRev && curRev.cold_read && (curRev.cold_read.stuck_terms || []).length && !curRev.pass
     ? `<p><span class="hint">Terms that stalled the cold reader:</span> ${curRev.cold_read.stuck_terms.map(esc).join(", ")}</p>` : "";
   const revDetails = curRev
-    ? `<p><span class="hint">Reviewed by ${esc(curRev.reviewer || "reviewer")}${curRev.rounds > 1 ? ` (${curRev.rounds} passes)` : ""}${esc(revProbes)}:</span> ${curRev.pass ? (esc(curRev.summary || "Passed.")) : `<strong>Flagged</strong>${curRev.summary ? ` — ${esc(curRev.summary)}` : ""}`}</p>`
+    ? `<p><span class="hint">Reviewed by ${esc(curRev.reviewer || "reviewer")}${curRev.rounds > 1 ? ` (${curRev.rounds} passes)` : ""}${esc(revProbes)}${visualReviewLabel(curRev)}:</span> ${curRev.pass ? (esc(curRev.summary || "Passed.")) : `<strong>Flagged</strong>${curRev.summary ? ` — ${esc(curRev.summary)}` : ""}`}${visualReviewNote(curRev)}</p>`
       + revStuck
       + (!curRev.pass && (curRev.issues || []).length ? `<ul class="plain">${curRev.issues.map(x => `<li><strong>${esc(x.slide)}:</strong> ${esc(x.problem)}${x.fix ? ` <span class="hint">(${esc(x.fix)})</span>` : ""}</li>`).join("")}</ul>` : "")
     : "";

@@ -146,8 +146,11 @@ def _cli_command(
     repo: Path,
     session: str = "",
     no_tools: bool = False,
+    images=(),
 ) -> list:
     args = [str(a) for a in args]
+    if images and not no_tools and kind != "codex":
+        args += ["--add-dir", str(images[0].parent)]
     if kind == "claude":
         tool_flags = ["--tools", ""] if no_tools else ["--allowedTools", "Read,Grep,Glob"]
         return (
@@ -158,6 +161,9 @@ def _cli_command(
             + tool_flags
         )
     if kind == "codex":
+        if not no_tools:
+            for path in images:
+                args += ["--image", str(path)]
         if session:
             return (
                 ["codex", "exec", "resume", "--json", "--skip-git-repo-check"]
@@ -281,6 +287,7 @@ def run_readonly_turn(
     *,
     session: str = "",
     fresh_prompt: str = "",
+    images=(),
     no_tools: bool = False,
     env: dict = None,
     on_proc=None,
@@ -290,14 +297,14 @@ def run_readonly_turn(
     """Run a read-only turn, resuming `session` when given and automatically falling back to a fresh turn
     with `fresh_prompt or prompt` if resume fails. Returns (reply_text, session_id, error)."""
     cmd = _guarded(
-        _cli_command(chosen["kind"], chosen.get("args") or [], prompt, repo, session=session, no_tools=no_tools),
+        _cli_command(chosen["kind"], chosen.get("args") or [], prompt, repo, session=session, no_tools=no_tools, images=images),
         repo,
     )
     text, sid, err = run_readonly_session(chosen, cmd, repo, env, on_proc, is_stopped, what)
     if session and (err or not text) and not (is_stopped and is_stopped()):
         fallback = fresh_prompt or prompt
         cmd2 = _guarded(
-            _cli_command(chosen["kind"], chosen.get("args") or [], fallback, repo, session="", no_tools=no_tools),
+            _cli_command(chosen["kind"], chosen.get("args") or [], fallback, repo, session="", no_tools=no_tools, images=images),
             repo,
         )
         text, sid, err = run_readonly_session(chosen, cmd2, repo, env, on_proc, is_stopped, what)

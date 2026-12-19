@@ -475,20 +475,10 @@ def starter_suggestions(repo: Path) -> list:
 
 
 # ─────────────────────────────── CLI invocation & output parsing ───────────────────────────────
-def _cli_command(kind: str, args: list, prompt: str, session: str, repo: Path) -> list:
-    args = [str(a) for a in args]
-    if kind == "claude":
-        return (["claude", "-p", prompt, "--output-format", "json"]
-                + (["--resume", session] if session else [])
-                + args + ["--permission-mode", "dontAsk", "--allowedTools", "Read,Grep,Glob"])
-    if kind == "codex":
-        if session:
-            return (["codex", "exec", "resume", "--json", "--skip-git-repo-check"] + args
-                    + ["-c", 'sandbox_mode="read-only"', session, prompt])
-        return ["codex", "exec", "--json", "--skip-git-repo-check", "-C", str(repo)] + args + ["-s", "read-only", prompt]
-    has_mode = any(a == "--mode" or a.startswith("--mode=") for a in args)
-    extra = ["--mode=auto"] if (not has_mode and sys.platform == "darwin" and os.path.exists(SANDBOX_EXEC)) else []
-    return ["agy", "-p", prompt, "--output-format", "json"] + (["--conversation", session] if session else []) + extra + args
+def _cli_command(kind: str, args: list, prompt: str, session: str, repo: Path, images=()) -> list:
+    from .briefing import _cli_command as readonly_command
+
+    return readonly_command(kind, args, prompt, repo, session=session, images=images)
 
 
 def _parse_cli_output(kind: str, out: str) -> tuple:
@@ -533,8 +523,8 @@ def _kill_group(p, sig) -> None:
         pass
 
 
-def _run_model(repo: Path, chosen: dict, prompt: str, session: str, env: dict, on_proc, is_stopped) -> tuple:
-    cmd = _guarded_cli(_cli_command(chosen["kind"], chosen.get("args") or [], prompt, session, repo), repo)
+def _run_model(repo: Path, chosen: dict, prompt: str, session: str, env: dict, on_proc, is_stopped, images=()) -> tuple:
+    cmd = _guarded_cli(_cli_command(chosen["kind"], chosen.get("args") or [], prompt, session, repo, images), repo)
     proc = subprocess.Popen(
         cmd, cwd=str(repo), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         env=env if env is not None else os.environ.copy(), start_new_session=True,
@@ -1509,6 +1499,7 @@ def review_viz(
     prov: dict = None,
     text_lint: dict = None,
     spec_obj: dict = None,
+    data_obj=None,
     table_rows: list = None,
     extract_py: str = "",
     html_str: str = "",
@@ -1578,11 +1569,17 @@ def review_viz(
     if html_str:
         parts.append("## Visual explainer HTML\n```html\n" + html_str[:12000] + "\n```")
 
-    full_prompt = "\n\n".join(parts)
-    text, sid, err = _run_model(repo, reviewer, full_prompt, rev_sid, env, on_proc, is_stopped)
-    if rev_sid and (err or not text) and err != "Stopped.":
-        parts[0] = VIZ_REVIEW_PROMPT
-        text, sid, err = _run_model(repo, reviewer, "\n\n".join(parts), "", env, on_proc, is_stopped)
+    from .visual_review import visual_review
+
+    _, frame = _viz_frame_document(repo, "preview", 0, {}, m, spec_obj, data_obj, html_str, inline_plotly=True)
+    with visual_review(repo, frame=frame, is_stopped=is_stopped) as visual:
+        if is_stopped and is_stopped():
+            return None, "Stopped."
+        parts.append(visual.prompt(reviewer.get("kind")))
+        text, sid, err = _run_model(repo, reviewer, "\n\n".join(parts), rev_sid, env, on_proc, is_stopped, visual.images)
+        if rev_sid and (err or not text) and err != "Stopped.":
+            parts[0] = VIZ_REVIEW_PROMPT
+            text, sid, err = _run_model(repo, reviewer, "\n\n".join(parts), "", env, on_proc, is_stopped, visual.images)
     if isinstance(session_box, dict) and sid:
         session_box["sid"] = sid
     if err or not text:
@@ -1611,6 +1608,7 @@ def review_viz(
         "issues": [] if passed else issues,
         "reviewer": reviewer["name"],
     }
+    visual.apply(review, parsed)
     return review, ""
 
 
@@ -1947,7 +1945,7 @@ def run_viz_job(repo: Path, vid: str, prompt: str, chosen: dict, is_refine: bool
             cur_meta = parsed["meta"] or {}
             rev_out, _ = review_viz(
                 repo, cur_meta, prompt=prompt, scope=scope, prov=prov, text_lint=text_lint,
-                spec_obj=spec_obj, table_rows=table_rows, extract_py=parsed["extract_py"],
+                spec_obj=spec_obj, data_obj=data_obj, table_rows=table_rows, extract_py=parsed["extract_py"],
                 html_str=parsed["html"], reviewer=reviewer, env=env, on_proc=on_proc,
                 is_stopped=is_stopped, session_box=rev_sbox,
             )
@@ -1992,6 +1990,7 @@ def run_viz_job(repo: Path, vid: str, prompt: str, chosen: dict, is_refine: bool
                             "config": p_rev["plotly"].get("config") or {}}
             if new_spec or p_rev["html"]:
                 parsed = p_rev
+                review_res = None  # never publish the previous draft’s verdict for this one
                 spec_obj, data_obj, table_rows, extract_err = new_spec, new_data, new_table, new_ext_err
                 payload, opened_files, blocked_files = new_payload, new_opened, new_blocked
                 prov = audit_viz_provenance(
@@ -2148,6 +2147,11 @@ def rerun_viz_data(repo: Path, vid: str, v: int = 0) -> dict:
         ver_meta["opened_files"] = prov["opened_files"]
         ver_meta["undeclared_files"] = prov["undeclared_files"]
         ver_meta["refreshed_t"] = now
+        # A data-only refresh makes no model calls. Keep the original verdict scoped to its draft.
+        if (ver_meta.get("review") or {}).get("visual"):
+            ver_meta["review"]["visual"]["status"] = "before_refresh"
+            if ver_num == int(it.get("version") or 0):
+                it["review"] = ver_meta["review"]
         save_json(vdir / "version.json", ver_meta)
         it["sources"] = prov["sources"]
         it["series"] = prov["series"]
@@ -2349,6 +2353,13 @@ def render_viz_frame_html(repo: Path, vid: str, v: int = 0, theme: str = "light"
     spec = load_json(vdir / "spec.json", None)
     data_payload = load_json(vdir / "data.json", None)
     raw_html = read_text(vdir / "view.html")
+    return _viz_frame_document(repo, vid, ver_num, it, ver_meta, spec, data_payload, raw_html,
+                               theme=theme, host_base=host_base, standalone=standalone)
+
+
+def _viz_frame_document(repo, vid, ver_num, it, ver_meta, spec, data_payload, raw_html, *,
+                        theme="light", host_base="", standalone=False, inline_plotly=False):
+    """Use identical frame markup and payloads for an in-memory draft and a saved version."""
     dark = str(theme).lower() == "dark"
 
     vars_css = (
@@ -2366,7 +2377,7 @@ def render_viz_frame_html(repo: Path, vid: str, v: int = 0, theme: str = "light"
     plotly_tag = ""
     plotly_url = ""
     if spec:
-        if standalone:
+        if standalone or inline_plotly:
             pf = cfg.BASE_DIR / "vendor" / "plotly-cartesian.min.js"
             if pf.exists():
                 plotly_tag = "<script>" + pf.read_text(encoding="utf-8").replace("</script>", "<\\/script>") + "</script>"

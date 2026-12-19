@@ -617,7 +617,7 @@ function vizViewHtml(d) {
   const provHint = (d.sources || []).length
     ? ` — ${d.sources.length} file${d.sources.length === 1 ? "" : "s"} audited${d.has_extract ? " · verified by extract.py" : ""}`
     : d.kind === "explainer" ? " — illustrative visual explainer" : "";
-  const revRow = rev ? `<div class="vz-prov-row"><span class="lbl">Review${rev.reviewer ? ` (${esc(rev.reviewer)})` : ""}:</span> ${esc(rev.summary || (rev.pass === false ? "Flagged remaining issues." : "Passed review."))}${(rev.issues || []).length ? `<ul class="vz-rev-issues">${rev.issues.map(x => `<li><strong>${esc(x.area || "Visual")}:</strong> ${esc(x.problem || "")}${x.fix ? ` <span class="hint">(${esc(x.fix)})</span>` : ""}</li>`).join("")}</ul>` : ""}</div>` : "";
+  const revRow = rev ? `<div class="vz-prov-row"><span class="lbl">Review${rev.reviewer ? ` (${esc(rev.reviewer)})` : ""}${visualReviewLabel(rev)}:</span> ${esc(rev.summary || (rev.pass === false ? "Flagged remaining issues." : "Passed review."))}${visualReviewNote(rev)}${(rev.issues || []).length ? `<ul class="vz-rev-issues">${rev.issues.map(x => `<li><strong>${esc(x.area || "Visual")}:</strong> ${esc(x.problem || "")}${x.fix ? ` <span class="hint">(${esc(x.fix)})</span>` : ""}</li>`).join("")}</ul>` : ""}</div>` : "";
   const provDrawer = (!d.busy && (d.has_spec || d.has_html)) ? `<details class="vz-prov">
     <summary>Data &amp; provenance<span class="hint">${esc(provHint)}</span></summary>
     <div class="vz-prov-body">

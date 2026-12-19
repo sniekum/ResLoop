@@ -48,11 +48,10 @@ if getattr(sys.modules.get("__main__"), "Loop", None) and Path(sys.modules["__ma
 else:
     import herdr_loop as H  # noqa: E402
 
+from sloop.render_assets import IMAGE_TYPES, project_image, inline_katex_css  # noqa: E402
+
 STATIC_TYPES = {".js": "application/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".woff2": "font/woff2",
                 ".png": "image/png", ".svg": "image/svg+xml"}  # what /web/ and /vendor/ serve
-IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
-               ".webp": "image/webp", ".svg": "image/svg+xml"}  # what /api/file serves from a project
-FILE_MAX = 20_000_000
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 AGENT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,120}$")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]")
@@ -253,16 +252,6 @@ def project_fingerprint(repo: Path) -> dict:
         "viz": sig(H.viz_index_file(repo)),
         "storage": f"{sig(root / 'storage.json')}:{sig(root / 'storage-config.json')}",
     }
-
-
-def project_image(repo: Path, rel: str) -> Path:
-    """An image inside a project, for the page to show (never outside it, never in .git)."""
-    root = repo.resolve()
-    f = (root / rel).resolve()  # follows links, so a link can't lead outside the project
-    if (not str(f).startswith(str(root) + os.sep) or ".git" in f.relative_to(root).parts or not f.is_file()
-            or f.suffix.lower() not in IMAGE_TYPES or f.stat().st_size > FILE_MAX):
-        raise FileNotFoundError(rel)
-    return f
 
 
 def known_project(path: str) -> Path:
@@ -1307,17 +1296,6 @@ def _snap_script(text: str) -> str:
     return re.sub(r"</(script)", r"<\\/\1", text, flags=re.I).replace("<!--", "<\\x21--")
 
 
-def _snap_katex_css() -> str:
-    """KaTeX's style sheet with its fonts inlined (the woff2 ones, which every browser it runs in reads)."""
-    d = HERE / "vendor" / "katex"
-
-    def font(m):
-        b = (d / "fonts" / f"{m.group(1)}.woff2").read_bytes()
-        return f'url(data:font/woff2;base64,{base64.b64encode(b).decode()}) format("woff2")'
-    return re.sub(r'url\(fonts/([\w-]+)\.woff2\) format\("woff2"\)(?:,url\(fonts/[\w-]+\.woff\) format\("woff"\))?'
-                  r'(?:,url\(fonts/[\w-]+\.ttf\) format\("truetype"\))?', font, (d / "katex.min.css").read_text())
-
-
 def snapshot_html(repo: Path) -> tuple:
     """A project's snapshot: its file name, the document, and what it holds."""
     data, summary = snapshot_data(repo)
@@ -1333,7 +1311,7 @@ def snapshot_html(repo: Path) -> tuple:
         if url in SNAP_DROP:
             return ""
         if url.endswith(".css"):
-            css = _snap_katex_css() if url.endswith("/katex.min.css") else (HERE / url.lstrip("/")).read_text()
+            css = inline_katex_css() if url.endswith("/katex.min.css") else (HERE / url.lstrip("/")).read_text()
             return "<style>\n" + css.replace("</style", "<\\/style") + "\n</style>"
         js = "<script>\n" + _snap_script((HERE / url.lstrip("/")).read_text()) + "\n</script>"
         if url == "/web/core.js":  # its get() and post() hand the page's requests to snapshot.js

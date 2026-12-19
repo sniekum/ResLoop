@@ -1,6 +1,18 @@
 // Helpers shared by the page's scripts: requests, storage, dialogs, clipboard, glossary popover, artifact preview, state.
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+function visualReviewLabel(review) {
+  const v = review?.visual;
+  if (!v) return "";
+  if (v.status === "before_refresh") return " · reviewed before data refresh";
+  if (v.status === "reviewed") return " · visual review confirmed";
+  if (v.status === "unavailable") return " · text only (preview unavailable)";
+  return " · image inspection unconfirmed";
+}
+function visualReviewNote(review) {
+  const v = review?.visual;
+  return v?.status === "reviewed" && v.summary ? ` <span class="hint">${esc(v.summary)}</span>` : "";
+}
 const store = {get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
                set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }};
 const withT = (p) => p + (p.includes("?") ? "&" : "?") + "t=" + encodeURIComponent(TOKEN);

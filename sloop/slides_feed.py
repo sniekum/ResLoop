@@ -319,7 +319,7 @@ You are reviewing an Overview Slides deck written for a smart researcher or newc
 
 The deck is given below as text, slide by slide: each slide's number, category and kind (cover, divider or content),
 its title, subtitle and body, the labels inside its drawings, and its figures. Code extracted this from the deck's
-HTML, so you see every slide but not the layout. Automatic checks (also from code) follow it: they count words,
+HTML. Use the separate rendered previews when available to inspect the layout. Automatic checks count words,
 numbers, claim links and internal names, so don't recount; judge what the counts mean for a reader.
 
 Check the deck strictly against these four standards:
@@ -579,6 +579,7 @@ def review_slides_deck(
     so it doesn't re-read the whole project from scratch (cold reads always stay fresh and blind).
     Returns (review_dict_or_None, error_str)."""
     from .briefing import run_readonly_turn
+    from .visual_review import visual_review
 
     root = Path(repo)
     if not reviewer or not reviewer.get("ok") or not str(deck_html or "").strip():
@@ -623,37 +624,43 @@ def review_slides_deck(
         format_lint_feedback(cur_lint, "## Automatic checks (from code)", limit=25),
         *(["", fit_fb] if fit_fb else []),
     ])
-    if call is not None:
-        raw, err = call(reviewer, prompt, root, env, on_proc, is_stopped, "Reviewing the slides")
-        parsed = raw if isinstance(raw, dict) else _slides_json_block(str(raw or ""))
-    else:
-        prev_sid = str((session_box or {}).get("sid") or "")
-        if prev_sid:
-            resumed_prompt = "\n".join([
-                "# Slides review (read-only)",
-                "",
-                "Continue in this session (same rubric, project record, and `story.md`). Review the revised deck below, "
-                "verify whether your earlier issues are fixed, and reply with ONLY one fenced ```json block.",
-                "",
-                *([cold_block, ""] if cold_block else []),
-                *([f"The revised deck's HTML is in `{html_path}` if needed.", ""] if html_path else []),
-                "## The revised deck, as text",
-                "```text",
-                _clip_text(deck_text(deck_html), REVIEW_TEXT_MAX),
-                "```",
-                "",
-                format_lint_feedback(cur_lint, "## Automatic checks (from code)", limit=25),
-            ])
+    with visual_review(root, deck=deck_html, is_stopped=is_stopped) as visual:
+        if is_stopped and is_stopped():
+            return None, "Stopped."
+        visual_prompt = visual.prompt(reviewer.get("kind") if call is None else "callback")
+        prompt += "\n\n" + visual_prompt
+        if call is not None:
+            raw, err = call(reviewer, prompt, root, env, on_proc, is_stopped, "Reviewing the slides")
+            parsed = raw if isinstance(raw, dict) else _slides_json_block(str(raw or ""))
         else:
-            resumed_prompt = prompt
-        text, new_sid, err = run_readonly_turn(
-            reviewer, resumed_prompt, root,
-            session=prev_sid, fresh_prompt=prompt,
-            env=env, on_proc=on_proc, is_stopped=is_stopped, what="Reviewing the slides",
-        )
-        if session_box is not None and new_sid:
-            session_box["sid"] = new_sid
-        parsed = _slides_json_block(text)
+            prev_sid = str((session_box or {}).get("sid") or "")
+            if prev_sid:
+                resumed_prompt = "\n".join([
+                    "# Slides review (read-only)",
+                    "",
+                    "Continue in this session (same rubric, project record, and `story.md`). Review the revised deck below, "
+                    "verify whether your earlier issues are fixed, and reply with ONLY one fenced ```json block.",
+                    "",
+                    *([cold_block, ""] if cold_block else []),
+                    *([f"The revised deck's HTML is in `{html_path}` if needed.", ""] if html_path else []),
+                    "## The revised deck, as text",
+                    "```text",
+                    _clip_text(deck_text(deck_html), REVIEW_TEXT_MAX),
+                    "```",
+                    "",
+                    format_lint_feedback(cur_lint, "## Automatic checks (from code)", limit=25),
+                    visual_prompt,
+                ])
+            else:
+                resumed_prompt = prompt
+            text, new_sid, err = run_readonly_turn(
+                reviewer, resumed_prompt, root,
+                session=prev_sid, fresh_prompt=prompt, images=visual.images,
+                env=env, on_proc=on_proc, is_stopped=is_stopped, what="Reviewing the slides",
+            )
+            if session_box is not None and new_sid:
+                session_box["sid"] = new_sid
+            parsed = _slides_json_block(text)
     if err or not parsed:
         return None, err or "The slides reviewer didn't return structured JSON feedback."
     issues = []
@@ -693,6 +700,7 @@ def review_slides_deck(
         }} if cold_read else {}),
         **({"lint_failures": lint_fails} if lint_fails else {}),
     }
+    visual.apply(rev, parsed)
     return rev, ""
 
 
@@ -1043,6 +1051,8 @@ def run_slides_pipeline(
                     keep_for_resume = bool(keep_job_on_stop and keep_job_on_stop())
                     break
                 if rev_after.strip():
+                    if rev_after != after:
+                        review = None  # the revision needs its own verdict
                     after = rev_after
                 if rev_note:
                     note = rev_note
