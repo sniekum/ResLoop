@@ -3,6 +3,7 @@
 
 let XP = null, xpSig = "", xpRepo = null, xpSel = null, xpOpen = new Set(), xpLoading = false, xpPendingForce = false, xpExpFilter = "all";
 const MS_STATUS = {planned: "Planned", active: "Active", done: "Done", blocked: "Blocked", dropped: "Dropped"};
+const CAP_STATUS = {planned: "Planned", partial: "Partial", done: "Validated", blocked: "Blocked", dropped: "Dropped"};
 const CL_STATUS = {proposed: "Proposed", supported: "Supported", contested: "Contested", refuted: "Refuted", retracted: "Retracted"};
 const SUB_STATUS = {scheduled: "Scheduled", active: "In progress", done: "Done", replaced: "Replaced by newer work", ended: "Ended"};
 const FS = {established: "Established", emerging: "Emerging", in_question: "In question", unsupported: "No support yet", dropped: "Dropped", new: "New"};
@@ -55,6 +56,7 @@ async function loadExplorer(force = false) {
     if (XP.on) {
       setGlossary(SEL, XP.goals || "");
       XP.findings = XP.findings || {};
+      XP.capabilities = XP.capabilities || [];
       XP.experiments = XP.experiments || [];
       for (const m of XP.milestones) for (const k of ["findings", "new_findings", "now"]) m[k] = m[k] || [];
       for (const m of XP.milestones) m.unplaced = m.unplaced || m.claims.filter(id => XP.claims[id].status !== "retracted");
@@ -94,19 +96,23 @@ function renderExplorer() {
     xpSel = focus.milestone; store.set("xp:" + SEL, xpSel); xpOpen.add("claim:" + xpFocus);
     for (const f of Object.values(XP.findings)) if (f.claims.includes(xpFocus)) xpOpen.add("finding:" + f.id);
   }
-  if (!xpSel || !(["goals", "experiments", "unlinked", "decisions"].includes(xpSel) || ids.includes(xpSel)))
+  if (!xpSel || !(["goals", "capabilities", "experiments", "unlinked", "decisions"].includes(xpSel) || ids.includes(xpSel)))
     xpSel = (XP.milestones.find(m => m.status === "active") || XP.milestones[0] || {id: "goals"}).id;
   const detail = box.querySelector(".xdetail"), scroll = detail ? detail.scrollTop : 0;
   const un = XP.unlinked, nUn = un.steps_total + un.results_total + un.claims.length + un.subgoals.length;
   const nExp = (XP.experiments || []).length;
+  const caps = XP.capabilities || [], liveCaps = caps.filter(c => c.status !== "dropped");
+  const capsDone = liveCaps.filter(c => c.status === "done").length;
+  const showCapsNav = !SNAP || caps.length > 0;
   const P = XP.plain, showUnlinked = nUn > 0 || xpSel === "unlinked";
   const isMs = ids.includes(xpSel);
   const showPlainBar = (P && P.busy) || isMs;
   const footBtns = SNAP ? "" : `<div class="xlist-foot">
-      <button type="button" class="quiet" data-reedit>Edit objective &amp; milestones</button>
+      <button type="button" class="quiet" data-reedit>Edit record</button>
     </div>`;
   box.innerHTML = `<div class="xp"><nav class="xlist"><div class="xlist-nav">
       <button class="xi${xpSel === "goals" ? " sel" : ""}" data-xsel="goals"><span class="xt">Scientific objective</span><span class="xs xq">${objectiveGist() || "The question, why it matters, and how it's tested"}</span></button>
+      ${showCapsNav ? `<button class="xi${xpSel === "capabilities" ? " sel" : ""}" data-xsel="capabilities"><span class="xt">Technical capabilities</span><span class="xs">${liveCaps.length ? `${liveCaps.length} ${liveCaps.length === 1 ? "piece" : "pieces"} · ${capsDone} validated` : "Optional · not outlined yet"}</span></button>` : ""}
       <h3>Milestones</h3>${XP.milestones.map(msItem).join("")}
       <h3>Also</h3>
       <button class="xi${xpSel === "experiments" ? " sel" : ""}" data-xsel="experiments"><span class="xt">Experiments</span><span class="xs">${nExp ? nExp + " run" + (nExp === 1 ? "" : "s") : "none yet"}</span></button>
@@ -218,7 +224,8 @@ function pendingHtml() {
   for (const c of XP.pending) {
     const key = ["claim_new", "claim_status", "claim_evidence"].includes(c.do) && c.claim ? "c:" + c.claim
       : c.do.startsWith("finding_") && c.finding ? "f:" + c.finding
-      : ["milestone_status", "milestone_note", "milestone_check"].includes(c.do) && c.milestone ? "m:" + c.milestone : "x:" + groups.length;
+      : ["milestone_status", "milestone_note", "milestone_check"].includes(c.do) && c.milestone ? "m:" + c.milestone
+      : ["capability_status", "capability_approach"].includes(c.do) && c.capability ? "k:" + c.capability : "x:" + groups.length;
     if (!byKey[key]) groups.push(byKey[key] = {key, items: []});
     byKey[key].items.push(c);
   }
@@ -259,6 +266,12 @@ function pendingGroup(g) {
         : c.do === "milestone_check" ? `“${esc(clipText((m && m.done_when[+c.n - 1]) || "criterion " + c.n, 90))}”: <strong>${esc((CHECK[c.state] || c.state).toLowerCase())}</strong>${c.why ? ". " + esc(c.why) : ""}`
         : `Set it to <strong>${esc((MS_STATUS[c.status] || c.status).toLowerCase())}</strong>${c.why ? ". " + esc(c.why) : ""}`, [c])).join("")}</ul></li>`;
   }
+  if (kind === "k:") {
+    const cap = (XP.capabilities || []).find(x => x.id === c0.capability);
+    return `<li class="pgroup"><button class="plink" data-xsel="capabilities"><span class="ptext"><strong>${esc(c0.capability)}</strong> ${esc(cap ? cap.name : "")}</span></button>
+      <ul class="plain">${g.items.map(c => pendRow(c.do === "capability_approach" ? `Updated approach: ${esc(c.text)}`
+        : `Set to <strong>${esc((CAP_STATUS[c.status] || c.status).toLowerCase())}</strong>${c.why ? ". " + esc(c.why) : ""}`, [c])).join("")}</ul></li>`;
+  }
   return `<li class="pgroup prow"><span class="grow">${esc(pendingText(c0))}</span>${pendWho([c0])}</li>`;
 }
 const pendTag = (c) => `<button class="src" data-psrc="${XP.pending.indexOf(c)}" title="${esc(c.ref)}">${esc(srcKind(c))}</button>`;
@@ -281,6 +294,9 @@ function pendingText(c) {
     case "finding_claims": return `Finding ${c.finding} rests on ${(c.claims || []).join(", ")}`;
     case "finding_drop": return `Drop finding ${c.finding}${why}`;
     case "milestones_replace": return c.proposal ? `Replace the milestones with proposal ${c.proposal} (approved)` : `Your edit of the milestones${why}`;
+    case "capabilities_replace": return `Your edit of the technical capabilities${why}`;
+    case "capability_status": return `Set ${c.capability} to ${(CAP_STATUS[c.status] || c.status).toLowerCase()}${why}`;
+    case "capability_approach": return `Update ${c.capability} approach: ${c.text}`;
     case "goals_replace": return `Your edit of the scientific objective${why}`;
   }
   if (c.kind === "answer") return `Record your answer to ${c.qid || "a question"}`;
@@ -337,12 +353,40 @@ function experimentsHtml() {
   }).join("");
 }
 
+function capabilitiesHtml() {
+  const caps = XP.capabilities || [];
+  let h = `<h2 class="xh">Technical capabilities <span class="xh-acts">${askBtn("capabilities", "capabilities")}</span></h2>`;
+  if (!caps.length) {
+    h += `<p class="prose">Technical capabilities bridge your <strong>scientific objective</strong> and your chronological <strong>milestones</strong>. Each piece separates its stable <strong>Idea</strong> (what it must accomplish) from its evolving <strong>Approach</strong> (current or planned method — ok to leave “Open” early on). Overview Slides uses them as its canonical Act 1 and Act 3 system pieces.</p>`;
+    if (!SNAP) h += `<p><button type="button" data-reedit>Outline technical capabilities</button></p>`;
+    return h;
+  }
+  const stCls = (st) => st === "partial" ? "ms-active" : `ms-${st || "planned"}`;
+  h += `<p class="hint">Stable conceptual pieces (<strong>Idea</strong>) paired with their living technical implementations (<strong>Approach</strong>), kept current by the planner at checkpoints and mirrored in Overview Slides.</p>`;
+  h += caps.map(c => {
+    const st = c.status || "planned";
+    const msChips = (c.milestones || []).map(mid => XP.milestones.some(m => m.id === mid)
+      ? `<button type="button" class="src" data-xsel="${esc(mid)}">${esc(mid)}</button>`
+      : `<span class="hint">${esc(mid)}</span>`).join(" ");
+    const pend = (c.pending || []).map(p => `<span class="pend">waiting: ${esc(p.do === "capability_approach" ? "approach update" : (CAP_STATUS[p.status] || p.status))}</span>`).join(" ");
+    return `<article class="cap-card" data-cap="${esc(c.id)}">
+      <div class="cap-h"><span class="mid">${esc(c.id)}</span><strong>${esc(c.name || c.id)}</strong>${pill(stCls(st), CAP_STATUS[st] || st)}${pend}${msChips ? `<span class="cap-ms">${msChips}</span>` : ""}</div>
+      ${c.idea ? `<div class="cap-row"><span class="lbl">Idea</span><div>${mdInline(c.idea)}</div></div>` : ""}
+      ${c.approach ? `<div class="cap-row"><span class="lbl">Approach</span><div>${mdInline(c.approach)}</div></div>` : ""}
+      ${c.success_bar ? `<div class="cap-row"><span class="lbl">Success bar</span><div>${mdInline(c.success_bar)}</div></div>` : ""}
+      ${(c.notes || []).length ? `<div class="cap-notes">${md(c.notes.join("\n"))}</div>` : ""}
+    </article>`;
+  }).join("");
+  return h;
+}
+
 function detailHtml() {
   if (xpSel === "goals") {
     const g = XP.goals.replace(/^\s*#\s+[^\n]*\n/, "");
     return `<h2 class="xh">Scientific objective ${askBtn("goals", "goals")}</h2>` + (g.trim() ? `<div class="prose">${md(g, {base: "research/", soft: true})}</div>`
       : `<p class="hint">There's no <code>research/OBJECTIVE.md</code> yet. Add one with the scientific question, why it matters, and what success looks like.</p>`);
   }
+  if (xpSel === "capabilities") return capabilitiesHtml();
   if (xpSel === "experiments") return experimentsHtml();
   if (xpSel === "unlinked") return unlinkedHtml();
   if (xpSel === "decisions") return `<h2 class="xh">Your decisions</h2>` + (XP.decisions.length ? decisionsHtml([...XP.decisions].reverse())
@@ -351,6 +395,7 @@ function detailHtml() {
   const ps = m.pending.map(c => `<span class="pend">waiting: ${esc(MS_STATUS[c.status] || c.status)}${c.why ? ", " + esc(c.why) : ""}</span>`).join(" ");
   let h = `<h2 class="xh"><span class="mid">${esc(m.id)}</span> ${esc(m.title)} ${pill("ms-" + (m.status || "planned"), MS_STATUS[m.status] || "No status")} ${ps}<span class="xh-acts">${askBtn("milestone", m.id)}</span></h2>`;
   if (m.depends_on) h += `<p class="ms-dep">Depends on ${msLinks(m.depends_on)}</p>`;
+  if ((m.capabilities || []).length) h += `<p class="ms-dep">Capabilities: ${m.capabilities.map(c => `<button class="link" data-xsel="capabilities">${esc(c.id)}: ${esc(c.name)}</button>`).join(" · ")}</p>`;
   const P = plainOf("ms:" + m.id), stands = (P && P.stands) || m.stands;
   if (P) h += `<div class="pl-lead"><p class="pl-gist">${mdInline(P.gist)}</p>${P.why ? `<p class="pl-why">${mdInline(P.why)}</p>` : ""}${doubtChip("ms:" + m.id)}</div>`;
   else if (m.objective) h += `<div class="prose">${md(m.objective)}</div>`;
@@ -508,6 +553,8 @@ function newClaimHtml(c) {
 function decisionsHtml(ds) {
   const text = (d) => d.kind === "answer" ? `You answered ${esc(d.agent ? whoIs(d.agent) : "an agent")}${d.qid ? ` (${esc(d.qid)})` : ""}: ${esc(d.answer || "")}`
     : d.kind === "milestone_status" ? `${esc(whoName(d.by))} set ${esc(d.milestone)} to ${esc(MS_STATUS[d.status] || d.status)}${d.why ? ": " + esc(d.why) : ""}`
+    : d.kind === "capability_status" ? `${esc(whoName(d.by))} set ${esc(d.capability)} to ${esc(CAP_STATUS[d.status] || d.status)}${d.why ? ": " + esc(d.why) : ""}`
+    : d.kind === "capabilities_changed" ? "You edited the technical capabilities" + (d.why ? ": " + esc(d.why) : "")
     : d.kind === "milestones_changed" ? (d.proposal ? `The milestones changed (proposal ${esc(d.proposal)} approved)` : "You edited the milestones") + (d.why ? ": " + esc(d.why) : "")
     : d.kind === "goals_changed" ? "You edited the scientific objective" + (d.why ? ": " + esc(d.why) : "")
     : d.kind === "proposal_rejected" ? `You rejected milestone proposal ${esc(d.proposal || "")}${d.why ? ": " + esc(d.why) : ""}`

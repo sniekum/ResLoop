@@ -51,13 +51,18 @@ from .herdr import (
 )
 from .prompts import load_rules, marker_options, protocol_text, rules_dir, rules_signature
 from .record import (
+    capabilities_diff,
+    capabilities_problem,
     milestones_diff,
     milestones_problem,
+    parse_capabilities,
     parse_milestones,
     parse_record_lines,
     plan_milestone,
     rename_objective,
     render_claims_md,
+    set_capability_field,
+    set_capability_status,
     set_milestone_field,
     set_milestone_status,
 )
@@ -1085,6 +1090,9 @@ class Loop(CardsMixin, SwarmMixin):
     def milestones(self) -> list:
         return parse_milestones(read_text(self.p.milestones))
 
+    def capabilities(self) -> list:
+        return parse_capabilities(read_text(self.p.capabilities)) if self.p.capabilities.exists() else []
+
     def load_claims(self) -> dict:
         out = {}
         for line in read_text(self.p.claims).splitlines():
@@ -1125,7 +1133,7 @@ class Loop(CardsMixin, SwarmMixin):
         return None
 
     def record_problem(self, a: Agent, c: dict, milestones: set, claims: set, findings: set = frozenset(),
-                       proposers: dict = None):
+                       proposers: dict = None, capabilities: set = frozenset()):
         key = c["key"]
         if key == "CLAIM_STATUS":
             who = cfg.CLAIM_STATUS_CAN.get(c["status"], ())
@@ -1143,6 +1151,8 @@ class Loop(CardsMixin, SwarmMixin):
             return f"the {cfg.ROLE_TITLE[a.role].lower()} can't write {key} lines"
         if "milestone" in c and c["milestone"] not in milestones:
             return f"there's no milestone {c['milestone']} in {cfg.RECORD_DIR}/MILESTONES.md"
+        if "capability" in c and c["capability"] not in capabilities:
+            return f"there's no capability {c['capability']} in {cfg.RECORD_DIR}/{cfg.CAPABILITIES_FILE}"
         if key == "MILESTONE_CHECK":
             m = next((x for x in self.milestones() if x["id"] == c["milestone"]), {"done_when": []})
             if not 1 <= int(c["n"]) <= len(m["done_when"]):
@@ -1249,6 +1259,10 @@ class Loop(CardsMixin, SwarmMixin):
         changes, problems = parse_record_lines(text)
         milestones = {m["id"] for m in self.milestones()}
         held = [e for e in self.pending_record() if e.get("src") != src]
+        capabilities = {cap["id"] for cap in (self.capabilities() if hasattr(self, "capabilities") else [])}
+        for e in held:
+            if e.get("do") == "capabilities_replace":
+                capabilities = {cap["id"] for cap in parse_capabilities(e.get("text", ""))}
         existing_claims = self.load_claims()
         claims = set(existing_claims) | {e["claim"] for e in held if e.get("do") == "claim_new"}
         proposers = {
@@ -1261,7 +1275,7 @@ class Loop(CardsMixin, SwarmMixin):
         findings = set(self.load_findings()) | {e["finding"] for e in held if e.get("do") == "finding_set"}
         ok = []
         for c in changes:
-            why = self.record_problem(a, c, milestones, claims, findings, proposers)
+            why = self.record_problem(a, c, milestones, claims, findings, proposers, capabilities)
             if why:
                 problems.append((c["line"], why))
                 continue
@@ -1394,7 +1408,8 @@ class Loop(CardsMixin, SwarmMixin):
         if not self.record_on() and not any(c.get("do") == "milestones_replace" for c in changes):
             return []
         claims, ms_old, goals_old = self.load_claims(), read_text(self.p.milestones), read_text(self.p.objective)
-        ms_text, goals, decisions, skipped = ms_old, goals_old, [], []
+        caps_old = read_text(self.p.capabilities)
+        ms_text, goals, caps_text, decisions, skipped = ms_old, goals_old, caps_old, [], []
         progress = load_json(self.p.progress, {})
         progress_old = json.dumps(progress, sort_keys=True)
         findings = self.load_findings()
@@ -1406,6 +1421,24 @@ class Loop(CardsMixin, SwarmMixin):
                     decisions.append({"by": c.get("by", "human"), "t": c.get("t", time.time()), "kind": "goals_changed",
                                       "why": c.get("why", "")})
                     continue
+                if c.get("do") == "capabilities_replace":
+                    cprob = capabilities_problem(c.get("text", ""))
+                    if cprob:
+                        raise ValueError(f"the capabilities can't be used: {cprob}")
+                    caps_text = c.get("text", "")
+                    decisions.append({"by": c.get("by", "human"), "t": c.get("t", time.time()),
+                                      "kind": "capabilities_changed", "why": c.get("why", "")})
+                    continue
+                if c.get("do") == "capability_status":
+                    caps_text = set_capability_status(caps_text, c["capability"], c["status"])
+                    stamp = {"by": c.get("by", "planner"), "t": c.get("t", time.time())}
+                    stamp.update({k: c[k] for k in ("team", "step", "checkpoint") if c.get(k) is not None})
+                    decisions.append(dict(stamp, kind="capability_status", capability=c["capability"],
+                                          status=c["status"], why=c.get("why", "")))
+                    continue
+                if c.get("do") == "capability_approach":
+                    caps_text = set_capability_field(caps_text, c["capability"], "Approach", c["text"])
+                    continue
                 ms_text = self.apply_change(c, claims, ms_text, decisions, progress, findings)
             except (ValueError, KeyError) as e:
                 skipped.append(f"{c.get('line') or c.get('do')}: {e}")
@@ -1416,6 +1449,11 @@ class Loop(CardsMixin, SwarmMixin):
             self.p.milestones.write_text(ms_text)
         if goals != goals_old:
             self.p.objective.write_text(goals)
+        if caps_text != caps_old:
+            if caps_text.strip():
+                self.p.capabilities.write_text(caps_text.strip() + "\n")
+            elif self.p.capabilities.exists():
+                self.p.capabilities.unlink()
         if json.dumps(progress, sort_keys=True) != progress_old:
             save_json(self.p.progress, progress)
         if json.dumps(findings, sort_keys=True) != findings_old:
@@ -1589,6 +1627,21 @@ class Loop(CardsMixin, SwarmMixin):
             changes.append({"do": "goals_replace", "text": str(ch["goals"]).strip() + "\n", "why": why,
                             "line": "The human edited the scientific objective"})
             what.append("the scientific objective")
+        if ch.get("capabilities") is not None:
+            raw_caps = str(ch["capabilities"]).strip()
+            caps = (raw_caps + "\n") if raw_caps else ""
+            base_caps = read_text(self.p.capabilities)
+            cprob = capabilities_problem(caps)
+            if cprob:
+                raise ValueError(f"the capabilities can't be used: {cprob}")
+            if caps.strip() != base_caps.strip():
+                if not self.record_on() and not changes:
+                    raise ValueError("a project record needs milestones; add at least one")
+                cdiff = capabilities_diff(base_caps, caps)
+                csum = "; ".join(f"{d['id']} {d['change']}" for d in cdiff) if base_caps.strip() else "set up for the first time"
+                changes.append({"do": "capabilities_replace", "text": caps, "base": base_caps, "why": why,
+                                "line": f"The human edited the technical capabilities ({csum})"})
+                what.append(f"the technical capabilities ({csum})")
         if not changes:
             return "Nothing changed."
         for c in changes:

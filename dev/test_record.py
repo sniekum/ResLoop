@@ -1978,6 +1978,98 @@ def unit(code: Path) -> None:
                           and "## The scientific objective (from research/OBJECTIVE.md)" in inp_txt
                           and inp_txt.index("## The scientific objective") < inp_txt.index("## What changed since the last version"),
                           f"Slides 1–2 scientific-objective checks enforce Slide 2 objective summary, warn on result-heavy openings, and place OBJECTIVE.md at top of inputs.md ({oe_miss}, {ow_leak})")
+                    # Technical capabilities (research/CAPABILITIES.md): parsing, record lines, write_record, loop updates, and slides alignment
+                    cap_md = (
+                        "# Technical capabilities\n\n"
+                        "Two connected capabilities.\n\n"
+                        "## C1: Site Screening\n"
+                        "- Status: active\n"
+                        "- Idea: Narrow the search to layers that causally shift the answer.\n"
+                        "- Approach: Run activation patching across layers on paired prompts.\n"
+                        "- Success bar: Recover at least 90% of full-model shift.\n"
+                        "- Milestones: M1\n\n"
+                        "## C2: Direction Finder\n"
+                        "- Status: planned\n"
+                        "- Idea: Isolate a compact linear subspace inside the screened layer.\n"
+                        "- Approach: Open — to be explored in M2.\n"
+                        "- Milestones: M1, M2\n\n"
+                        "## C3: Old Probe\n"
+                        "- Status: dropped\n"
+                        "- Idea: Legacy linear probe.\n"
+                    )
+                    parsed_caps = H.parse_capabilities(cap_md)
+                    cap_updated = H.set_capability_status(H.set_capability_field(cap_md, "C2", "Approach", "Rotated low-rank patching."), "C2", "partial")
+                    cap_lines_ok, cap_lines_err = H.parse_record_lines(
+                        "CAPABILITY_STATUS: C1: done: Cleared 90% bar across all 3 seeds.\n"
+                        "CAPABILITY_APPROACH: C2: Fit orthonormal basis on training pairs and test complement.\n"
+                        "CAPABILITY_STATUS: bad: done: invalid id\n"
+                        "CAPABILITY_STATUS: C1: bogus: invalid status\n"
+                        "```record\n[{\"do\": \"CAPABILITY_APPROACH\", \"capability\": \"C1\", \"text\": \"Layer sweep v2\"}]\n```"
+                    )
+                    check(len(parsed_caps) == 3
+                          and parsed_caps[0]["id"] == "C1" and parsed_caps[0]["slug"] == "site-screening"
+                          and parsed_caps[0]["status"] == "partial" and parsed_caps[0]["milestones"] == ["M1"]
+                          and parsed_caps[1]["milestones"] == ["M1", "M2"]
+                          and H.capabilities_problem("") is None and H.capabilities_problem(cap_md) is None
+                          and "twice" in (H.capabilities_problem("## C1: A\n## C1: B\n") or "")
+                          and "unknown status" in (H.capabilities_problem("## C1: A\n- Status: mystery\n") or "")
+                          and "- Status: partial" in cap_updated and "- Approach: Rotated low-rank patching." in cap_updated
+                          and len(cap_lines_ok) == 3 and len(cap_lines_err) == 2,
+                          f"CAPABILITIES.md parser, mutators, validator, and CAPABILITY_* record lines work cleanly ({parsed_caps}, {cap_lines_ok}, {cap_lines_err})")
+                    H.write_record(st_repo, (st_repo / "research" / "OBJECTIVE.md").read_text(),
+                                   (st_repo / "research" / "MILESTONES.md").read_text(),
+                                   "add capabilities", capabilities=cap_md)
+                    rv_cap = H.record_view(st_repo)
+                    hits_cap = H.search_project(st_repo, "Direction Finder")["hits"]
+                    inp_cap_p = H.build_inputs(st_repo, 0.0)
+                    inp_cap_txt = inp_cap_p.read_text() if inp_cap_p else ""
+                    need_cap_rev, r_cap_rev = H.story_needs_revision(st_repo)
+                    sl_cap_ok = dict(sl_2p_ok, pieces=[
+                        {"id": "site-screening", "name": "Site Screening", "milestones": ["M1"], "status": "partial"},
+                        {"id": "direction-finder", "name": "Direction Finder", "milestones": ["M1", "M2"], "status": "planned"},
+                    ], slides=[
+                        sl_2p_ok["slides"][0], sl_2p_ok["slides"][1], sl_2p_ok["slides"][2],
+                        {"id": "piece-site-screening-idea", "section": "system", "kind": "content", "headline": "Piece 1 (Idea): Site Screening", "sub": "Why.", "beat": "piece:site-screening:idea"},
+                        {"id": "piece-site-screening-method", "section": "system", "kind": "content", "headline": "Piece 1 (Method): Patching Sweep", "sub": "How.", "beat": "piece:site-screening:method"},
+                        {"id": "piece-direction-finder-idea", "section": "system", "kind": "content", "headline": "Piece 2 (Idea): Direction Finder", "sub": "Why.", "beat": "piece:direction-finder:idea"},
+                        {"id": "piece-direction-finder-method", "section": "system", "kind": "content", "headline": "Piece 2 (Method): Orthogonal Basis", "sub": "How.", "beat": "piece:direction-finder:method"},
+                        sl_2p_ok["slides"][-2], sl_2p_ok["slides"][-1],
+                    ])
+                    sl_cap_missing = dict(sl_cap_ok, pieces=[sl_cap_ok["pieces"][0]])
+                    cc_ok = H.canonical_capabilities_problems(sl_cap_ok, rv_cap)
+                    cc_miss = H.canonical_capabilities_problems(sl_cap_missing, rv_cap)
+                    l_cap_miss = H.lint_deck(d_2p_ok, storyline=sl_cap_missing, rv=rv_cap)
+                    # Check loop role permissions + checkpoint application for CAPABILITY_APPROACH & CAPABILITY_STATUS
+                    cap_loop = H.Loop(H.Paths(st_repo), H.base_state("cap-test", st_repo, "t", None, [], [], 5), None)
+                    coder_a = H.Agent("t1.coder", "claude", "coder", "t1", "coder", st_repo)
+                    plan_a = H.Agent("planner", "agy", "planner", None, "planner", st_repo)
+                    ok_c, prob_c = cap_loop.check_record(coder_a, "CAPABILITY_STATUS: C1: done: tried", "s1", {})
+                    ok_p, prob_p = cap_loop.check_record(
+                        plan_a,
+                        "CAPABILITY_STATUS: C1: done: Cleared the 90% bar.\n"
+                        "CAPABILITY_APPROACH: C2: Rotated subspace patching with complement check.\n",
+                        "c01", {"checkpoint": 1},
+                    )
+                    cap_loop.hold_record("c01", ok_p)
+                    cap_loop.apply_record(1)
+                    caps_after_cp = H.parse_capabilities((st_repo / "research" / "CAPABILITIES.md").read_text())
+                    H.write_record(st_repo, (st_repo / "research" / "OBJECTIVE.md").read_text(),
+                                   (st_repo / "research" / "MILESTONES.md").read_text(),
+                                   "clear capabilities", capabilities="")
+                    check(len(rv_cap["capabilities"]) == 3
+                          and any(c["id"] == "C1" for c in rv_cap["milestones"][0]["capabilities"])
+                          and any(h["kind"] == "capability" and h["id"] == "C2" for h in hits_cap)
+                          and "## Technical capabilities (from research/CAPABILITIES.md)" in inp_cap_txt
+                          and "slug: `site-screening`" in inp_cap_txt and "Old Probe" not in inp_cap_txt
+                          and need_cap_rev and "capabilities" in r_cap_rev
+                          and not cc_ok and any("Direction Finder" in e for e in cc_miss)
+                          and any(w["check"] == "structure" and "Direction Finder" in w["detail"] for w in l_cap_miss["failures"])
+                          and not ok_c and prob_c and len(ok_p) == 2 and not prob_p
+                          and caps_after_cp[0]["status"] == "done"
+                          and "Rotated subspace patching" in caps_after_cp[1]["approach"]
+                          and "Isolate a compact linear subspace" in caps_after_cp[1]["idea"]
+                          and not (st_repo / "research" / "CAPABILITIES.md").exists(),
+                          f"CAPABILITIES.md integrates end-to-end across record_view, search, loop checkpoints, slides inputs, and canonical piece validation ({cc_ok}, {cc_miss}, {caps_after_cp})")
                     (st_repo / "research" / "claims.jsonl").write_text(
                         json.dumps({"id": "c-good", "milestone": "M1", "statement": "X reaches 90% on 50k held-out pairs.", "status": "supported",
                                     "evidence": [{"source": "exp-1", "shows": "0.90 accuracy across 50k pairs"}], "history": []}) + "\n"

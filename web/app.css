@@ -349,13 +349,17 @@ ul.pgroups>li.pgroup{display:block;padding:8px 0}ul.pgroups>li.pgroup.prow{displ
 .re-head h2{margin:0}.re-head .grow{flex:1}
 .re-edit h3{margin:22px 0 2px;display:flex;align-items:center;gap:8px}
 .re-edit textarea,.re-edit input[type=text]{width:100%;box-sizing:border-box}
-#re-goals,#re-raw{font:13px/1.5 var(--mono);margin-top:6px}
-.mse{border:1px solid var(--rule);border-radius:9px;background:var(--sheet);padding:10px 12px;margin:10px 0;display:flex;flex-direction:column;gap:6px}
-.mse label{font-size:13px;color:var(--soft);display:flex;flex-direction:column;gap:2px}
+#re-goals,#re-raw,#re-cap-raw{font:13px/1.5 var(--mono);margin-top:6px}
+.mse,.cpe{border:1px solid var(--rule);border-radius:9px;background:var(--sheet);padding:10px 12px;margin:10px 0;display:flex;flex-direction:column;gap:6px}
+.mse label,.cpe label{font-size:13px;color:var(--soft);display:flex;flex-direction:column;gap:2px}
 .mse-h{display:flex;align-items:center;gap:8px}.mse-h input{flex:1;font-weight:600}.mse-h select{width:auto}
-.mse .mid{font:600 13px var(--mono);min-width:30px}
+.mse .mid,.cpe .mid{font:600 13px var(--mono);min-width:30px}
 .mse-2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-#re-add{margin-top:4px}
+#re-add,#re-cap-add{margin-top:4px}
+.cap-card{border:1px solid var(--rule);border-radius:10px;background:var(--sheet);padding:12px 14px;margin:10px 0;display:flex;flex-direction:column;gap:7px}
+.cap-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.cap-h .mid{font:600 13px var(--mono);color:var(--soft)}.cap-ms{margin-left:auto;display:flex;gap:5px;flex-wrap:wrap}
+.cap-row{display:grid;grid-template-columns:88px minmax(0,1fr);gap:8px;font-size:14px;line-height:1.45}.cap-row .lbl{font-size:12px;font-weight:600;color:var(--soft);padding-top:2px}
+.cap-notes{font-size:13px;color:var(--soft);margin-top:2px}
 .choices{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:14px 0}
 .choice{border:1px solid var(--rule);border-radius:9px;background:var(--sheet);padding:12px 14px;display:flex;flex-direction:column;gap:8px;align-items:flex-start}
 .choice h3{margin:0}.choice p{margin:0}.choice input[type=text]{width:100%;box-sizing:border-box}.choice ul{margin:0}

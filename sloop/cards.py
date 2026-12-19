@@ -153,6 +153,7 @@ class CardsMixin:
             rd = a.cwd / cfg.RECORD_DIR
             read_list = [
                 (objective_file(rd), "the project's scientific objective"),
+                (rd / cfg.CAPABILITIES_FILE, "the technical capabilities (stable ideas + evolving approaches)"),
                 (rd / "MILESTONES.md", "the milestones and their status"),
                 (rd / "CLAIMS.md", "the claims so far, with their evidence"),
                 (ld / "NOTEBOOK.md", "the objective and progress so far" if not self.record_on() else "progress so far"),
@@ -212,8 +213,9 @@ class CardsMixin:
         rd = a.cwd / cfg.RECORD_DIR
         mid = self.team(a.team).get("milestone") if a.team else None
         title = next((m["title"] for m in self.milestones() if m["id"] == mid), "")
+        cap_ref = f"`{self.R(a, rd / cfg.CAPABILITIES_FILE)}`, " if (rd / cfg.CAPABILITIES_FILE).exists() else ""
         return ([f"- Your team's milestone: **{mid}: {title}** (in `{self.R(a, rd / 'MILESTONES.md')}`)"] if mid else []) \
-            + [f"- The project record: `{self.R(a, objective_file(rd))}`, `{self.R(a, rd / 'MILESTONES.md')}`, "
+            + [f"- The project record: `{self.R(a, objective_file(rd))}`, {cap_ref}`{self.R(a, rd / 'MILESTONES.md')}`, "
                f"`{self.R(a, rd / 'CLAIMS.md')}` (read-only; you change it with record lines, see \"The project "
                "record\" in PROTOCOL.md)"]
 
@@ -523,9 +525,11 @@ class CardsMixin:
             f"for forks likely coming in the next 1-2 checkpoints). {self.reminder}",
             "`## For the team`: your detailed reasoning, including reviewer trade-offs",
             *(["`## Record`: a MILESTONE_NOTE line, and MILESTONE_CHECK lines for criteria whose progress changed, for "
-               "the active milestone; MILESTONE_STATUS lines for milestones whose status changed; FINDING_SET, "
-               "FINDING_WHY, FINDING_CLAIMS and FINDING_DROP lines so that every live claim sits under a finding that "
-               "still says what the project has learned; and any claims you propose or retract",
+               "the active milestone; MILESTONE_STATUS lines for milestones whose status changed; "
+               + ("CAPABILITY_APPROACH and CAPABILITY_STATUS lines whenever a capability's implemented/planned method "
+                  "or validation status changed; " if self.p.capabilities.exists() else "")
+               + "FINDING_SET, FINDING_WHY, FINDING_CLAIMS and FINDING_DROP lines so that every live claim sits under "
+               "a finding that still says what the project has learned; and any claims you propose or retract",
                "`## Milestone proposal`: only if you propose new milestones"]
               if rec else [])])
         return "\n".join([x for x in L if x is not None]) + "\n"
@@ -595,6 +599,7 @@ class CardsMixin:
                      "the project's terms, and the big picture.")
         L += [
             f"- `{R(objective_file(rd))}`: the project's scientific objective (for running examples and terms)",
+            *([f"- `{R(rd / cfg.CAPABILITIES_FILE)}`: canonical technical capabilities — use these exact pieces (in order) for Act 1 Idea+Method slide pairs and Act 3 System Status"] if (rd / cfg.CAPABILITIES_FILE).exists() else []),
             f"- `{R(rd / 'MILESTONES.md')}` and `{R(rd / 'CLAIMS.md')}`: for verifying exact finding/claim ids",
             f"- `{R(self.p.results)}`: experiment ids, if referenced in `evidence` or `numbers`",
         ]
@@ -660,6 +665,7 @@ class CardsMixin:
             L.append(f"- `{R(slf)}`: the headlines-only storyline — keep every slide's `data-slide-id`, section, and "
                      "order in sync with it")
         L += [f"- `{R(objective_file(rd))}`: the project's scientific objective",
+              *([f"- `{R(rd / cfg.CAPABILITIES_FILE)}`: canonical technical capabilities (Idea + evolving Approach) for Act 1 piece slides and Act 3 status"] if (rd / cfg.CAPABILITIES_FILE).exists() else []),
               f"- `{R(rd / 'MILESTONES.md')}`: the milestones and their status",
               f"- `{R(rd / 'CLAIMS.md')}`: the claims and their evidence (`{R(rd / 'claims.jsonl')}` has each one's "
               "history)",

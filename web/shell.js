@@ -212,7 +212,7 @@ $("#search-res")?.addEventListener("click", (e) => {
   if (tab === "explorer") {
     if (target.startsWith("claim:")) return openClaim(target.slice(6));
     if (target.startsWith("exp:")) return openExperiment(target.slice(4));
-    if (target === "decisions") { xpSel = "decisions"; setView("explorer"); return; }
+    if (target === "decisions" || target === "capabilities") { xpSel = target; store.set("xp:" + SEL, xpSel); setView("explorer"); return; }
     if (target) return openMilestone(target);
     return setView("explorer");
   }
@@ -502,8 +502,9 @@ async function exportSnapshot() {
   try { r = await get("/api/snapshot?repo=" + encodeURIComponent(repo)); } catch (e) {} finally { btn.disabled = false; }
   if (!r || !r.ok) return tell("Couldn't build the snapshot", `<p>${esc((r && r.msg) || "Something went wrong while building it.")}</p>`);
   const n = (x, one, many) => `${x} ${x === 1 ? one : many}`;
-  const rec = [r.milestones && n(r.milestones, "milestone", "milestones"), r.findings && n(r.findings, "finding", "findings"),
-               r.claims && n(r.claims, "claim", "claims"), r.experiments && n(r.experiments, "experiment", "experiments")].filter(Boolean);
+  const rec = [r.capabilities && n(r.capabilities, "capability", "capabilities"), r.milestones && n(r.milestones, "milestone", "milestones"),
+               r.findings && n(r.findings, "finding", "findings"), r.claims && n(r.claims, "claim", "claims"),
+               r.experiments && n(r.experiments, "experiment", "experiments")].filter(Boolean);
   const has = [
     (r.brief || r.feed) && [r.brief && "The Project Brief", r.feed && `the Research Feed (${n(r.feed, "entry", "entries")})`].filter(Boolean).join(" and "),
     rec.length && `The scientific objective, ${rec.length > 1 ? rec.slice(0, -1).join(", ") + " and " + rec[rec.length - 1] : rec[0]}, with their evidence`,

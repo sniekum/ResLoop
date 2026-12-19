@@ -25,7 +25,7 @@ You are writing the concise **Project Brief** for the researcher overseeing this
 **You can read this folder, but NEVER create, modify, or delete any file.**
 
 Read the project's current state from disk:
-- `research/OBJECTIVE.md` (or `research/GOALS.md`), `research/MILESTONES.md`, `research/CLAIMS.md`, and `.herdr-loop/slides/story.md` (when present)
+- `research/OBJECTIVE.md` (or `research/GOALS.md`), `research/CAPABILITIES.md` (when present), `research/MILESTONES.md`, `research/CLAIMS.md`, and `.herdr-loop/slides/story.md` (when present)
 - `.herdr-loop/NOTEBOOK.md`, `.herdr-loop/PLAN.md`, `.herdr-loop/STATUS.md`, `.herdr-loop/feed.jsonl`
 - Recent step reports and **both** bug and science reviews under `.herdr-loop/steps/` and `.herdr-loop/checkpoints/`
 

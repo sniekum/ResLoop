@@ -33,7 +33,7 @@ Use these exact `##` headings so Sloop can check and display the contract:
 ### 3. The storyline (`slides/storyline.json`)
 Write valid JSON with these top-level keys:
 - `"main_point"`: one plain sentence matching `story.md`.
-- `"pieces"`: ordered list of the 3–5 main technical pieces of the system (the golden thread linking Act 1 → Act 2 → Act 3):
+- `"pieces"`: ordered list of the 3–5 main technical pieces of the system (the golden thread linking Act 1 → Act 2 → Act 3). **When `research/CAPABILITIES.md` exists, use its live (non-dropped) capabilities verbatim as `"pieces"`** (same names, slugs, and order, mapping each capability's Idea → Slide 1 and Approach → Slide 2); otherwise infer 3–5 conceptual pieces from `OBJECTIVE.md` and `MILESTONES.md`:
   `{"id": "short-slug", "name": "Short conceptual name", "role": "One plain phrase of what it does", "milestones": ["M1", "M2"], "status": "done | partial | blocked | planned"}`
 - `"concepts"`: list of concepts taught or assumed in the deck:
   `{"id": "short-slug", "label": "plain name", "needs": ["prereq-id"], "assumed": false, "policy": "teach"}`

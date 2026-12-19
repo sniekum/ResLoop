@@ -84,7 +84,8 @@ def strip_markers(text: str) -> str:
     return "\n".join(l for l in text.splitlines() if not re.match(
         r"^\W*(STATUS|VERDICT|ASSESSMENT|PLAN|EXPLORER|SWARM_REVIEW|SWARM_DECISION|ORDER_MET|WAIT_FOR|WAIT_LOG|"
         r"CLAIM_NEW|CLAIM_EVIDENCE|CLAIM_STATUS|"
-        r"MILESTONE_STATUS|MILESTONE_NOTE|MILESTONE_CHECK|FINDING_SET|FINDING_WHY|FINDING_CLAIMS|FINDING_DROP)\s*:",
+        r"MILESTONE_STATUS|MILESTONE_NOTE|MILESTONE_CHECK|FINDING_SET|FINDING_WHY|FINDING_CLAIMS|FINDING_DROP|"
+        r"CAPABILITY_STATUS|CAPABILITY_APPROACH)\s*:",
         l)).strip()
 
 
@@ -434,6 +435,7 @@ class Paths:
         self.archive = self.root / "archive"
         self.logs = self.root / "logs"
         self.record = repo / cfg.RECORD_DIR             # in the repository; only the loop writes it, at checkpoints
+        self.capabilities = self.record / cfg.CAPABILITIES_FILE
         self.milestones = self.record / "MILESTONES.md"
         self.claims = self.record / "claims.jsonl"
         self.claims_md = self.record / "CLAIMS.md"

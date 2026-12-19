@@ -51,7 +51,7 @@ Reply with ONLY one fenced ```json block:
 # Slides review (read-only)
 
 You are performing the **accuracy, structure, and comprehension review** of an Overview Slides deck written for both the operator and a newcomer from an adjacent field.
-**You can read this project folder (`research/OBJECTIVE.md`, `research/MILESTONES.md`, `research/CLAIMS.md`, `.herdr-loop/results.jsonl`), but NEVER create, modify, or delete any file.**
+**You can read this project folder (`research/OBJECTIVE.md`, `research/CAPABILITIES.md`, `research/MILESTONES.md`, `research/CLAIMS.md`, `.herdr-loop/results.jsonl`), but NEVER create, modify, or delete any file.**
 
 If a **Cold read** report appears below, a separate read-only reader read ONLY the deck text (with zero project access) and answered the newcomer and operator probes. Use their answers to measure real understanding — not polish.
 
@@ -63,7 +63,7 @@ Check the deck strictly against these five standards:
      1. **Conceptual System View (`system`):** Slide 1 cover whose title summarizes the **overarching scientific objective** (from `OBJECTIVE.md`, never narrow implementation details or results) + Slide 2 summarizing the **project's scientific objectives** cleanly (core goal, scientific gap, proof bar, motivating examples — free of implementation details and results) + full system overview + **2 consecutive slides per named technical piece** in pipeline order (Slide 1 explaining the conceptual idea & role; Slide 2 explaining how the piece is or will be implemented at a level that conveys the actual method/algorithm);
      2. **Chronological Implementation View (`implementation`):** milestones in exact chronological order (`M1 → Mn`) connected to those system pieces, clearly differentiating **completed** experiment results & interpretations from **planned / not-yet-run** experiments;
      3. **Final System Status Board (`status`):** returning directly to Act 1's exact named system pieces to show each piece's completion status, connected milestones, and what remains?
-3. **Accuracy & candor against the record:** Do headline numbers, baselines/targets, milestone statuses (`done` / `active` / `planned` / `blocked`), claim statuses (`supported` / `proposed` / `contested` / `refuted`), caveats, and completed-vs-planned boundaries match `research/` and `.herdr-loop/results.jsonl` faithfully?
+3. **Accuracy & candor against the record:** Do headline numbers, baselines/targets, capability methods/statuses (when `research/CAPABILITIES.md` exists), milestone statuses (`done` / `active` / `planned` / `blocked`), claim statuses (`supported` / `proposed` / `contested` / `refuted`), caveats, and completed-vs-planned boundaries match `research/` and `.herdr-loop/results.jsonl` faithfully?
 4. **Both plain-language failures:**
    - **Untranslated:** unexplained jargon, coined hyphenated shorthand, or internal IDs left in so a reader takes away nothing.
    - **Hollowed out or too sparse:** technical pieces collapsed into a single vague slide or reduced to slogans without explaining both the conceptual idea and the actual method/algorithm (steps, inputs/outputs, measured-vs-fitted boundaries, pass/fail criteria, and built-vs-planned clarity), or milestone results reported without interpretation.

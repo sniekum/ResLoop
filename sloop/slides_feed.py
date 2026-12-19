@@ -598,6 +598,9 @@ def review_slides_deck(
         q = re.split(r"\n\s*\n|\n#", body, maxsplit=1)[0]
     ms_list = parse_milestones(read_text(rd / "MILESTONES.md")) if (rd / "MILESTONES.md").exists() else []
     ms_txt = "\n".join(f"- {m['id']} ({m.get('status') or 'planned'}): {m.get('title', '')}" for m in ms_list)
+    from .record import parse_capabilities
+    cap_list = parse_capabilities(read_text(rd / cfg.CAPABILITIES_FILE)) if (rd / cfg.CAPABILITIES_FILE).exists() else []
+    cap_txt = "\n".join(f"- {c['id']} ({c.get('status') or 'planned'}): {c.get('name', '')}" for c in cap_list if c.get("status") != "dropped")
     req_lines = ["## Researcher's requested changes", *(f"- {r}" for r in requests if r), ""] if requests else []
     story_lines = ["## Story contract (`story.md`)", story_text.strip()[:4000], ""] if (story_text or "").strip() else []
     cold_block = _format_cold_read_for_review(cold_read)
@@ -609,6 +612,7 @@ def review_slides_deck(
         "",
         "## Project context",
         f"Question: {' '.join(q.split())[:600]}",
+        *(["Technical capabilities (canonical pieces from CAPABILITIES.md):", cap_txt] if cap_txt else []),
         "Milestones:",
         ms_txt or "(none)",
         "",
@@ -1226,6 +1230,7 @@ def generate_slides(
             "## Read from disk",
             *([inputs_note(root, inputs)] if inputs_note(root, inputs) else []),
             f"- `{objective_file(rd).relative_to(root)}`: the project's scientific objective",
+            *([f"- `{cfg.RECORD_DIR}/{cfg.CAPABILITIES_FILE}`: canonical technical capabilities — use these exact pieces (in order) for Act 1 Idea+Method pairs and Act 3 System Status"] if (rd / cfg.CAPABILITIES_FILE).exists() else []),
             f"- `{cfg.RECORD_DIR}/MILESTONES.md` and `{cfg.RECORD_DIR}/CLAIMS.md`: milestones, findings, and claims",
             f"- `{cfg.RESULTS_FILE}`: experiment ids, if cited",
             *([f"- `{sf.relative_to(root)}`: current story contract"] if sf.exists() else []),
@@ -1282,6 +1287,7 @@ def generate_slides(
             *([f"- `{sf.relative_to(root)}`: the story contract"] if story_on and sf.exists() else []),
             *([f"- `{slf.relative_to(root)}`: the storyline (match every slide's `data-slide-id`, section, and order)"] if story_on and slf.exists() else []),
             f"- `{objective_file(rd).relative_to(root)}`: the project's scientific objective",
+            *([f"- `{cfg.RECORD_DIR}/{cfg.CAPABILITIES_FILE}`: canonical technical capabilities (Idea + evolving Approach) for Act 1 piece slides and Act 3 status"] if (rd / cfg.CAPABILITIES_FILE).exists() else []),
             f"- `{cfg.RECORD_DIR}/MILESTONES.md`: the milestones and their status",
             f"- `{cfg.RECORD_DIR}/CLAIMS.md` and `{cfg.RECORD_DIR}/claims.jsonl`: findings, claims, and evidence",
             f"- `{cfg.RESULTS_FILE}`: the experiment registry, for concrete numbers and metrics",

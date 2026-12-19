@@ -1444,14 +1444,24 @@ def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.fill("#re-raw", raw)
     pg.click("#re-mode")
     pg.wait_for_selector("#re-ms .mse", timeout=5000)
+    # Add a technical capability in the same editor (Idea + evolving Approach + Milestone link)
+    pg.click("#re-cap-add")
+    pg.wait_for_selector('#re-caps .cpe[data-ci="0"]', timeout=5000)
+    pg.fill('#re-caps .cpe[data-ci="0"] [data-cf="name"]', "Loss Evaluator")
+    pg.fill('#re-caps .cpe[data-ci="0"] [data-cf="idea"]', "Compare candidate losses fairly on a locked held-out split.")
+    pg.fill('#re-caps .cpe[data-ci="0"] [data-cf="approach"]', "Open — start with multi-seed cross-entropy and refine in M4.")
+    pg.fill('#re-caps .cpe[data-ci="0"] [data-cf="success_bar"]', "Three seeds agree within half a point on held-out accuracy.")
+    pg.fill('#re-caps .cpe[data-ci="0"] [data-cf="milestones"]', "M1, M4")
+    pg.wait_for_selector("#re-status:not(.err):has-text('1 capability (C1)')", timeout=5000)
     # saving with no loop running from Command Center setup: written, committed, and returns straight to Start a run
     pg.click("#re-save")
     pg.wait_for_selector("#v-overview:not([hidden]) #start .start-rec", timeout=10000)
     pg.wait_for_timeout(400)
     pg.screenshot(path=str(out / "start-ready.png"))
     check(pg.locator("#start .start-rec").is_visible() and pg.locator("#new-btn").is_visible()
+          and "1 capability" in pg.locator("#start .start-rec").inner_text()
           and pg.locator("#kick").count() == 1 and pg.locator("#goals input.goal:checked").count() == 0,
-          "saving Step 1 returns straight to Command Center's clean Start card with objective summary and zero duplicate checked docs")
+          "saving Step 1 returns straight to Command Center's clean Start card with objective/capability summary and zero duplicate checked docs")
     # Also test per-project soft disk budget -> clickable health-bar alert pill -> Storage Inspector
     (fresh / "runs").mkdir(exist_ok=True)
     (fresh / "runs" / "big.bin").write_bytes(b"0" * (12 * 1024 * 1024))
@@ -1469,13 +1479,24 @@ def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     app.post("/api/storage", {"repo": str(fresh), "op": "set_budget", "budget_gb": 0})
     pg.evaluate("refreshProject()")
     pg.wait_for_selector("#health-bar", state="hidden", timeout=10000)
-    # Switch to Explorer to verify M4 and pending changes
+    # Switch to Explorer to verify Capabilities, M4, and pending changes
     pg.click("#tab-explorer")
     pg.wait_for_selector("#explorer:not([hidden]) .xi[data-xsel='M4']", timeout=10000)
+    pg.click("#explorer .xi[data-xsel='capabilities']")
+    pg.wait_for_selector("#explorer .cap-card[data-cap='C1']", timeout=5000)
+    cap_txt = pg.locator("#explorer .cap-card[data-cap='C1']").inner_text()
+    pg.click("#explorer .cap-card[data-cap='C1'] [data-xsel='M4']")
+    pg.wait_for_selector("#explorer .xdetail h2:has-text('Robustness')", timeout=5000)
+    check("Loss Evaluator" in cap_txt and "Compare candidate losses fairly" in cap_txt
+          and "Capabilities:" in pg.locator("#explorer .xdetail").inner_text()
+          and "C1: Loss Evaluator" in pg.locator("#explorer .xdetail").inner_text(),
+          "Technical capabilities view renders Idea/Approach cards and cross-links cleanly with Milestones")
     log = subprocess.run(["git", "log", "-1", "--name-only", "--format=%s"], cwd=fresh, capture_output=True, text=True).stdout
     check("objective and milestones" in log and "research/MILESTONES.md" in log and "research/OBJECTIVE.md" in log
+          and "research/CAPABILITIES.md" in log
+          and "## C1: Loss Evaluator" in (fresh / "research" / "CAPABILITIES.md").read_text()
           and "## M4: Robustness" in (fresh / "research" / "MILESTONES.md").read_text(),
-          "saving with no loop running writes the record and commits it")
+          "saving with no loop running writes the record (including CAPABILITIES.md) and commits it")
     # changes waiting for the next checkpoint: grouped by the claim they change, shown by its statement
     sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=fresh, capture_output=True, text=True).stdout.strip()
     claims_f, pend_f = fresh / "research" / "claims.jsonl", fresh / ".herdr-loop" / "record-pending.json"

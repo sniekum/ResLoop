@@ -589,7 +589,13 @@ def lint_deck(
     """Checks on a deck, with severity (`fail` vs `warn`) and counts:
     `{"v": 2, "counts": {...}, "failures": [...], "warnings": [...], "total": N}`
     (`warnings` holds all items sorted failures-first for backward compatibility; `failures` holds blocking items)."""
-    from .slides_story import concept_order_problems, objective_opening_problems, piece_slides_problems, trace_numbers
+    from .slides_story import (
+        canonical_capabilities_problems,
+        concept_order_problems,
+        objective_opening_problems,
+        piece_slides_problems,
+        trace_numbers,
+    )
 
     rules = load_lint_rules()
     w_low, w_high, w_cap = rules["words_low"], rules["words_high"], rules["words_cap"]
@@ -698,6 +704,8 @@ def lint_deck(
             add(None, "structure", prob, "fail")
         for prob in obj_warns:
             add(None, "structure", prob, "warn")
+        for prob in canonical_capabilities_problems(storyline, rv):
+            add(None, "structure", prob, "fail")
         for prob in piece_slides_problems(storyline):
             add(None, "structure", prob, "fail")
 

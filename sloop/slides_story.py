@@ -179,12 +179,17 @@ def story_record_fingerprint(repo: Path) -> dict:
     obj_hash = hashlib.sha1(obj.encode("utf-8")).hexdigest()[:12]
     rv = record_view(root)
     ms = {m["id"]: str(m.get("status") or "planned") for m in (rv.get("milestones") or []) if m.get("id")}
+    caps = {
+        c["id"]: f"{c.get('status') or 'planned'}:{c.get('name') or ''}"
+        for c in (rv.get("capabilities") or [])
+        if isinstance(c, dict) and c.get("id") and c.get("status") != "dropped"
+    }
     fds = {
         fid: str(f.get("status") or "emerging")
         for fid, f in sorted((rv.get("findings") or {}).items())
         if isinstance(f, dict) and not f.get("dropped")
     }
-    return {"objective": obj_hash, "milestones": ms, "findings": fds}
+    return {"objective": obj_hash, "capabilities": caps, "milestones": ms, "findings": fds}
 
 
 def story_needs_revision(repo: Path, rebuild: bool = False) -> tuple:
@@ -205,6 +210,8 @@ def story_needs_revision(repo: Path, rebuild: bool = False) -> tuple:
     changed = []
     if prev_fp.get("objective") != fp["objective"]:
         changed.append("scientific objective changed")
+    if (prev_fp.get("capabilities") or {}) != fp["capabilities"]:
+        changed.append("technical capabilities changed")
     if prev_fp.get("milestones") != fp["milestones"]:
         changed.append("milestone status changed")
     if prev_fp.get("findings") != fp["findings"]:
@@ -269,6 +276,13 @@ def story_template(repo: Path) -> str:
     ]
     terms = parse_terms(obj)
     term_lines = [f"- **{t['term']}** (teach): {t['definition']}" for t in terms[:8] if t.get("term")]
+    live_caps = [c for c in (rv.get("capabilities") or []) if isinstance(c, dict) and c.get("name") and c.get("status") != "dropped"]
+    sys_idea_line = (
+        f"- System idea: the full system and its {len(live_caps)} connected technical capabilities ("
+        + ", ".join(c["name"] for c in live_caps) + ")."
+        if live_caps else
+        "- System idea: the full system and its 3–5 connected technical pieces."
+    )
     return "\n".join([
         "# Story contract",
         "",
@@ -286,7 +300,7 @@ def story_template(repo: Path) -> str:
         "",
         "## The spine",
         "- Scientific objective: the overarching scientific goal, why it matters, why obvious approaches fall short, and what counts as proof (Slide 1 cover title & Slide 2).",
-        "- System idea: the full system and its 3–5 connected technical pieces.",
+        sys_idea_line,
         "- Early validation: what early milestones established or exposed.",
         "- Crucial test / twist: what real-world completed runs showed and how we interpret them.",
         "- Planned next: what unrun experiments come next and what they will test.",
@@ -651,6 +665,45 @@ def piece_slides_problems(storyline: dict) -> list:
     return problems
 
 
+def canonical_capabilities_problems(storyline: dict, rv: dict = None) -> list:
+    """When `research/CAPABILITIES.md` defines live (non-dropped) technical capabilities, verify `storyline['pieces']`
+    covers every one of them (so Act 1 Idea+Method pairs and Act 3 System Status stay synced to the canonical record)."""
+    if not isinstance(storyline, dict) or not isinstance(rv, dict) or not rv.get("on"):
+        return []
+    live_caps = [
+        c for c in (rv.get("capabilities") or [])
+        if isinstance(c, dict) and c.get("id") and c.get("status") != "dropped"
+    ]
+    if not live_caps:
+        return []
+    sl_pieces = [p for p in (storyline.get("pieces") or []) if isinstance(p, dict)]
+    if not sl_pieces:
+        return [
+            f'research/{cfg.CAPABILITIES_FILE} defines {len(live_caps)} technical capability(ies), so storyline.json '
+            'must list them in "pieces" (each with 2 consecutive slides: piece:<id>:idea then piece:<id>:method).'
+        ]
+    piece_keys = set()
+    for p in sl_pieces:
+        for raw_k in (p.get("id"), p.get("capability"), p.get("name")):
+            s = re.sub(r"[^a-z0-9]+", "-", str(raw_k or "").strip().lower()).strip("-")
+            if s:
+                piece_keys.add(s)
+    problems = []
+    for cap in live_caps:
+        c_keys = {
+            re.sub(r"[^a-z0-9]+", "-", str(x or "").strip().lower()).strip("-")
+            for x in (cap.get("id"), cap.get("slug"), cap.get("name"))
+            if str(x or "").strip()
+        }
+        if not (c_keys & piece_keys):
+            problems.append(
+                f'Canonical capability {cap["id"]} ("{cap.get("name") or cap["id"]}") from '
+                f'research/{cfg.CAPABILITIES_FILE} is missing from storyline.json "pieces" '
+                f'(use id "{cap.get("slug") or cap["id"].lower()}").'
+            )
+    return problems
+
+
 def _check_evidence_ref(ref: str, live_findings: set, live_claims: set, retracted_claims: set,
                         live_results: set, milestones: set) -> tuple:
     """Validate one evidence reference string. Returns (level, message) where level is '', 'error', or 'warning'."""
@@ -777,6 +830,9 @@ def check_storyline(storyline: dict, rv: dict = None, results: list = None, stor
     obj_errs, obj_warns = objective_opening_problems(storyline)
     errors.extend(obj_errs)
     warnings.extend(obj_warns)
+
+    # Canonical capabilities coverage (when research/CAPABILITIES.md exists)
+    errors.extend(canonical_capabilities_problems(storyline, rv))
 
     # Act 1 piece pairs: 2 consecutive slides (idea + method/implementation) per outlined piece
     errors.extend(piece_slides_problems(storyline))
@@ -1086,6 +1142,29 @@ def _build(repo: Path, since: float) -> Path:
               "**Slide 2's Scientific Objectives summary** — keep Slides 1–2 focused on scientific goals and what "
               "counts as proof, NOT narrow implementation details or experimental results._", "",
               obj_body[:4000], ""]
+
+    live_caps = [c for c in (rv.get("capabilities") or []) if isinstance(c, dict) and c.get("id") and c.get("status") != "dropped"]
+    if live_caps:
+        L += [f"## Technical capabilities (from research/{cfg.CAPABILITIES_FILE})", "",
+              "_Use these canonical capabilities as the exact `pieces` in `storyline.json` (same names, slugs, and order). "
+              "For each capability, write **2 consecutive Conceptual System slides**: Slide 1 from its **Idea** (what it "
+              "accomplishes and why), and Slide 2 from its **Approach** (how it is or will be implemented algorithmically, "
+              "plus its success bar). Return to these exact pieces on Act 3's System Status Board._", ""]
+        for cap in live_caps:
+            ms_str = ", ".join(cap.get("milestones") or [])
+            meta = "; ".join(x for x in (
+                f"status: {cap.get('status') or 'planned'}",
+                f"slug: `{cap.get('slug') or cap['id'].lower()}`",
+                f"milestones: {ms_str}" if ms_str else "",
+            ) if x)
+            L.append(f"- **{cap['id']} — {cap.get('name') or cap['id']}** ({meta})")
+            if cap.get("idea"):
+                L.append(f"  - **Idea:** {_one(cap['idea'], 400)}")
+            if cap.get("approach"):
+                L.append(f"  - **Approach:** {_one(cap['approach'], 500)}")
+            if cap.get("success_bar"):
+                L.append(f"  - **Success bar:** {_one(cap['success_bar'], 350)}")
+        L.append("")
 
     L += ["## What changed since the last version of the deck", ""]
     if not since:

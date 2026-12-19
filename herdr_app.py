@@ -236,7 +236,7 @@ def project_fingerprint(repo: Path) -> dict:
     return {
         "state": f"{live['pid'] if live else 0}:{sig(root / 'state.json')}:{sig(root / 'NOTES.md')}",
         "record": ":".join(sig(p) for p in (
-            rec / "MILESTONES.md", rec / "OBJECTIVE.md", rec / "GOALS.md",
+            rec / "MILESTONES.md", rec / "OBJECTIVE.md", rec / "GOALS.md", rec / H._config.CAPABILITIES_FILE,
             rec / "claims.jsonl", rec / "findings.jsonl", rec / "decisions.jsonl",
             rec / "progress.json", root / "record-pending.json", repo / H.RESULTS_FILE,
         )),
@@ -454,6 +454,7 @@ def setup_info(repo: Path) -> dict:
         gist = H.clip_words(re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", m_q.group(1).strip()), 240) if m_q else ""
         d["record_summary"] = {
             "objective_gist": gist,
+            "capabilities": len(H.parse_capabilities(H.read_text(repo / H.RECORD_DIR / H._config.CAPABILITIES_FILE))),
             "total": len(ms_list),
             "done": sum(1 for m in ms_list if m.get("status") == "done"),
             "active": [{"id": m["id"], "title": m["title"]} for m in ms_list if m.get("status") == "active"][:3],
@@ -603,8 +604,9 @@ missing controls, pre-mortem failure modes, and the single cheapest experiment t
 for dissent or overruled concerns, not just the final summary.
 
 Where things are, when they exist:
-- `research/OBJECTIVE.md` (`research/GOALS.md` in older projects) and `research/MILESTONES.md`: the scientific \
-objective, running examples, glossary terms, and milestones.
+- `research/OBJECTIVE.md` (`research/GOALS.md` in older projects), `research/CAPABILITIES.md` (when present), and \
+`research/MILESTONES.md`: the scientific objective, technical capabilities (stable ideas + evolving approaches), \
+running examples, glossary terms, and milestones.
 - `research/CLAIMS.md`: the claims, with their status and evidence (details in `research/claims.jsonl`). \
 `research/decisions.jsonl`: the researcher's decisions.
 - `.herdr-loop/NOTEBOOK.md`: the planner's summary at the last checkpoint. `.herdr-loop/PLAN.md`: the plan. \
@@ -627,17 +629,42 @@ drafting an answer to an open waiting question, so sending it clears the blockag
 `VIZ: <what to plot or visually explain>`
 
 One line per draft. They see each draft and decide whether to open or send it."""
-RECORD_INTRO = """# The scientific objective and milestones of a research project
+RECORD_INTRO = """# The scientific objective, technical capabilities, and milestones of a research project
 
 You're helping a researcher {task}. AI agents work on the project with Sloop, and this record is what they work \
-toward: the **scientific objective** (what the project is trying to find out, and why) and the **milestones** (the \
-stages toward it, each with criteria for when it's done). It lives in `research/OBJECTIVE.md` and \
-`research/MILESTONES.md`.
+toward:
+1. the **scientific objective** (`research/OBJECTIVE.md`): what the project is trying to find out, why it matters, and what counts as scientific proof;
+2. the **technical capabilities** (`research/CAPABILITIES.md`, optional but recommended): the 3–6 conceptual pieces/capabilities the approach needs — separating each piece's stable **Idea** (what it must accomplish) from its evolvable **Approach** (current or planned method, which can say *"Open — to be explored in M2"* when unsettled at project start);
+3. the **milestones** (`research/MILESTONES.md`): the chronological validation stages toward the objective, each with checkable criteria for when it's done.
 
 **You can read this folder but not change it.** The researcher edits your drafts in the app and saves them there.
 
-Whenever you write or change a draft, put the whole of it in your reply, in a fenced block tagged `objective` or \
-`milestones`. The researcher's editor takes them from there. The milestones must follow this format exactly:
+Whenever you write or change a draft, put the whole of it in your reply, in a fenced block tagged `objective`, \
+`capabilities`, or `milestones`. The researcher's editor takes them from there.
+
+The capabilities (when drafted) must follow this format:
+
+```capabilities
+# Technical capabilities
+
+A short sentence on how the pieces connect end-to-end.
+
+## C1: <short conceptual name>
+- Status: planned
+- Idea: <what this capability must accomplish and what it hands off (stable)>
+- Approach: <current or planned technical method/algorithm — or "Open — to be explored in M2" if unsettled>
+- Success bar: <what makes this capability count as working vs. failing/declining>
+- Milestones: M1, M2
+- Source: <where it came from, if imported>
+
+## C2: <short conceptual name>
+- Status: planned
+...
+```
+
+A capability status is one of planned, partial, done, blocked or dropped.
+
+The milestones must follow this format exactly:
 
 ```milestones
 # Milestones
@@ -656,13 +683,13 @@ Whenever you write or change a draft, put the whole of it in your reply, in a fe
 ...
 ```
 
-A status is one of planned, active, done, blocked or dropped. Anything else under a milestone is kept as a note."""
-RECORD_TASKS = {"setup": "set up the scientific objective and milestones of their project",
-                "import": "turn their own planning documents into the scientific objective and milestones of their "
-                          "project",
-                "edit": "change the scientific objective and milestones of their project (the current ones are in "
-                        "`research/`)"}
-RECORD_BLOCK = re.compile(r"^```[ \t]*(objective|goals|milestones)[^\n]*\n(.*?)^```[ \t]*$", re.M | re.S)
+A milestone status is one of planned, active, done, blocked or dropped. Anything else under a capability or milestone is kept as a note."""
+RECORD_TASKS = {"setup": "set up the scientific objective, technical capabilities, and milestones of their project",
+                "import": "turn their own planning documents into the scientific objective, technical capabilities, and "
+                          "milestones of their project",
+                "edit": "change the scientific objective, technical capabilities, and milestones of their project (the "
+                        "current ones are in `research/`)"}
+RECORD_BLOCK = re.compile(r"^```[ \t]*(objective|goals|capabilities|milestones)[^\n]*\n(.*?)^```[ \t]*$", re.M | re.S)
 
 
 def chat_file(repo: Path) -> Path:
@@ -980,7 +1007,7 @@ def chat_post(repo: Path, body: dict) -> dict:
                 depth = ""
             th["msgs"] += [{"who": "you", "text": text, "t": now, "looking": str(body.get("looking") or "")[:300],
                             **({"depth": depth} if depth else {}),
-                            "editor": {k: str(ed.get(k) or "")[:40000] for k in ("goals", "milestones") if ed.get(k)},
+                            "editor": {k: str(ed.get(k) or "")[:40000] for k in ("goals", "capabilities", "milestones") if ed.get(k)},
                             **({"about": about} if about["label"] else {})},
                            {"who": model, "text": "", "t": now, "busy": True}]
             d[cur] = th["id"]
@@ -1022,13 +1049,17 @@ def record_save(repo: Path, body: dict) -> dict:
     """The record editor's Save: through the loop if one is running (it applies the change at the next checkpoint),
     otherwise written and committed now."""
     goals, ms, why = str(body.get("goals") or ""), str(body.get("milestones") or ""), str(body.get("why") or "")
+    caps = str(body["capabilities"]) if "capabilities" in body and body.get("capabilities") is not None else None
     if live_info(repo):
         out = []
-        ask(loop_sock(repo), "record_edit", [json.dumps({"goals": goals, "milestones": ms, "why": why})],
-            timeout=30, on_resp=out.append)
+        payload = {"goals": goals, "milestones": ms, "why": why}
+        if caps is not None:
+            payload["capabilities"] = caps
+        ask(loop_sock(repo), "record_edit", [json.dumps(payload)], timeout=30, on_resp=out.append)
         last = out[-1] if out else {"ok": False, "msg": "no answer from the loop"}
         return {"ok": bool(last.get("ok")), "msg": last.get("msg", ""), "held": True}
-    r = H.write_record(repo, goals, ms, "Set the project's scientific objective and milestones (from the Sloop app)")
+    r = H.write_record(repo, goals, ms, "Set the project's scientific objective and milestones (from the Sloop app)",
+                       capabilities=caps)
     if not r["changed"]:
         return {"ok": True, "msg": "Nothing changed."}
     return {"ok": True, "msg": "Saved" + (" and committed to git." if r["commit"] == "committed"
@@ -1277,7 +1308,8 @@ def snapshot_data(repo: Path) -> tuple:
     data.update(name=repo.name, repo=repo.name, taken=time.time(), tabs=tabs, previews=previews, files=files,
                 feedKinds={k: list(v) for k, v in H._config.FEED_KINDS.items()})
     summary = {"name": repo.name, "brief": bool((data["briefing"].get("brief") or {}).get("text")),
-               "feed": len(feed["entries"]), "milestones": len(rec.get("milestones") or []),
+               "feed": len(feed["entries"]), "capabilities": len(rec.get("capabilities") or []),
+               "milestones": len(rec.get("milestones") or []),
                "findings": len(rec.get("findings") or {}), "claims": len(rec.get("claims") or {}),
                "experiments": len(rec.get("experiments") or []),
                "slides": len(H.split_slides(s0["deck"])) if s0["deck"].strip() else 0,
@@ -2229,7 +2261,9 @@ def make_handler(conf: dict):
                     return self._json(H.explain_term(
                         repo, str(body.get("term", "")), str(body.get("context", "")), env=child_env()
                     ))
-                if path == "/api/record/parse":  # the record editor: Markdown -> milestones, and any problem
+                if path == "/api/record/parse":  # the record editor: Markdown -> milestones or capabilities, and any problem
+                    if str(body.get("kind") or "").lower() == "capabilities":
+                        return self._json(H.capabilities_parts(str(body.get("text", ""))))
                     return self._json(H.milestones_parts(str(body.get("text", ""))))
                 if path == "/api/record/save":
                     return self._json(record_save(repo, body))

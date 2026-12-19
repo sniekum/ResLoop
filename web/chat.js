@@ -70,6 +70,7 @@ function aboutItem(kind, id) {
     return {kind, label: `milestone ${m.id}, “${clip(m.title, 60)}”`, detail: L.join("\n")};
   }
   if (kind === "goals" && XP) return {kind, label: "the project's scientific objective", detail: "The scientific objective, from research/OBJECTIVE.md:\n\n" + XP.goals};
+  if (kind === "capabilities" && XP) return {kind, label: "the project's technical capabilities", detail: "Technical capabilities, from research/CAPABILITIES.md:\n\n" + (XP.capabilities_text || "(none outlined yet)")};
   if (kind === "subgoal" && XP && XP.subgoals[id]) {
     const s = XP.subgoals[id];
     L.push(`A piece of the teams' work: ${teamName(s.team)}'s directive ${s.directive} (workstream \`${s.workstream || "?"}\`) toward milestone ${s.milestone || "none"}. Status: ${s.status}; ${s.steps} steps so far.`,

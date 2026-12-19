@@ -8,12 +8,20 @@ The scientific objective and the milestones are how the human keeps track of the
 - **The question:** one or two sentences, in the words the field uses.
 - **Why it matters:** what's missing today, and what an answer would make possible.
 - **Running examples:** one or two concrete input–output examples that every agent and slide can reuse to ground abstract ideas (for example, *"The keys to the cabinet ___" should favor "are", not "is"*).
-- **How we go about it:** the method in a short paragraph or list: its main steps, how a result is tested, and the bar a result must clear, with the actual thresholds. The milestones and claims refer back to this, so a reader shouldn't have to find the bar anywhere else.
+- **How we go about it:** a brief high-level summary of the scientific methodology and proof bar (the concrete technical pieces/methods belong in `CAPABILITIES.md` so `OBJECTIVE.md` stays focused on the scientific goals).
 - **What success looks like:** the concrete result that would answer the question, and the standard of evidence it must meet.
 - **Out of scope, for now:** what the project deliberately isn't trying to do.
 - **Terms:** a short glossary, one line each (`- **Term**: what it means`), of the words the milestones and claims keep using: the tasks, the method's parts, the kinds of data, the checks. Add to it when a new term starts to recur.
 
 Define each technical term the first time, with a concrete example ("subject–verb agreement: *The keys to the cabinet ___* should favor *are*").
+
+**Technical capabilities** (`CAPABILITIES.md`, titled `# Technical capabilities`, optional but recommended): the 3 to 6 core capabilities or methodological pieces the approach needs (`## C1: <short conceptual name>`, `## C2: ...`). Separating capabilities from milestones lets the project stay anchored to *what pieces must work* while milestones track *when and at what scale we test them* — and gives Overview Slides its canonical Act 1/Act 3 system pieces.
+- **Status:** `planned` (not yet built), `partial` (works in part or on early benchmarks), `done` (validated against its success bar), `blocked`, or `dropped`.
+- **Idea (stable, human-owned):** 1–2 plain sentences on what this capability must accomplish, what comes in, and what it hands off.
+- **Approach (living, allowed to evolve):** 1–3 clear sentences on the current implemented or planned technical method/algorithm. At project start, it's completely fine to mark an unsettled method `"Open — to be explored in M2"` rather than over-specifying prematurely; the planner updates this as experiments teach us what works.
+- **Success bar:** what makes this capability count as working vs. failing or declining.
+- **Milestones:** which milestone IDs (`M1, M2`) build or test this capability.
+- **Source:** optional provenance if imported from an existing document.
 
 **A milestone is an outcome a reader would care about**: a finding, a capability, or a decision, reached in weeks of work. "Find where small models store the count" is a milestone. "Refactor the probing code" or "run the rank sweep" is part of a team's directive, not a milestone.
 - **Title:** the outcome, as a short phrase that starts with a verb: about 4 to 9 words, in plain words, with no codes or numbers. "Find where small models store the count", not "Stage B: rank sweep (D4–D6)".

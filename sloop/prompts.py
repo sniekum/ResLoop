@@ -60,7 +60,8 @@ def protocol_text(L) -> str:
     record = f"""
 ## The project record (`{cfg.RECORD_DIR}/`, relative to the repository root)
 The project's scientific objective, milestones and claims live in `{cfg.RECORD_DIR}/`, in the repository. Read them; **never edit or commit anything in `{cfg.RECORD_DIR}/`**. The loop updates it at every checkpoint from the record lines in your reports.
-- `{cfg.OBJECTIVE_FILE}`: the scientific objective: the question, why it matters, what success looks like, how the work is done, and the terms it uses.
+- `{cfg.OBJECTIVE_FILE}`: the scientific objective: the question, why it matters, what success looks like, how the work is tested, and the terms it uses.
+- `{cfg.CAPABILITIES_FILE}` (when present): the project's 3–6 technical capabilities (`C1`, `C2`, …), separating each capability's stable **Idea** (what it must accomplish — owned by the human) from its evolvable **Approach** (current or planned method/algorithm) and **Status**.
 - `MILESTONES.md`: milestones `M1`, `M2`, …, each with a status, an objective and "done when" criteria.
 - `CLAIMS.md`: for each milestone, its findings (what the project has learned, each over the claims that support it), then its claims, with their status and evidence (`findings.jsonl` and `claims.jsonl` have the same data).
 - `decisions.jsonl`: the human's answers to questions, and changes to the milestones, with reasons.
@@ -79,11 +80,14 @@ To change the record, put record lines in a `## Record` section of your report, 
     FINDING_WHY: <finding-id>: <why it matters, in one plain sentence, naming the "Done when" criterion it bears on if any>
     FINDING_CLAIMS: <finding-id>: <claim-id>, <claim-id>, … (the claims it rests on; this replaces its list)
     FINDING_DROP: <finding-id>: <why: wrong, or folded into another finding>
+    CAPABILITY_STATUS: <capability, e.g. C1>: <{' | '.join(cfg.CAPABILITY_STATUSES)}>: <one-line plain reason>
+    CAPABILITY_APPROACH: <capability, e.g. C1>: <current implemented or planned technical method/algorithm in 1–3 clear sentences>
 - A claim id is short, lowercase, with dashes (for example `heldout-acc-beats-baseline`). A new claim needs a new id; put its CLAIM_NEW line before any other line about it.
 - The last part of a CLAIM_EVIDENCE line is for the human, who reads it under the claim with the source a click away: say what this source shows for the claim, in plain words and with the numbers that matter (for example: `Random directions of the same size changed the answer on only 4% of held-out inputs.`). Linking a source again replaces that sentence.
 - Claim statuses: {', '.join(cfg.CLAIM_STATUSES)}. A new claim starts as proposed. Who may set each status: {can_st}. An agent cannot mark `supported` a claim it proposed itself; another agent must review and support it.
 - Who may write each kind: {can}; CLAIM_STATUS as above.
 - Milestone statuses: {', '.join(cfg.MILESTONE_STATUSES)}. MILESTONE_NOTE replaces the milestone's "Where it stands" line; MILESTONE_CHECK marks how one of its "Done when" criteria is going (met, partly met, not yet, or no longer needed), with the reason. The human reads both at the top of the milestone's page. A milestone can only be marked `done` once every "Done when" criterion is `met` or `moot`, no claim on it is `contested`, and at least one claim on it is `supported`.
+- Capability statuses (when `{cfg.CAPABILITIES_FILE}` exists): {', '.join(cfg.CAPABILITY_STATUSES)}. A capability's **Idea** belongs to the human; the planner updates its **Approach** (`CAPABILITY_APPROACH`) and **Status** (`CAPABILITY_STATUS`) as experiments validate, revise, or replace methods.
 - A finding's status follows from its claims: established when they're all supported, emerging while some are only proposed, in question when one is contested or refuted. Findings are the planner's; the others read them in `CLAIMS.md`.
 - Changes take effect at the next checkpoint. Until then, refer to the claims you created by their ids; the loop checks every line and asks you to fix any that are wrong.
 """ if rec else ""

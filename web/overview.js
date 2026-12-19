@@ -685,9 +685,10 @@ function priorWorkSummary(pw) {
 function launchFormHtml(u, {exploratory = false} = {}) {
   const rs = u.record_summary || {};
   const activeMs = (rs.active || []).map(m => `${m.id}: ${m.title}`).join(", ") || (rs.first ? `${rs.first.id}: ${rs.first.title}` : "");
+  const capMeta = rs.capabilities ? `${rs.capabilities} capabilit${rs.capabilities === 1 ? "y" : "ies"} · ` : "";
   const recStrip = u.record ? `<div class="start-rec">
       <div class="start-rec-h"><strong>Objective &amp; milestones ready</strong>
-       <span class="hint">${rs.total || 0} milestone${rs.total === 1 ? "" : "s"}${rs.done ? ` (${rs.done} done)` : ""}${activeMs ? ` · ${esc(activeMs)}` : ""}</span>
+       <span class="hint">${capMeta}${rs.total || 0} milestone${rs.total === 1 ? "" : "s"}${rs.done ? ` (${rs.done} done)` : ""}${activeMs ? ` · ${esc(activeMs)}` : ""}</span>
        <button type="button" class="quiet" data-reedit>Edit</button></div>
       ${rs.objective_gist ? `<p class="start-rec-gist">${mdInline(rs.objective_gist)}</p>` : ""}
       ${u.prior_work && u.prior_work.needs_backfill ? `<p class="hint">Existing work detected${esc(priorWorkSummary(u.prior_work))} — the starting assessment will inspect prior commits and results and backfill claims, findings, and experiments.</p>` : ""}

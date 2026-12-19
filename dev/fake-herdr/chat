@@ -87,18 +87,51 @@ if "# Overview Slides storyline (read-only)" in prompt:
         "## Keep out of the main story\n- Internal script flags.\n\n"
         "## Slide budget\n- Main: 1, Progress: 1.\n"
     )
-    sl_obj = {
-        "main_point": "The new loss raises held-out accuracy from 0.81 to 0.90.",
-        "concepts": [{"id": "held-out", "label": "held-out data", "needs": [], "assumed": False, "policy": "teach"}],
-        "slides": [
-            {"id": "cover", "section": "main", "kind": "cover", "headline": "The question",
-             "sub": "Fresh deck regenerated from the record.", "beat": "spine:one-day",
+    cap_f = Path("research/CAPABILITIES.md")
+    cap_heads = re.findall(r"^##\s+(C\d+)\s*[:.\-–—]?\s*(.+?)\s*$", cap_f.read_text(), re.M) if cap_f.exists() else []
+    if cap_heads:
+        pieces = []
+        slides_l = [
+            {"id": "cover", "section": "system", "kind": "cover", "headline": "Evaluating New Training Losses",
+             "sub": "Fresh deck regenerated from the record.", "beat": "system:cover",
              "teaches": ["held-out"], "uses": [], "evidence": [], "numbers": [], "layout": "cover"},
-            {"id": "where-things-stand", "section": "progress", "kind": "content", "headline": "Where things stand",
-             "sub": "Freshly regenerated standalone deck.", "beat": "spine:because-1",
+            {"id": "objective", "section": "system", "kind": "content", "headline": "Scientific Objectives",
+             "sub": "Measure whether the new loss beats the baseline on held-out data.", "beat": "system:objective",
              "teaches": [], "uses": ["held-out"], "evidence": [], "numbers": [], "layout": "cards"},
-        ],
-    }
+        ]
+        for idx_c, (cid, cname) in enumerate(cap_heads, 1):
+            cslug = re.sub(r"[^a-z0-9]+", "-", cname.lower()).strip("-") or cid.lower()
+            pieces.append({"id": cslug, "name": cname, "role": f"Capability {cid}", "milestones": ["M1"], "status": "planned"})
+            slides_l.append({"id": f"piece-{cslug}-idea", "section": "system", "kind": "content",
+                             "headline": f"Piece {idx_c} (Idea): {cname}", "sub": "Conceptual role of the piece.",
+                             "beat": f"piece:{cslug}:idea", "teaches": [], "uses": ["held-out"], "evidence": [], "numbers": [], "layout": "cards"})
+            slides_l.append({"id": f"piece-{cslug}-method", "section": "system", "kind": "content",
+                             "headline": f"Piece {idx_c} (Method): Implementing {cname}", "sub": "Algorithmic method.",
+                             "beat": f"piece:{cslug}:method", "teaches": [], "uses": ["held-out"], "evidence": [], "numbers": [], "layout": "flow"})
+        slides_l.append({"id": "div-impl", "section": "implementation", "kind": "divider", "headline": "Implementation",
+                         "sub": "Milestones in order.", "beat": "impl:divider", "teaches": [], "uses": [], "evidence": [], "numbers": [], "layout": "divider"})
+        slides_l.append({"id": "where-things-stand", "section": "implementation", "kind": "content", "headline": "Where things stand",
+                         "sub": "Freshly regenerated standalone deck.", "beat": "impl:M1",
+                         "teaches": [], "uses": ["held-out"], "evidence": [], "numbers": [], "layout": "cards"})
+        sl_obj = {
+            "main_point": "The new loss raises held-out accuracy from 0.81 to 0.90.",
+            "pieces": pieces,
+            "concepts": [{"id": "held-out", "label": "held-out data", "needs": [], "assumed": False, "policy": "teach"}],
+            "slides": slides_l,
+        }
+    else:
+        sl_obj = {
+            "main_point": "The new loss raises held-out accuracy from 0.81 to 0.90.",
+            "concepts": [{"id": "held-out", "label": "held-out data", "needs": [], "assumed": False, "policy": "teach"}],
+            "slides": [
+                {"id": "cover", "section": "main", "kind": "cover", "headline": "The question",
+                 "sub": "Fresh deck regenerated from the record.", "beat": "spine:one-day",
+                 "teaches": ["held-out"], "uses": [], "evidence": [], "numbers": [], "layout": "cover"},
+                {"id": "where-things-stand", "section": "progress", "kind": "content", "headline": "Where things stand",
+                 "sub": "Freshly regenerated standalone deck.", "beat": "spine:because-1",
+                 "teaches": [], "uses": ["held-out"], "evidence": [], "numbers": [], "layout": "cards"},
+            ],
+        }
     reply = "```story\n" + story_txt + "```\n\n```storyline\n" + json.dumps(sl_obj, indent=2) + "\n```\n"
     sid = str(uuid.uuid4())
     if kind == "claude":
@@ -181,17 +214,48 @@ if "# Overview Slides (read-only generation)" in prompt:
         f'<p>{req_txt}</p></section>'
     ) if req_txt else ""
     tag = " (revised)" if revised else ""
-    reply = (
-        f'<section class="slide cover" data-section="main" data-slide-id="cover">'
-        f'<div class="band"><p class="kicker">Regenerated overview ({kind}){tag}</p><h1>The question</h1>'
-        f'<p class="sub">Fresh deck regenerated from the record by {kind} ({model_arg or "default"}).</p></div>'
-        f'</section>\n\n'
-        f'<section class="slide" data-section="progress" data-slide-id="where-things-stand">'
-        f'<h2>Where things stand</h2>'
-        f'<ul><li>Freshly regenerated standalone deck via {kind}{tag}.</li></ul>'
-        f'</section>{extra_sec}\n\n'
-        f'## Note\n- [where-things-stand] Regenerated the deck from scratch with {kind}.\n'
-    )
+    cap_f = Path("research/CAPABILITIES.md")
+    cap_heads = re.findall(r"^##\s+(C\d+)\s*[:.\-–—]?\s*(.+?)\s*$", cap_f.read_text(), re.M) if cap_f.exists() else []
+    if cap_heads:
+        piece_secs = []
+        for idx_c, (cid, cname) in enumerate(cap_heads, 1):
+            cslug = re.sub(r"[^a-z0-9]+", "-", cname.lower()).strip("-") or cid.lower()
+            piece_secs.append(
+                f'<section class="slide" data-section="system" data-slide-id="piece-{cslug}-idea">'
+                f'<h2>Piece {idx_c} (Idea): {cname}</h2><p>Conceptual role of {cname} in the system.</p></section>'
+            )
+            piece_secs.append(
+                f'<section class="slide" data-section="system" data-slide-id="piece-{cslug}-method">'
+                f'<h2>Piece {idx_c} (Method): Implementing {cname}</h2><p>Planned algorithmic method for {cname}.</p></section>'
+            )
+        reply = (
+            f'<section class="slide cover" data-section="system" data-slide-id="cover">'
+            f'<div class="band"><p class="kicker">Regenerated overview ({kind}){tag}</p><h1>Evaluating New Training Losses</h1>'
+            f'<p class="sub">Fresh deck regenerated from the record by {kind} ({model_arg or "default"}).</p></div>'
+            f'</section>\n\n'
+            f'<section class="slide" data-section="system" data-slide-id="objective">'
+            f'<h2>Scientific Objectives</h2><p>Determine whether the new loss beats the baseline on held-out data.</p></section>\n\n'
+            + "\n\n".join(piece_secs) + "\n\n"
+            + '<section class="slide divider sage" data-section="implementation" data-slide-id="div-impl">'
+            + '<h1>Implementation</h1></section>\n\n'
+            + '<section class="slide" data-section="implementation" data-slide-id="where-things-stand">'
+            + '<h2>Where things stand</h2>'
+            + f'<ul><li>Freshly regenerated standalone deck via {kind}{tag}.</li></ul>'
+            + f'</section>{extra_sec}\n\n'
+            + f'## Note\n- [where-things-stand] Regenerated the deck from scratch with {kind}.\n'
+        )
+    else:
+        reply = (
+            f'<section class="slide cover" data-section="main" data-slide-id="cover">'
+            f'<div class="band"><p class="kicker">Regenerated overview ({kind}){tag}</p><h1>The question</h1>'
+            f'<p class="sub">Fresh deck regenerated from the record by {kind} ({model_arg or "default"}).</p></div>'
+            f'</section>\n\n'
+            f'<section class="slide" data-section="progress" data-slide-id="where-things-stand">'
+            f'<h2>Where things stand</h2>'
+            f'<ul><li>Freshly regenerated standalone deck via {kind}{tag}.</li></ul>'
+            f'</section>{extra_sec}\n\n'
+            f'## Note\n- [where-things-stand] Regenerated the deck from scratch with {kind}.\n'
+        )
     sid = session or str(uuid.uuid4())
     if kind == "claude":
         print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": reply, "session_id": sid}))
@@ -530,7 +594,7 @@ sd.mkdir(exist_ok=True)
 sid = session or str(uuid.uuid4())
 sf = sd / f"{sid}.json"
 st = json.loads(sf.read_text()) if session and sf.exists() else {}
-st.setdefault("mode", "record" if "# The scientific objective and milestones of a research project" in prompt else "chat")
+st.setdefault("mode", "record" if ("# The scientific objective, technical capabilities, and milestones of a research project" in prompt or "# The scientific objective and milestones of a research project" in prompt) else "chat")
 past = st.setdefault("qs", [])
 q = " ".join(re.findall(r"^> (.*)$", prompt, re.M))
 looking = re.search(r"They're looking at (.+?) in the app\.", prompt)

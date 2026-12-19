@@ -1330,16 +1330,20 @@ ORDER_ACTIONS = ("stop", "pause", "notify", "checkpoint")
 ORDER_EVENTS = ("next_checkpoint", "directive_done", "step_done", "milestone_done")
 EVENT_TEXT = {"next_checkpoint": "at the next checkpoint", "directive_done": "when a team next finishes its directive",
               "step_done": "after the next step", "milestone_done": "when {m} is done"}
-RECORD_DIR = "research"  # the project record, in the repository: scientific objective, milestones, claims, decisions
+RECORD_DIR = "research"  # the project record, in the repository: scientific objective, capabilities, milestones, claims, decisions
 OBJECTIVE_FILE, OLD_OBJECTIVE_FILE = "OBJECTIVE.md", "GOALS.md"  # the objective was called "the goals" until Dec 2026
+CAPABILITIES_FILE = "CAPABILITIES.md"  # technical capabilities / system pieces: stable Idea + evolvable Approach
 MILESTONE_STATUSES = ("planned", "active", "done", "blocked", "dropped")
+CAPABILITY_STATUSES = ("planned", "partial", "done", "blocked", "dropped")
 CLAIM_STATUSES = ("proposed", "supported", "contested", "refuted", "retracted")
 RECORD_KEYS = ("CLAIM_NEW", "CLAIM_EVIDENCE", "CLAIM_STATUS", "MILESTONE_STATUS", "MILESTONE_NOTE", "MILESTONE_CHECK",
-               "FINDING_SET", "FINDING_WHY", "FINDING_CLAIMS", "FINDING_DROP")
+               "FINDING_SET", "FINDING_WHY", "FINDING_CLAIMS", "FINDING_DROP",
+               "CAPABILITY_STATUS", "CAPABILITY_APPROACH")
 RECORD_CAN = {"CLAIM_NEW": ("coder", "science", "planner"), "CLAIM_EVIDENCE": ("coder", "bugs", "science"),
               "MILESTONE_STATUS": ("planner",), "MILESTONE_NOTE": ("planner",),
               "MILESTONE_CHECK": ("planner",), "FINDING_SET": ("planner",), "FINDING_WHY": ("planner",),
-              "FINDING_CLAIMS": ("planner",), "FINDING_DROP": ("planner",)}
+              "FINDING_CLAIMS": ("planner",), "FINDING_DROP": ("planner",),
+              "CAPABILITY_STATUS": ("planner",), "CAPABILITY_APPROACH": ("planner",)}
 CHECK_STATES = ("met", "partly", "open", "moot")  # the progress of a milestone's "Done when" criterion
 CLAIM_STATUS_CAN = {"supported": ("science",), "refuted": ("science",), "proposed": ("science",),
                     "contested": ("science", "bugs"), "retracted": ("coder", "science", "planner")}

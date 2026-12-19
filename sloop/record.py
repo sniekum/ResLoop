@@ -17,10 +17,12 @@ from .util import (
     load_json,
     read_text,
     section,
+    slugify,
     step_gist,
 )
 
 MS_HEAD = r"^##\s+(M\d+)\s*[:.\-–—]?\s*(.*?)\s*$"
+CAP_HEAD = r"^##\s+(C\d+)\s*[:.\-–—]?\s*(.*?)\s*$"
 CORRECTION_RE = re.compile(r"(_correction)?_(addendum|correction|erratum)\d*$", re.I)
 OK_ID_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,79}")
 
@@ -122,13 +124,149 @@ def milestones_parts(text: str) -> dict:
             "problem": milestones_problem(text)}
 
 
-def write_record(repo: Path, objective: str, milestones: str, msg: str) -> dict:
-    """The scientific objective and milestones from the app, with no loop running: written to research/ and committed
-    (those files only). With a loop running, they go through Loop.record_edit instead, so research/ changes only at
-    checkpoints."""
+def parse_capabilities(text: str) -> list:
+    """One dict per `## C<n>: <name>` section of CAPABILITIES.md: id, slug, name, status, idea, approach,
+    success_bar, milestones (list of M<n>), milestones_raw, source, notes."""
+    out, cur, seen_slugs = [], None, set()
+    for line in str(text or "").splitlines():
+        m = re.match(CAP_HEAD, line, re.I)
+        if m:
+            cid = m.group(1).upper()
+            name = m.group(2).strip()
+            base_slug = slugify(name) if name else cid.lower()
+            if not base_slug or base_slug == "work" and name.lower() != "work":
+                base_slug = cid.lower()
+            slug = base_slug
+            n = 2
+            while slug in seen_slugs:
+                slug = f"{base_slug}-{n}"
+                n += 1
+            seen_slugs.add(slug)
+            cur = {
+                "id": cid, "slug": slug, "name": name, "status": "",
+                "idea": "", "approach": "", "success_bar": "",
+                "milestones": [], "milestones_raw": "", "source": "", "notes": [],
+            }
+            out.append(cur)
+            continue
+        if re.match(r"^#{1,2}\s", line):
+            cur = None
+            continue
+        if cur is None:
+            continue
+        f = re.match(
+            r"^\s*[-*]\s*(Status|Idea|Role|Concept|Approach|Method|Implementation|Success bar|Pass bar|Criteria|"
+            r"Milestones?|Source)\s*:\s*(.*)$",
+            line, re.I,
+        )
+        if f:
+            raw_k = f.group(1).lower().strip()
+            val = f.group(2).strip()
+            if raw_k == "status":
+                st = (re.findall(r"[a-z]+", val.lower()) or [""])[0]
+                cur["status"] = "partial" if st == "active" else st
+            elif raw_k in ("idea", "role", "concept"):
+                cur["idea"] = val
+            elif raw_k in ("approach", "method", "implementation"):
+                cur["approach"] = val
+            elif raw_k in ("success bar", "pass bar", "criteria"):
+                cur["success_bar"] = val
+            elif raw_k in ("milestone", "milestones"):
+                cur["milestones_raw"] = val
+                cur["milestones"] = list(dict.fromkeys(x.upper() for x in re.findall(r"\bM\d+\b", val, re.I)))
+            elif raw_k == "source":
+                cur["source"] = val
+        elif line.strip():
+            cur["notes"].append(line.strip())
+    return out
+
+
+def capabilities_problem(text: str):
+    """Why a CAPABILITIES.md text is unusable, or None (empty text is valid — capabilities are optional)."""
+    if not str(text or "").strip():
+        return None
+    caps = parse_capabilities(text)
+    if not caps:
+        return "it has no `## C<n>: <name>` sections"
+    ids = [c["id"] for c in caps]
+    dup = sorted({i for i in ids if ids.count(i) > 1})
+    if dup:
+        return "these capability ids appear twice: " + ", ".join(dup)
+    bad = [c["id"] for c in caps if c["status"] and c["status"] not in cfg.CAPABILITY_STATUSES]
+    if bad:
+        return (f"{', '.join(bad)} {'has' if len(bad) == 1 else 'have'} an unknown status (use one of "
+                f"{', '.join(cfg.CAPABILITY_STATUSES)})")
+    return None
+
+
+def set_capability_field(text: str, cid: str, name: str, value: str) -> str:
+    """CAPABILITIES.md with one field line of one capability (`- Status:`, `- Approach:`) changed or added;
+    everything else is kept as it is."""
+    lines = text.splitlines()
+    cid_u = cid.upper()
+    start = next((i for i, l in enumerate(lines)
+                  if re.match(CAP_HEAD, l, re.I) and re.match(CAP_HEAD, l, re.I).group(1).upper() == cid_u), None)
+    if start is None:
+        raise ValueError(f"there's no capability {cid_u} in {cfg.RECORD_DIR}/{cfg.CAPABILITIES_FILE}")
+    end = next((i for i in range(start + 1, len(lines)) if re.match(r"^#{1,2}\s", lines[i])), len(lines))
+    value = " ".join(value.split())
+    pat_name = r"(?:Approach|Method|Implementation)" if name.lower() == "approach" else re.escape(name)
+    for i in range(start + 1, end):
+        if re.match(rf"^\s*[-*]\s*{pat_name}\s*:", lines[i], re.I):
+            lines[i] = re.sub(rf"({pat_name}\s*:).*$", lambda m: f"{name}: {value}", lines[i], flags=re.I)
+            break
+    else:
+        at = start + 1
+        if name.lower() != "status":
+            at = end
+            while at > start + 1 and not lines[at - 1].strip():
+                at -= 1
+        lines.insert(at, f"- {name}: {value}")
+    return "\n".join(lines) + "\n"
+
+
+def set_capability_status(text: str, cid: str, status: str) -> str:
+    return set_capability_field(text, cid, "Status", status)
+
+
+def capabilities_parts(text: str) -> dict:
+    """CAPABILITIES.md for the app's editor: preamble, capabilities list, and any problem."""
+    m = re.search(CAP_HEAD, str(text or ""), re.I | re.M)
+    return {"preamble": (text[:m.start()] if m else str(text or "")).strip(),
+            "capabilities": parse_capabilities(text),
+            "problem": capabilities_problem(text)}
+
+
+def capabilities_diff(old_text: str, new_text: str) -> list:
+    """Differences between two CAPABILITIES.md texts -> [{id, name, change, fields}]."""
+    old = {c["id"]: c for c in parse_capabilities(old_text)}
+    new = {c["id"]: c for c in parse_capabilities(new_text)}
+    out = []
+    for cid, c in new.items():
+        if cid not in old:
+            out.append({"id": cid, "name": c["name"], "change": "added", "fields": []})
+        else:
+            flds = [k for k in ("name", "status", "idea", "approach", "success_bar", "milestones_raw")
+                    if old[cid].get(k) != c.get(k)]
+            if flds:
+                out.append({"id": cid, "name": c["name"], "change": "changed", "fields": flds})
+    for cid, c in old.items():
+        if cid not in new:
+            out.append({"id": cid, "name": c["name"], "change": "removed", "fields": []})
+    return out
+
+
+def write_record(repo: Path, objective: str, milestones: str, msg: str, capabilities=None) -> dict:
+    """The scientific objective, optional technical capabilities, and milestones from the app, with no loop running:
+    written to research/ and committed (those files only). With a loop running, they go through Loop.record_edit
+    instead, so research/ changes only at checkpoints."""
     prob = milestones_problem(milestones)
     if prob:
         raise ValueError(f"the milestones can't be used: {prob}")
+    if capabilities is not None and str(capabilities).strip():
+        cprob = capabilities_problem(str(capabilities))
+        if cprob:
+            raise ValueError(f"the capabilities can't be used: {cprob}")
     d = repo / cfg.RECORD_DIR
     d.mkdir(exist_ok=True)
     changed = rename_objective(d)
@@ -138,6 +276,18 @@ def write_record(repo: Path, objective: str, milestones: str, msg: str) -> dict:
             (d / name).write_text(text)
             if f"{cfg.RECORD_DIR}/{name}" not in changed:
                 changed.append(f"{cfg.RECORD_DIR}/{name}")
+    if capabilities is not None:
+        cap_path = d / cfg.CAPABILITIES_FILE
+        cap_txt = str(capabilities).strip() + "\n" if str(capabilities).strip() else ""
+        if cap_txt:
+            if read_text(cap_path) != cap_txt:
+                cap_path.write_text(cap_txt)
+                if f"{cfg.RECORD_DIR}/{cfg.CAPABILITIES_FILE}" not in changed:
+                    changed.append(f"{cfg.RECORD_DIR}/{cfg.CAPABILITIES_FILE}")
+        elif cap_path.exists():
+            cap_path.unlink()
+            if f"{cfg.RECORD_DIR}/{cfg.CAPABILITIES_FILE}" not in changed:
+                changed.append(f"{cfg.RECORD_DIR}/{cfg.CAPABILITIES_FILE}")
     note = ""
     if changed and is_git(repo):
         try:
@@ -170,10 +320,14 @@ def _validate_record_change(c: dict):
         return "a finding id is short, lowercase, with dashes instead of spaces"
     if "milestone" in c and not re.fullmatch(r"M\d+", c["milestone"]):
         return "a milestone is named by its id, like M2"
+    if "capability" in c and not re.fullmatch(r"C\d+", c["capability"]):
+        return "a capability is named by its id, like C1"
     if key == "CLAIM_STATUS" and c["status"] not in cfg.CLAIM_STATUSES:
         return f"a claim's status is one of {', '.join(cfg.CLAIM_STATUSES)}"
     if key == "MILESTONE_STATUS" and c["status"] not in cfg.MILESTONE_STATUSES:
         return f"a milestone's status is one of {', '.join(cfg.MILESTONE_STATUSES)}"
+    if key == "CAPABILITY_STATUS" and c["status"] not in cfg.CAPABILITY_STATUSES:
+        return f"a capability's status is one of {', '.join(cfg.CAPABILITY_STATUSES)}"
     if key == "MILESTONE_CHECK" and not str(c["n"]).isdigit():
         return "name the criterion by its number in the milestone's \"Done when\" list, from 1"
     if key == "MILESTONE_CHECK" and c["state"] not in cfg.CHECK_STATES:
@@ -241,6 +395,17 @@ def _record_obj_to_change(obj: dict):
         if not (fid and why):
             return None, (json.dumps(obj)[:140], "FINDING_DROP requires finding and why")
         c.update(finding=fid, why=why, line=f"FINDING_DROP: {fid}: {why}")
+    elif key == "CAPABILITY_STATUS":
+        cid, st, why = s("capability", "id").upper(), s("status").lower(), s("why", "reason")
+        if not (cid and st and why):
+            return None, (json.dumps(obj)[:140], "CAPABILITY_STATUS requires capability, status, and why")
+        c.update(capability=cid, status="partial" if st == "active" else st, why=why,
+                 line=f"CAPABILITY_STATUS: {cid}: {'partial' if st == 'active' else st}: {why}")
+    elif key == "CAPABILITY_APPROACH":
+        cid, txt = s("capability", "id").upper(), s("text", "approach", "method")
+        if not (cid and txt):
+            return None, (json.dumps(obj)[:140], "CAPABILITY_APPROACH requires capability and text")
+        c.update(capability=cid, text=txt, line=f"CAPABILITY_APPROACH: {cid}: {txt}")
     else:  # MILESTONE_STATUS
         ms, st, why = s("milestone").upper(), s("status").lower(), s("why", "reason")
         if not (ms and st and why):
@@ -325,7 +490,8 @@ def parse_record_lines(text: str):
             continue
         key, rest = m.group(1), m.group(2)
         n = {"CLAIM_NEW": 3, "CLAIM_EVIDENCE": 3, "CLAIM_STATUS": 3, "MILESTONE_STATUS": 3, "MILESTONE_NOTE": 2,
-             "MILESTONE_CHECK": 4, "FINDING_SET": 3, "FINDING_WHY": 2, "FINDING_CLAIMS": 2, "FINDING_DROP": 2}[key]
+             "MILESTONE_CHECK": 4, "FINDING_SET": 3, "FINDING_WHY": 2, "FINDING_CLAIMS": 2, "FINDING_DROP": 2,
+             "CAPABILITY_STATUS": 3, "CAPABILITY_APPROACH": 2}[key]
         parts = [x.strip() for x in rest.split(":", n - 1)]
         if len(parts) < n or not all(parts):
             problems.append((line, "it doesn't match the format in PROTOCOL.md (every part is required)"))
@@ -350,6 +516,11 @@ def parse_record_lines(text: str):
                 x.lower() for x in re.split(r"[,;\s]+", parts[1]) if x)))
         elif key == "FINDING_DROP":
             c.update(finding=parts[0].lower(), why=parts[1])
+        elif key == "CAPABILITY_STATUS":
+            st = "partial" if parts[1].lower() == "active" else parts[1].lower()
+            c.update(capability=parts[0].upper(), status=st, why=parts[2])
+        elif key == "CAPABILITY_APPROACH":
+            c.update(capability=parts[0].upper(), text=parts[1])
         else:
             c.update(milestone=parts[0].upper(), status=parts[1].lower(), why=parts[2])
         err = _validate_record_change(c)
@@ -635,8 +806,9 @@ def record_view(repo: Path) -> dict:
             e["subject"] = subjects.get(e["ref"])
 
     def brief(c):  # a held change, for showing as "waiting for the next checkpoint"
-        out = {k: c.get(k) for k in ("do", "line", "by", "t", "team", "step", "claim", "milestone", "status", "why", "text",
-                                     "ref", "kind", "shows", "n", "state", "answer", "proposal", "qid", "finding", "claims")
+        out = {k: c.get(k) for k in ("do", "line", "by", "t", "team", "step", "claim", "milestone", "capability",
+                                     "status", "why", "text", "ref", "kind", "shows", "n", "state", "answer",
+                                     "proposal", "qid", "finding", "claims")
                if c.get(k) is not None}
         if out.get("do") == "claim_evidence":
             source(out)
@@ -682,10 +854,17 @@ def record_view(repo: Path) -> dict:
                     for x in pend if x.get("do") == "finding_set" and x.get("finding") not in findings]
     placed = placed_claims(findings.values())
     progress = load_json(p.progress, {})
+    caps_text = read_text(p.capabilities)
+    caps = parse_capabilities(caps_text)
+    for cap in caps:
+        cap["pending"] = [brief(x) for x in pend if x.get("capability") == cap["id"]
+                          and x.get("do") in ("capability_status", "capability_approach")]
     for m in ms:
         pr = progress.get(m["id"]) or {}
         m["stands_at"] = pr.get("stands")
         m["checks"] = [(pr.get("checks") or {}).get(d) for d in m["done_when"]]  # by the criterion's text
+        m["capabilities"] = [{"id": cap["id"], "name": cap["name"], "status": cap.get("status") or "planned"}
+                             for cap in caps if m["id"] in (cap.get("milestones") or [])]
         m["claims"] = [c["id"] for c in claims.values() if c["milestone"] == m["id"]]
         m["new_claims"] = [c for c in new_claims if c["milestone"] == m["id"]]
         m["findings"] = [f["id"] for f in findings.values() if f["milestone"] == m["id"]]
@@ -707,6 +886,7 @@ def record_view(repo: Path) -> dict:
     exps = experiments_view(repo, claims)
     return {
         "on": True, "goals": goals_text, "terms": parse_terms(goals_text),
+        "capabilities_text": caps_text, "capabilities": caps,
         "milestones_text": read_text(p.milestones), "milestones": ms,
         "claims": claims, "findings": findings, "subgoals": subs, "experiments": exps,
         "pending": [brief(x) for x in pend], "decisions": decisions[-50:], "proposals": proposals,
@@ -751,6 +931,14 @@ def search_project(repo: Path, query: str, limit: int = 40) -> dict:
     p = Paths(repo)
     hits = []
     if p.milestones.exists():
+        for cap in parse_capabilities(read_text(p.capabilities)):
+            blob = " ".join([cap["id"], cap["name"], cap["idea"], cap["approach"], cap["success_bar"],
+                             " ".join(cap["milestones"])])
+            sc = score(blob, f"{cap['id']} {cap['name']}")
+            if sc:
+                hits.append({"kind": "capability", "id": cap["id"], "title": f"{cap['id']}: {cap['name']}",
+                             "status": cap["status"] or "planned", "snippet": clip_words(cap["idea"] or cap["approach"], 160),
+                             "tab": "explorer", "target": "capabilities", "score": sc + 2})
         for m in parse_milestones(read_text(p.milestones)):
             blob = " ".join([m["id"], m["title"], m["objective"], m["stands"], " ".join(m["done_when"])])
             sc = score(blob, f"{m['id']} {m['title']}")
