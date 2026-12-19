@@ -47,9 +47,9 @@ You are critiquing the headlines-only storyline for an Overview Slides research 
 **Do NOT create, modify, or delete any file.** Read only the story contract and storyline provided below.
 
 Evaluate the storyline strictly against the story contract and these five standards:
-1. **Pithy, intuitive, conceptual titles:** Are titles short (3–9 words, zero semicolons, zero 15+ word mini-abstracts, zero "Continued" / "Part 2" labels, zero engineering plumbing) with the detailed verdict or bridge placed cleanly in `sub`?
+1. **Pithy, intuitive, conceptual titles & scientific-objective cover:** Are titles short (3–9 words, zero semicolons, zero 15+ word mini-abstracts, zero "Continued" / "Part 2" labels, zero engineering plumbing) with the detailed verdict or bridge placed cleanly in `sub`? Does **Slide 1's cover title** summarize the project's **overarching scientific objective** (from `OBJECTIVE.md`) rather than a narrow implementation mechanism, milestone ID, or experimental result?
 2. **Smooth 3-act structure & logical flow (never a pile of unconnected slides):**
-   - **Act 1 (`system` — Conceptual System):** Motivation & running examples → Full System Overview naming 3–5 core technical pieces → 1 slide per piece in pipeline order at medium technical depth showing how each piece connects to the next.
+   - **Act 1 (`system` — Conceptual System):** Slide 1 Cover (overarching scientific objective title) → **Slide 2 (`system:objective` — Scientific Objectives summary from `OBJECTIVE.md`: core scientific goal, gap, proof bar, motivating examples, with ZERO implementation details or experimental results)** → Full System Overview naming 3–5 core technical pieces → **2 consecutive slides per piece** in pipeline order: Slide 1 (`piece:<id>:idea`) explains the conceptual idea and role; Slide 2 (`piece:<id>:method`) explains how it is (or will be) implemented at a technical level that conveys the actual method/algorithm.
    - **Act 2 (`implementation` — Implementation & Milestones):** Milestone Map (`M1..Mn` in chronological order linked to the Act 1 pieces) → chronological milestone-by-milestone walkthrough (`M1 → Mn`) showing completed experiment results & interpretations AND clearly differentiating planned / not-yet-run experiments.
    - **Act 3 (`status` — System Status):** Final System Status Board returning directly to Act 1's exact named technical pieces, showing completion status, connected milestones, and what remains.
 3. **No redundancy, no plumbing, no jumps:** Every slide must motivate the next smoothly. Flag duplicate slides on the same milestone, abrupt topic jumps, or engineering-plumbing slides (restart fixes, folder tooling).
@@ -74,7 +74,7 @@ Reply with ONLY one fenced ```json block:
   ]
 }
 ```
-Set `"decision": "revise"` if there is any high-severity problem (clunky/verbose 12+ word titles, missing 3-act flow or System Status Board, completed vs. planned blurred, missing key finding, out-of-scope plumbing, broken transitions, or score below 4.0); otherwise `"pass"` (`fixes` may be `[]`)."""
+Set `"decision": "revise"` if there is any high-severity problem (clunky/verbose 12+ word titles, Slide 1's cover title or Slide 2 focuses on specific implementation details or results instead of summarizing the project's scientific objectives, missing 3-act flow or System Status Board, any outlined piece missing its 2-slide idea + method/implementation pair, completed vs. planned blurred, missing key finding, out-of-scope plumbing, broken transitions, or score below 4.0); otherwise `"pass"` (`fixes` may be `[]`)."""
 
 
 def inputs_file(repo: Path) -> Path:
@@ -285,7 +285,7 @@ def story_template(repo: Path) -> str:
         *(fds or ["- Summarize the 2–4 key findings that back the main point."]),
         "",
         "## The spine",
-        "- Motivation: what standard approaches assumed and why they fall short.",
+        "- Scientific objective: the overarching scientific goal, why it matters, why obvious approaches fall short, and what counts as proof (Slide 1 cover title & Slide 2).",
         "- System idea: the full system and its 3–5 connected technical pieces.",
         "- Early validation: what early milestones established or exposed.",
         "- Crucial test / twist: what real-world completed runs showed and how we interpret them.",
@@ -302,7 +302,7 @@ def story_template(repo: Path) -> str:
         "- Internal run IDs, file paths, and engineering-only plumbing (restart fixes, folder tooling).",
         "",
         "## Slide budget",
-        "- Act 1 Conceptual System: 5–7 · Act 2 Implementation & Milestones: 1 map + milestones M1..Mn in order · Act 3 System Status: 1–2.",
+        "- Act 1 Conceptual System: 2–3 intro/overview + 2 slides per technical piece (idea + implementation/method) · Act 2 Implementation & Milestones: 1 map + milestones M1..Mn in order · Act 3 System Status: 1–2.",
         "",
     ])
 
@@ -457,6 +457,200 @@ def concept_order_problems(storyline: dict) -> list:
     return problems
 
 
+_OBJECTIVE_BEATS = {"system:objective", "system:objectives", "system:goal", "system:goals", "system:scientific-objective"}
+_RESULT_TITLE_RE = re.compile(r"\bM\d+\b|\b\d+(?:\.\d+)?\s*%|\b\d+\.\d{2,}\b")
+
+
+def objective_opening_problems(storyline: dict) -> tuple:
+    """For 3-act storylines (`pieces` non-empty), verify Slide 1 is a cover whose title frames the overarching
+    scientific objective (not a milestone or numeric result) and Slide 2 summarizes the project's scientific
+    objectives (`beat: "system:objective"`) before introducing the system architecture, implementation, or results.
+    Returns (errors, warnings)."""
+    errors, warnings = [], []
+    if not isinstance(storyline, dict):
+        return errors, warnings
+    raw_pieces = [p for p in (storyline.get("pieces") or []) if isinstance(p, dict) and (p.get("id") or p.get("name"))]
+    slides = storyline.get("slides") or []
+    if not raw_pieces or not slides:
+        return errors, warnings
+
+    s1 = slides[0] if isinstance(slides[0], dict) else {}
+    s1_id = str(s1.get("id") or "cover")
+    s1_kind = str(s1.get("kind") or "").strip().lower()
+    s1_sec = section_key(str(s1.get("section") or ""))
+    s1_head = str(s1.get("headline") or "").strip()
+    if s1_kind != "cover" or s1_sec != "system":
+        errors.append(
+            f'Slide 1 ("{s1_id}") must be the Act 1 cover (kind "cover", section "system") whose title summarizes '
+            "the project's overarching scientific objective."
+        )
+    if s1_head and _RESULT_TITLE_RE.search(s1_head):
+        warnings.append(
+            f'Slide 1 ("{s1_id}") cover title mentions a milestone or numeric result ("{s1_head[:60]}"); '
+            "make Slide 1's title a broad summary of the project's scientific objectives."
+        )
+    s1_ev = [str(x).strip().lower() for x in (s1.get("evidence") or []) if str(x).strip()]
+    if any(r.startswith(("result:", "claim:")) for r in s1_ev):
+        warnings.append(
+            f'Slide 1 ("{s1_id}") cover cites specific results/claims; keep the cover focused on the overarching scientific objective.'
+        )
+
+    if len(slides) < 2 or not isinstance(slides[1], dict):
+        errors.append(
+            'Slide 2 is missing: add a Scientific Objectives slide (beat "system:objective", drawn from OBJECTIVE.md) '
+            "immediately after the cover, before the system overview or pieces."
+        )
+        return errors, warnings
+
+    s2 = slides[1]
+    s2_id = str(s2.get("id") or "slide-2")
+    s2_sec = section_key(str(s2.get("section") or ""))
+    s2_kind = str(s2.get("kind") or "content").strip().lower()
+    s2_beat = str(s2.get("beat") or "").strip().lower()
+    s2_id_low = s2_id.lower()
+    is_obj_beat = (
+        s2_beat in _OBJECTIVE_BEATS
+        or (not s2_beat and any(k in s2_id_low for k in ("objective", "goal", "scientific-goal")))
+    )
+    if s2_sec != "system" or s2_kind != "content" or not is_obj_beat:
+        errors.append(
+            f'Slide 2 ("{s2_id}") must summarize the project\'s scientific objectives '
+            '(section "system", beat "system:objective", drawn from OBJECTIVE.md) before the system overview, implementation, or results.'
+        )
+    s2_ev = [str(x).strip().lower() for x in (s2.get("evidence") or []) if str(x).strip()]
+    if any(r.startswith(("result:", "claim:")) for r in s2_ev):
+        warnings.append(
+            f'Slide 2 ("{s2_id}") cites specific results/claims; keep Slide 2 as a summary of the project\'s '
+            "scientific objectives rather than implementation or experimental results."
+        )
+    return errors, warnings
+
+
+_PIECE_IDEA_ROLES = {"idea", "concept", "overview", "why"}
+_PIECE_METHOD_ROLES = {"method", "impl", "implementation", "algorithm", "how"}
+
+
+def _piece_slide_role(slide: dict, pid: str) -> str:
+    """Return 'idea', 'method', 'single', or '' describing how `slide` covers outlined piece `pid`."""
+    if not isinstance(slide, dict) or not pid:
+        return ""
+    if str(slide.get("kind") or "content").strip().lower() != "content":
+        return ""
+    pids = {pid, pid.replace("_", "-"), pid.replace("-", "_")}
+    beat = str(slide.get("beat") or "").strip().lower()
+    for p in pids:
+        if beat == f"piece:{p}":
+            return "single"
+        if beat.startswith(f"piece:{p}:"):
+            role = beat.split(":", 2)[2].strip()
+            if role in _PIECE_IDEA_ROLES:
+                return "idea"
+            if role in _PIECE_METHOD_ROLES:
+                return "method"
+            return "single"
+    sid = str(slide.get("id") or "").strip().lower()
+    for p in pids:
+        for suf in _PIECE_IDEA_ROLES:
+            if sid in (f"piece-{p}-{suf}", f"piece_{p}_{suf}", f"{p}-{suf}", f"{p}_{suf}"):
+                return "idea"
+        for suf in _PIECE_METHOD_ROLES:
+            if sid in (f"piece-{p}-{suf}", f"piece_{p}_{suf}", f"{p}-{suf}", f"{p}_{suf}"):
+                return "method"
+        if sid in (f"piece-{p}", f"piece_{p}"):
+            return "single"
+    return ""
+
+
+def piece_slides_problems(storyline: dict) -> list:
+    """Verify every outlined piece in `storyline['pieces']` has 2 consecutive Conceptual System slides:
+    an idea slide (`piece:<id>:idea`) immediately followed by a method/implementation slide (`piece:<id>:method`),
+    in pipeline order."""
+    if not isinstance(storyline, dict):
+        return []
+    raw_pieces = storyline.get("pieces") or []
+    slides = storyline.get("slides") or []
+    if not raw_pieces or not slides:
+        return []
+
+    problems = []
+    prev_pair = None
+    for pc in raw_pieces:
+        if not isinstance(pc, dict):
+            continue
+        pid = str(pc.get("id") or "").strip().lower()
+        pname = str(pc.get("name") or pid).strip()
+        if not pid:
+            if pname:
+                problems.append(f'Piece "{pname}" in storyline.json is missing an "id" slug.')
+            continue
+        matches = []
+        for idx, s in enumerate(slides):
+            role = _piece_slide_role(s, pid)
+            if role:
+                sec = section_key(str(s.get("section") or ""))
+                sid = str(s.get("id") or f"slide-{idx + 1}")
+                matches.append((idx, role, sec, sid))
+        ideas = [m for m in matches if m[1] == "idea"]
+        methods = [m for m in matches if m[1] == "method"]
+        singles = [m for m in matches if m[1] == "single"]
+
+        if not matches:
+            problems.append(
+                f'Piece "{pname}" ("{pid}") needs 2 consecutive Conceptual System slides: '
+                f'an idea slide (beat "piece:{pid}:idea") followed by a method/implementation slide (beat "piece:{pid}:method").'
+            )
+            continue
+        if ideas and not methods:
+            problems.append(
+                f'Piece "{pname}" ("{pid}") has an idea slide (slide {ideas[0][0] + 1}) but is missing its '
+                f'method/implementation slide (beat "piece:{pid}:method") immediately after it.'
+            )
+            continue
+        if methods and not ideas:
+            problems.append(
+                f'Piece "{pname}" ("{pid}") has a method/implementation slide (slide {methods[0][0] + 1}) but is '
+                f'missing its idea slide (beat "piece:{pid}:idea") immediately before it.'
+            )
+            continue
+        if not ideas and not methods:
+            if len(singles) == 1:
+                problems.append(
+                    f'Piece "{pname}" ("{pid}") has only 1 slide ("{singles[0][3]}"); split every outlined piece '
+                    f'into 2 consecutive Conceptual System slides: idea (beat "piece:{pid}:idea") followed by '
+                    f'method/implementation (beat "piece:{pid}:method").'
+                )
+            else:
+                problems.append(
+                    f'Piece "{pname}" ("{pid}") has {len(singles)} slides without idea/method beats; label them '
+                    f'"piece:{pid}:idea" (first) and "piece:{pid}:method" (second).'
+                )
+            continue
+
+        i_idx, _, i_sec, _ = ideas[0]
+        m_idx, _, m_sec, _ = methods[0]
+        if i_sec != "system" or m_sec != "system":
+            problems.append(
+                f'Piece "{pname}" ("{pid}") idea and method slides must both be in section "system" (Act 1: Conceptual System).'
+            )
+        if m_idx < i_idx:
+            problems.append(
+                f'Piece "{pname}" ("{pid}") places its method slide (slide {m_idx + 1}) before its idea slide '
+                f'(slide {i_idx + 1}); place idea first, then method/implementation.'
+            )
+        elif m_idx != i_idx + 1:
+            problems.append(
+                f'Piece "{pname}" ("{pid}") idea slide (slide {i_idx + 1}) and method slide (slide {m_idx + 1}) '
+                f'should be consecutive.'
+            )
+        if prev_pair is not None and i_idx < prev_pair[1]:
+            problems.append(
+                f'Piece "{pname}" (slide {i_idx + 1}) appears before "{prev_pair[0]}" (slide {prev_pair[1] + 1}); '
+                f'keep Act 1 piece pairs in pipeline order.'
+            )
+        prev_pair = (pname, i_idx)
+    return problems
+
+
 def _check_evidence_ref(ref: str, live_findings: set, live_claims: set, retracted_claims: set,
                         live_results: set, milestones: set) -> tuple:
     """Validate one evidence reference string. Returns (level, message) where level is '', 'error', or 'warning'."""
@@ -544,7 +738,7 @@ def check_storyline(storyline: dict, rv: dict = None, results: list = None, stor
             hw = len([w for w in headline.split() if re.search(r"\w", w)])
             if hw > 15:
                 errors.append(f'Slide {idx} ("{sid or idx}") headline has {hw} words (>15): shorten to a pithy conceptual title (3–9 words) and put details in "sub".')
-            elif hw > 11 or ";" in headline or re.search(r"(?:,\s*continued\b|\(\s*cont(?:inued|\.)?\s*\))", headline, re.I):
+            elif hw > 11 or ";" in headline or re.search(r"(?:,\s*continued\b|\(\s*cont(?:inued|\.)?\s*\)|\bpart\s+[2-9]\b)", headline, re.I):
                 warnings.append(f'Slide {idx} ("{sid or idx}") headline is verbose or multi-clause ("{headline[:60]}"); keep titles pithy (3–9 conceptual words) and move nuance into "sub".')
 
         # Track finding coverage from id, beat, and evidence
@@ -578,6 +772,14 @@ def check_storyline(storyline: dict, rv: dict = None, results: list = None, stor
 
     # Concept DAG & teaching order
     errors.extend(concept_order_problems(storyline))
+
+    # Opening slides: Slide 1 cover (scientific objective title) + Slide 2 scientific objectives summary
+    obj_errs, obj_warns = objective_opening_problems(storyline)
+    errors.extend(obj_errs)
+    warnings.extend(obj_warns)
+
+    # Act 1 piece pairs: 2 consecutive slides (idea + method/implementation) per outlined piece
+    errors.extend(piece_slides_problems(storyline))
 
     # Key findings coverage: every finding named in story.md's Key findings must have a slide
     if story_text and live_findings:
@@ -875,6 +1077,15 @@ def _build(repo: Path, since: float) -> Path:
         L += ["## The story contract (slides/story.md)", "",
               "Follow this contract unless a revision was requested. If the human edited it, their wording wins.", "",
               story_txt, ""]
+
+    obj_raw = read_text(objective_file(repo / cfg.RECORD_DIR)).strip()
+    obj_body = re.sub(r"(?im)^##\s+Terms\b[\s\S]*$", "", obj_raw).strip()
+    if obj_body:
+        L += ["## The scientific objective (from research/OBJECTIVE.md)", "",
+              "_Use this for **Slide 1's cover title** (the project's overarching scientific objective) and "
+              "**Slide 2's Scientific Objectives summary** — keep Slides 1–2 focused on scientific goals and what "
+              "counts as proof, NOT narrow implementation details or experimental results._", "",
+              obj_body[:4000], ""]
 
     L += ["## What changed since the last version of the deck", ""]
     if not since:

@@ -1895,8 +1895,89 @@ def unit(code: Path) -> None:
                           and any(w[1] == "warn" and "Continued" in w[2] for w in h_warns)
                           and not any(w["slide"] in ("Piece 1: Isolating Causal Directions", "System Status Board") for w in l_3act["warnings"])
                           and "System pieces: Direction Finder" in summ_3act
-                          and any("16 words" in e for e in chk_3act["errors"]),
+                          and any("16 words" in e for e in chk_3act["errors"])
+                          and any('Piece "Direction Finder"' in e for e in chk_3act["errors"]),
                           f"3-act slide sections and pithy headline lint pass crisp conceptual titles and flag/block verbose or clunky ones ({h_warns}, {chk_3act})")
+                    # 2-slides-per-piece check (idea + method/implementation consecutively in Act 1, pipeline order)
+                    sl_2p_ok = {
+                        "main_point": "Two pieces find and verify causal directions.",
+                        "pieces": [
+                            {"id": "screen", "name": "Site Screening", "milestones": ["M1"], "status": "done"},
+                            {"id": "dir", "name": "Direction Finder", "milestones": ["M1", "M2"], "status": "partial"},
+                        ],
+                        "concepts": [],
+                        "slides": [
+                            {"id": "cover", "section": "system", "kind": "cover", "headline": "Discovering Verifiable Causal Circuits", "sub": "Testing whether neural networks store compact causal variables.", "beat": "system:cover"},
+                            {"id": "objective", "section": "system", "kind": "content", "headline": "Scientific Objectives & Proof Bar", "sub": "Core scientific goal, why standard methods fall short, and what counts as proof.", "beat": "system:objective"},
+                            {"id": "sys-overview", "section": "system", "kind": "content", "headline": "The Two-Piece System", "sub": "How both pieces connect.", "beat": "system:overview"},
+                            {"id": "piece-screen-idea", "section": "system", "kind": "content", "headline": "Piece 1 (Idea): Narrowing Causal Sites", "sub": "Why screen layers first.", "beat": "piece:screen:idea"},
+                            {"id": "piece-screen-method", "section": "system", "kind": "content", "headline": "Piece 1 (Method): Activation Patching Sweep", "sub": "Exact layer-sweep algorithm.", "beat": "piece:screen:method"},
+                            {"id": "piece-dir-idea", "section": "system", "kind": "content", "headline": "Piece 2 (Idea): Isolating Causal Directions", "sub": "Why look inside the layer.", "beat": "piece:dir:idea"},
+                            {"id": "piece-dir-method", "section": "system", "kind": "content", "headline": "Piece 2 (Method): Low-Rank Orthogonal Patching", "sub": "How the basis is fitted.", "beat": "piece:dir:method"},
+                            {"id": "div-st", "section": "status", "kind": "divider", "headline": "System Status", "sub": "Summary."},
+                            {"id": "status-board", "section": "status", "kind": "content", "headline": "System Status Board", "sub": "Where each piece stands.", "beat": "status:board"},
+                        ],
+                    }
+                    chk_2p_ok = H.check_storyline(sl_2p_ok)
+                    d_2p_ok = "\n".join([
+                        '<section class="slide cover" data-section="system" data-slide-id="cover"><h1>Discovering Verifiable Causal Circuits</h1></section>',
+                        '<section class="slide" data-section="system" data-slide-id="objective"><h2>Scientific Objectives &amp; Proof Bar</h2><p>' + ('goal ' * 85) + '</p></section>',
+                        '<section class="slide" data-section="system" data-slide-id="sys-overview"><h2>The Two-Piece System</h2><p>Piece 1 feeds Piece 2 cleanly. ' + ('detail ' * 80) + '</p></section>',
+                        '<section class="slide" data-section="system" data-slide-id="piece-screen-idea"><h2>Piece 1 (Idea): Narrowing Causal Sites</h2><p>' + ('detail ' * 90) + '</p></section>',
+                        '<section class="slide" data-section="system" data-slide-id="piece-screen-method"><h2>Piece 1 (Method): Activation Patching Sweep</h2><p>' + ('detail ' * 120) + '</p></section>',
+                        '<section class="slide" data-section="system" data-slide-id="piece-dir-idea"><h2>Piece 2 (Idea): Isolating Causal Directions</h2><p>' + ('detail ' * 90) + '</p></section>',
+                        '<section class="slide" data-section="system" data-slide-id="piece-dir-method"><h2>Piece 2 (Method): Low-Rank Orthogonal Patching</h2><p>' + ('detail ' * 120) + '</p></section>',
+                        '<section class="slide divider amber" data-section="status" data-slide-id="div-st"><h1>System Status</h1></section>',
+                        '<section class="slide" data-section="status" data-slide-id="status-board"><h2>System Status Board</h2><p>' + ('detail ' * 85) + '</p></section>',
+                    ])
+                    l_2p_ok = H.lint_deck(d_2p_ok, storyline=sl_2p_ok)
+                    sl_2p_collapsed = dict(sl_2p_ok, slides=[
+                        sl_2p_ok["slides"][0],
+                        sl_2p_ok["slides"][1],
+                        {"id": "piece-screen", "section": "system", "kind": "content", "headline": "Piece 1: Site Screening", "sub": "Combined.", "beat": "piece:screen"},
+                        {"id": "piece-dir-idea", "section": "system", "kind": "content", "headline": "Piece 2 (Idea): Isolating Directions", "sub": "Missing method.", "beat": "piece:dir:idea"},
+                    ])
+                    sl_2p_order = dict(sl_2p_ok, slides=[
+                        sl_2p_ok["slides"][0],
+                        sl_2p_ok["slides"][1],
+                        {"id": "piece-dir-method", "section": "system", "kind": "content", "headline": "Piece 2 (Method): Patching", "sub": "Reversed.", "beat": "piece:dir:method"},
+                        {"id": "piece-dir-idea", "section": "system", "kind": "content", "headline": "Piece 2 (Idea): Directions", "sub": "Reversed.", "beat": "piece:dir:idea"},
+                        {"id": "piece-screen-idea", "section": "system", "kind": "content", "headline": "Piece 1 (Idea): Sites", "sub": "Split apart.", "beat": "piece:screen:idea"},
+                        {"id": "filler-mid", "section": "system", "kind": "content", "headline": "Extra Interlude", "sub": "Breaks pair."},
+                        {"id": "piece-screen-method", "section": "implementation", "kind": "content", "headline": "Piece 1 (Method): Sweep", "sub": "Wrong act.", "beat": "piece:screen:method"},
+                    ])
+                    p_col = " | ".join(H.piece_slides_problems(sl_2p_collapsed))
+                    p_ord = " | ".join(H.piece_slides_problems(sl_2p_order))
+                    l_2p_bad = H.lint_deck(d_2p_ok, storyline=sl_2p_collapsed)
+                    check(chk_2p_ok["ok"] and not chk_2p_ok["errors"] and not chk_2p_ok["warnings"]
+                          and not l_2p_ok["failures"]
+                          and SLL.find_numbers("Piece 1 hands off to Piece 2 and Piece 3.") == []
+                          and "only 1 slide" in p_col and "missing its method/implementation slide" in p_col
+                          and "before its idea slide" in p_ord and "consecutive" in p_ord
+                          and 'section "system"' in p_ord and "pipeline order" in p_ord
+                          and any(w["check"] == "structure" and "only 1 slide" in w["detail"] for w in l_2p_bad["failures"]),
+                          f"2-slides-per-piece validation passes valid idea+method pairs and blocks collapsed/missing/misordered/wrong-act pieces ({chk_2p_ok}, {l_2p_ok['failures']}, {p_col}, {p_ord})")
+                    # Opening slides check: Slide 1 cover = scientific objective title, Slide 2 = Scientific Objectives summary,
+                    # and slides/inputs.md surfaces research/OBJECTIVE.md near the top.
+                    sl_obj_missing = dict(sl_2p_ok, slides=[sl_2p_ok["slides"][0], *sl_2p_ok["slides"][2:]])
+                    sl_obj_leaky = dict(sl_2p_ok, slides=[
+                        {"id": "cover", "section": "system", "kind": "cover", "headline": "M5 Reaches 94% on Verb Agreement", "sub": "Results.", "beat": "system:cover", "evidence": ["result:exp-1"]},
+                        {"id": "objective", "section": "system", "kind": "content", "headline": "Scientific Objectives", "sub": "Goal.", "beat": "system:objective", "evidence": ["claim:c-good"]},
+                        *sl_2p_ok["slides"][2:],
+                    ])
+                    oe_miss, ow_miss = H.objective_opening_problems(sl_obj_missing)
+                    oe_leak, ow_leak = H.objective_opening_problems(sl_obj_leaky)
+                    l_obj_miss = H.lint_deck(d_2p_ok, storyline=sl_obj_missing)
+                    inp_path = H.build_inputs(st_repo, 0.0)
+                    inp_txt = inp_path.read_text() if inp_path else ""
+                    check(any('beat "system:objective"' in e for e in oe_miss) and not ow_miss
+                          and not oe_leak
+                          and any("milestone or numeric result" in w for w in ow_leak)
+                          and any("Slide 2" in w and "scientific objectives" in w for w in ow_leak)
+                          and any(w["check"] == "structure" and 'beat "system:objective"' in w["detail"] for w in l_obj_miss["failures"])
+                          and "## The scientific objective (from research/OBJECTIVE.md)" in inp_txt
+                          and inp_txt.index("## The scientific objective") < inp_txt.index("## What changed since the last version"),
+                          f"Slides 1–2 scientific-objective checks enforce Slide 2 objective summary, warn on result-heavy openings, and place OBJECTIVE.md at top of inputs.md ({oe_miss}, {ow_leak})")
                     (st_repo / "research" / "claims.jsonl").write_text(
                         json.dumps({"id": "c-good", "milestone": "M1", "statement": "X reaches 90% on 50k held-out pairs.", "status": "supported",
                                     "evidence": [{"source": "exp-1", "shows": "0.90 accuracy across 50k pairs"}], "history": []}) + "\n"

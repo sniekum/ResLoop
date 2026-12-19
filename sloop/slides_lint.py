@@ -66,7 +66,7 @@ _DATE_RE = re.compile(
 )
 # Numbers that only name a part of the deck or the project ("Step 2", "Milestone 6", "Criteria 1–3") aren't data.
 _LABEL_RE = re.compile(
-    r"\b(?:steps?|milestones?|criteri(?:on|a)|phases?|parts?|pivots?|options?|versions?|slides?|teams?|stages?|"
+    r"\b(?:steps?|pieces?|milestones?|criteri(?:on|a)|phases?|parts?|pivots?|options?|versions?|slides?|teams?|stages?|"
     r"rounds?|figures?|fig\.|tables?|sections?|chapters?|levels?|layers?|gates?|pools?|ranks?)\s+\d+"
     r"(?:\s*(?:[–—-]|to|and|&)\s*\d+)?\b",
     re.I,
@@ -589,7 +589,7 @@ def lint_deck(
     """Checks on a deck, with severity (`fail` vs `warn`) and counts:
     `{"v": 2, "counts": {...}, "failures": [...], "warnings": [...], "total": N}`
     (`warnings` holds all items sorted failures-first for backward compatibility; `failures` holds blocking items)."""
-    from .slides_story import concept_order_problems, trace_numbers
+    from .slides_story import concept_order_problems, objective_opening_problems, piece_slides_problems, trace_numbers
 
     rules = load_lint_rules()
     w_low, w_high, w_cap = rules["words_low"], rules["words_high"], rules["words_cap"]
@@ -693,6 +693,13 @@ def lint_deck(
                 add(None, "structure", f"Slide id(s) from storyline.json missing in HTML: {_ex(missing, 4)}.", "fail")
         for prob in concept_order_problems(storyline):
             add(None, "teaching", prob, "fail")
+        obj_errs, obj_warns = objective_opening_problems(storyline)
+        for prob in obj_errs:
+            add(None, "structure", prob, "fail")
+        for prob in obj_warns:
+            add(None, "structure", prob, "warn")
+        for prob in piece_slides_problems(storyline):
+            add(None, "structure", prob, "fail")
 
     # Phase 3 checks: undefined terms, untraced numbers, status firmness, filler/AI tells
     items.extend(_find_undefined_terms(slides, rules, glossary=glossary, storyline=storyline, story_text=story_text,

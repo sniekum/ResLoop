@@ -12,12 +12,12 @@ You are reading an Overview Slides deck as a smart researcher from an adjacent f
 **Do NOT read, search, create, modify, or delete any files.** Answer STRICTLY from the deck text pasted below. If the deck does not clearly answer a question, write `"can't tell"` — do NOT guess or fill in from general knowledge.
 
 ### Step 1 — Title & flow check
-Read ONLY the numbered list of slide titles first (before reading slide bodies). In 2–3 plain sentences, write the story you infer from the titles alone, and note any titles that feel clunky, overly long, unintuitive, or disconnected from their neighbors.
+Read ONLY the numbered list of slide titles first (before reading slide bodies). In 2–3 plain sentences, write the story you infer from the titles alone, and note whether Slide 1's title cleanly frames the project's overarching scientific objective (rather than an overly specific implementation detail or result) and whether any titles feel clunky, overly long, unintuitive, or disconnected from their neighbors.
 
 ### Step 2 — Newcomer probes (answer strictly from the deck text below)
-1. What is the high-level idea and motivation, and why don't obvious approaches work?
+1. From Slide 1 and Slide 2, what are the project's overarching scientific objectives, why do they matter, why don't obvious approaches work, and what counts as scientific proof?
 2. What are the main technical pieces of the overall system, and how do they connect from input to output?
-3. How does each technical piece actually work (at a medium technical level — definitions, operation, pass/fail bar, and running example)?
+3. For each technical piece, what is (a) the conceptual idea and role of the piece, AND (b) how is it (or will it be) implemented algorithmically (concrete method steps, inputs/outputs, pass/fail bar, and running example)?
 4. How do the project's milestones (in chronological order) connect to those technical pieces?
 5. Which experiments are already **completed**, what were their key numbers/results, and what is the interpretation (including what failed or surprised the team)?
 6. Which experiments are **planned / not yet run**, and what will they test?
@@ -30,7 +30,7 @@ Read ONLY the numbered list of slide titles first (before reading slide bodies).
 4. What decision (if any) is coming up for me?
 
 ### Step 4 — Where you got stuck
-List any slides where the flow jumped abruptly (feeling like unconnected ideas), where a title was weird/clunky/verbose, where completed vs. planned experiments were blurred together, where a technical piece was too sparse to genuinely understand, or where a term was used without definition.
+List any slides where Slide 1's title or Slide 2 jumped into narrow implementation details or experimental results instead of summarizing the scientific objectives, where the flow jumped abruptly (feeling like unconnected ideas), where a title was weird/clunky/verbose, where completed vs. planned experiments were blurred together, where a technical piece lacked either its conceptual idea or a concrete technical explanation of how it is (or will be) implemented, or where a term was used without definition.
 
 Reply with ONLY one fenced ```json block:
 ```json
@@ -60,14 +60,14 @@ Check the deck strictly against these five standards:
 2. **Pithy conceptual titles & smooth 3-act flow (`narrative`):**
    - Are titles **intuitive, pithy, and conceptual** (~3–9 words, zero semicolons, zero 15+ word mini-abstracts, zero `"Continued"` labels, zero engineering plumbing), with detailed verdicts/caveats cleanly placed in `<p class="sub">`?
    - Does the deck flow smoothly in the **3-act structure** (never a pile of unconnected slides):
-     1. **Conceptual System View (`system`):** motivation + full system overview + medium-depth walkthrough of each main technical piece and how pieces connect;
+     1. **Conceptual System View (`system`):** Slide 1 cover whose title summarizes the **overarching scientific objective** (from `OBJECTIVE.md`, never narrow implementation details or results) + Slide 2 summarizing the **project's scientific objectives** cleanly (core goal, scientific gap, proof bar, motivating examples — free of implementation details and results) + full system overview + **2 consecutive slides per named technical piece** in pipeline order (Slide 1 explaining the conceptual idea & role; Slide 2 explaining how the piece is or will be implemented at a level that conveys the actual method/algorithm);
      2. **Chronological Implementation View (`implementation`):** milestones in exact chronological order (`M1 → Mn`) connected to those system pieces, clearly differentiating **completed** experiment results & interpretations from **planned / not-yet-run** experiments;
      3. **Final System Status Board (`status`):** returning directly to Act 1's exact named system pieces to show each piece's completion status, connected milestones, and what remains?
 3. **Accuracy & candor against the record:** Do headline numbers, baselines/targets, milestone statuses (`done` / `active` / `planned` / `blocked`), claim statuses (`supported` / `proposed` / `contested` / `refuted`), caveats, and completed-vs-planned boundaries match `research/` and `.herdr-loop/results.jsonl` faithfully?
 4. **Both plain-language failures:**
    - **Untranslated:** unexplained jargon, coined hyphenated shorthand, or internal IDs left in so a reader takes away nothing.
-   - **Hollowed out or too sparse:** technical pieces reduced to vague slogans without definitions, inputs/outputs, or pass/fail criteria, or milestone results reported without interpretation.
-5. **Visual clarity, 1280×720 fit & researcher requests:** Respect the automatic checks below (don't recount; judge what matters to a reader). Conceptual System slides are expected to carry structured medium-depth detail (~90–220 words) so each technical piece is genuinely intelligible. Flag overcrowding when a slide actually feels cramped or overflows 1280×720, and flag disconnected/duplicate/plumbing slides just as seriously. If the researcher requested a specific change, verify the deck fulfilled it.
+   - **Hollowed out or too sparse:** technical pieces collapsed into a single vague slide or reduced to slogans without explaining both the conceptual idea and the actual method/algorithm (steps, inputs/outputs, measured-vs-fitted boundaries, pass/fail criteria, and built-vs-planned clarity), or milestone results reported without interpretation.
+5. **Visual clarity, 1280×720 fit & researcher requests:** Respect the automatic checks below (don't recount; judge what matters to a reader). Conceptual System slides are expected to carry structured detail (~65–220 words, cap 270) so each piece's Idea slide gives clear intuition and its Method/Implementation slide gives a reasonable technical understanding of the algorithm. Flag overcrowding when a slide actually feels cramped or overflows 1280×720, and flag disconnected/duplicate/plumbing slides just as seriously. If the researcher requested a specific change, verify the deck fulfilled it.
 
 Reply with ONLY one fenced ```json block:
 ```json
@@ -86,4 +86,4 @@ Reply with ONLY one fenced ```json block:
   ]
 }
 ```
-Set `pass: false` if `probes < 4`, `clarity < 4`, `narrative < 4`, `accurate: false`, any cold-read answer is dangerously wrong, titles are verbose/clunky mini-abstracts, completed vs. planned experiments are blurred, or the 3-act flow / final system status board is missing (`issues` may be `[]` when `pass: true`).
+Set `pass: false` if `probes < 4`, `clarity < 4`, `narrative < 4`, `accurate: false`, any cold-read answer is dangerously wrong, Slide 1's title or Slide 2 focuses on narrow implementation details or experimental results instead of summarizing the project's scientific objectives, titles are verbose/clunky mini-abstracts, any outlined piece is missing its 2-slide Idea + Method/Implementation pair or leaves the algorithm too vague to understand, completed vs. planned experiments are blurred, or the 3-act flow / final system status board is missing (`issues` may be `[]` when `pass: true`).

@@ -12,11 +12,11 @@ Before writing HTML, keep two small files in `.herdr-loop/slides/`:
 ### 2. The story contract (`slides/story.md`)
 Use these exact `##` headings so Sloop can check and display the contract:
 - `## Readers` — Two readers: the operator (checking in between other work, needing what changed, what works, and what needs a call) and a newcomer from an adjacent field. List the 1–3 ideas the newcomer is assumed to know already.
-- `## The audience question` — One sentence naming the central research question or decision.
-- `## The main point` — One plain sentence saying where the project stands overall. Everything in the deck supports this sentence.
+- `## The audience question` — One sentence naming the central research question or overarching scientific objective (from `research/OBJECTIVE.md`).
+- `## The main point` — One plain sentence saying where the project stands overall across Acts 2–3. (Keep **Slide 1's cover title and Slide 2** focused on the project's *scientific objectives* — do NOT turn them into a spoiler of current results or implementation details.)
 - `## Key findings` — 3–5 findings (citing their finding ids like `` `finding-id` `` when present) that support the main point without overlapping. Each answers: "what has the project learned?"
 - `## The spine` — Name the 3–5 core technical pieces of the system (with short conceptual names reused throughout the deck) and trace the 3-act arc in six short lines:
-  - **Motivation:** the world the reader knows and why obvious approaches fail
+  - **Scientific objective:** the project's overarching scientific goal, why it matters, why obvious approaches fall short, and what counts as scientific proof (Slide 1 cover title & Slide 2 — zero implementation details or results)
   - **System idea:** the full system at a glance and its 3–5 connected technical pieces
   - **Early validation:** what early milestones established or revealed
   - **Crucial test / twist:** what real-world tests showed (completed results, surprises, or gaps)
@@ -47,7 +47,7 @@ Write valid JSON with these top-level keys:
     "kind": "cover | divider | content",
     "headline": "Pithy conceptual title (3–9 words, no semicolons)",
     "sub": "One clear sentence stating the takeaway, verdict, or bridge to the next slide",
-    "beat": "system:motivation | system:overview | piece:<piece-id> | impl:roadmap | impl:M1 | status:board | status:next",
+    "beat": "system:cover | system:objective | system:overview | piece:<piece-id>:idea | piece:<piece-id>:method | impl:roadmap | impl:M1 | status:board | status:next",
     "teaches": ["concept-id"],
     "uses": ["earlier-concept-id"],
     "evidence": ["finding:id", "claim:id", "result:id", "milestone:M1"],
@@ -58,16 +58,22 @@ Write valid JSON with these top-level keys:
 
 ### 4. Rules for a strong, smooth 3-act storyline
 - **Follow the 3-act structure in order — never a pile of unconnected slides:**
-  1. **Act 1 — Conceptual System (`system`):** Cover → high-level story & motivation (why obvious approaches fail, proof bar, running examples) → **Full System Overview** (whole system diagram naming the 3–5 pieces) → **1 slide per technical piece in pipeline order** at medium technical depth, showing how each piece's output feeds the next.
+  1. **Act 1 — Conceptual System (`system`):**
+     - **Slide 1 — Cover (`kind: "cover"`, `beat: "system:cover"`):** `headline` (3–9 words) MUST summarize the **overarching scientific objective** of the project (from `research/OBJECTIVE.md`) — broad, enduring, and conceptual. Never put a specific implementation detail, milestone ID, or experimental result in Slide 1's title!
+     - **Slide 2 — Scientific Objectives (`kind: "content"`, `beat: "system:objective"`):** A clean, self-contained summary of the **project's scientific objectives** from `research/OBJECTIVE.md` — the core research question, why it matters, why standard approaches fall short, what counts as scientific proof/success, and 1–2 motivating examples. Keep Slide 2 strictly at the scientific-objective level (NO implementation architecture, algorithm details, milestone lists, or experimental results!).
+     - **Full System Overview (`beat: "system:overview"`):** Whole system diagram naming the 3–5 pieces and showing how they connect.
+     - **2 consecutive slides per technical piece in pipeline order**:
+       - **Slide 1 — Idea (`beat: "piece:<piece-id>:idea"`):** explains the conceptual idea of the piece — what problem it solves, intuition, core definitions, what comes in and what goes out to the next piece, and high-level pass/fail criteria.
+       - **Slide 2 — Implementation / Method (`beat: "piece:<piece-id>:method"`):** explains how the piece is (or will be) implemented at a level that gives a reasonable technical understanding of the method/algorithm — concrete algorithmic steps or mathematical formulation, measured vs. fitted vs. predicted quantities, quantitative pass/fail or stopping rules, and a worked running-example trace (clearly marked as planned/proposed if not yet built).
   2. **Act 2 — Chronological Implementation (`implementation`):** Section divider → **Milestone Map (`M1..Mn` in order)** linking each milestone to the Act 1 technical piece(s) it builds/tests → **Milestone-by-milestone walkthrough in exact chronological order (`M1 → M2 → … → Mn`)**, clearly separating **completed** experiment results & interpretations from **planned** experiments that are not done yet.
   3. **Act 3 — System Status (`status`):** Section divider → **Final System Status Board** returning directly to **Act 1's exact named technical pieces**, showing each piece's completion status, connected milestones, what works, and what remains (plus an optional **Decisions & Next Steps** slide only when human decisions are pending).
   4. **Optional Appendix (`appendix`):** Only for secondary scorecards, equations, or diagnostic deep-dives that would interrupt the main flow.
 - **Write intuitive, pithy, conceptual titles (3–9 words; never > 15 words):**
-  - Good titles name the concept or sharp takeaway cleanly — e.g., *"Why Importance Scores Aren't Enough"*, *"The Four-Piece Discovery System"*, *"Piece 2: Isolating Causal Directions"*, *"M5: Verb Agreement Passes, Greater-Than Declines"*, *"M6 (Planned): Locked Six-Task Pilot"*, *"System Status: What Works and What Remains"*.
+  - Good titles name the concept or method cleanly — e.g., *"Discovering Causal Circuits in Language Models"* (Slide 1 cover — overarching scientific objective), *"Scientific Objectives: Verifiable Mechanistic Explanations"* (Slide 2 — scientific goals & proof bar), *"The Four-Piece Discovery System"*, *"Piece 2 (Idea): Isolating Causal Directions"*, *"Piece 2 (Method): Fitting Low-Rank Patching Vectors"*, *"Piece 4 (Method, Planned): Held-Out Stress Test"*, *"M5: Verb Agreement Passes, Greater-Than Declines"*, *"M6 (Planned): Locked Six-Task Pilot"*, *"System Status: What Works and What Remains"*.
   - Put the detailed verdict, caveat, or qualification in `"sub"` (the `<p class="sub">` subtitle), NEVER crammed into the title!
-  - **Ban** 15+ word mini-abstract titles, semicolons (`;`) in titles, `"Step 4, Continued"` / `"Part 2"` titles, and engineering-plumbing slides.
-- **Smooth transitions from slide to slide:** Every slide should flow naturally from the previous one — Act 1 walks the pipeline in order; Act 2 walks milestones in exact chronological order (`M1 → Mn`); Act 3 closes the loop back to Act 1's exact system pieces. Reading `headline — sub` from Slide 1 to the end must read like one connected narrative with zero abrupt jumps or duplicate slides.
+  - **Ban** 15+ word mini-abstract titles, semicolons (`;`) in titles, `"Step 4, Continued"` / `"Part 2"` titles (give each piece's Idea and Method slides distinct conceptual/methodological titles!), narrow result/implementation titles on Slide 1's cover, and engineering-plumbing slides.
+- **Smooth transitions from slide to slide:** Every slide should flow naturally from the previous one — Act 1 opens with the scientific objective (Slide 1 cover title & Slide 2 objectives summary) before introducing the system overview and walking each piece's Idea → Method pair in pipeline order; Act 2 walks milestones in exact chronological order (`M1 → Mn`); Act 3 closes the loop back to Act 1's exact system pieces. Reading `headline — sub` from Slide 1 to the end must read like one connected narrative with zero abrupt jumps or duplicate slides.
 - **Clearly differentiate Completed vs. Planned experiments:** Never mix planned runs or forecasts with measured results. Label unrun experiments explicitly as **Planned · Not Yet Run** and state what they will test and what counts as pass/fail.
-- **Keep slide ids stable** across updates (e.g., `piece-directions`, `ms-m1-m2`, `ms-m5`, `status-board`) so Sloop can track belief changes cleanly.
+- **Keep slide ids stable** across updates (e.g., `cover`, `objective`, `system-overview`, `piece-directions-idea`, `piece-directions-method`, `ms-m1-m2`, `ms-m5`, `status-board`) so Sloop can track belief changes cleanly.
 - **Respect claim status firmness** (especially in `"sub"` and slide bodies): state `supported` claims directly; qualify `proposed` claims as early/unchecked; frame `contested` claims as open questions; cover `refuted`/`retracted` claims only under what failed and why.
 - **Avoid coined jargon:** follow the `Terms` decisions in `story.md`.

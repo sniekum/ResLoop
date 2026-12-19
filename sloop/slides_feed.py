@@ -323,10 +323,10 @@ HTML. Use the separate rendered previews when available to inspect the layout. A
 numbers, claim links and internal names, so don't recount; judge what the counts mean for a reader.
 
 Check the deck strictly against these four standards:
-1. **Pithy conceptual titles & smooth 3-act flow:** Are titles intuitive, pithy, and conceptual (3–9 words, zero semicolons, zero 15+ word mini-abstracts), with detailed takeaways in `<p class="sub">`? Does the deck flow smoothly through: (1) Conceptual System (`system`: motivation, full system overview, medium-depth technical pieces and how they connect), (2) Chronological Implementation (`implementation`: milestones `M1..Mn` in order clearly differentiating completed results & interpretations from planned / not-yet-run experiments), and (3) Final System Status Board (`status`: returning to Act 1's exact system pieces with completion status, linked milestones, and what remains)?
+1. **Pithy conceptual titles & smooth 3-act flow:** Are titles intuitive, pithy, and conceptual (3–9 words, zero semicolons, zero 15+ word mini-abstracts), with detailed takeaways in `<p class="sub">`? Does Slide 1's cover title summarize the project's overarching scientific objective (NOT narrow implementation details or results), and does Slide 2 summarize the project's scientific objectives cleanly (free of implementation/results)? Does the deck then flow smoothly through: (1) Conceptual System (`system`: full system overview and **2 consecutive slides per technical piece** — Slide 1 explaining the conceptual idea, Slide 2 explaining how it is or will be implemented algorithmically), (2) Chronological Implementation (`implementation`: milestones `M1..Mn` in order clearly differentiating completed results & interpretations from planned / not-yet-run experiments), and (3) Final System Status Board (`status`: returning to Act 1's exact system pieces with completion status, linked milestones, and what remains)?
 2. **Categories & transitions:** Does every slide carry a clear `data-section` (`system`, `implementation`, `status`, optional `appendix`), with section divider slides between acts?
 3. **Accuracy & candor against the record:** Do headline numbers, baselines/targets, milestone statuses, claim statuses, completed-vs-planned boundaries, and caveats match `research/` and `.herdr-loop/results.jsonl` faithfully?
-4. **Substance, plain language & 1280×720 fit:** No internal loop jargon (`t1`, `D003`, raw step/file IDs), no engineering-plumbing slides, no parenthetical stat dumps, no bare bullet walls, and clear medium-depth explanations on system piece slides (~65–220 words on Conceptual System, ~65–165 on Implementation/Status).
+4. **Substance, plain language & 1280×720 fit:** No internal loop jargon (`t1`, `D003`, raw step/file IDs), no engineering-plumbing slides, no parenthetical stat dumps, no bare bullet walls, and clear conceptual + algorithmic explanations across each piece's Idea and Method slides (~65–220 words on Conceptual System, ~65–165 on Implementation/Status).
 
 If the researcher requested a specific change, verify the deck actually fulfilled it.
 
@@ -1237,7 +1237,7 @@ def generate_slides(
         else:
             L.append("- Reuse the existing `story.md` unchanged (no ```story block needed).")
         L += [
-            "- A fenced ```storyline block containing valid JSON (`main_point`, `pieces`, `concepts`, `slides`) structured in the 3-act flow (`system`, `implementation`, `status`, optional `appendix`) with pithy 3–9 word conceptual headlines, detailed takeaways in `sub`, stable slide ids, acyclic taught-before-used concepts, and live finding/claim/result evidence.",
+            "- A fenced ```storyline block containing valid JSON (`main_point`, `pieces`, `concepts`, `slides`) structured in the 3-act flow (`system`, `implementation`, `status`, optional `appendix`) starting with Slide 1 Cover (title summarizing the overarching scientific objective from `OBJECTIVE.md`, NOT implementation/results) and Slide 2 Scientific Objectives (`beat: \"system:objective\"`, summarizing scientific goals & proof bar without implementation/results), followed by the system overview and **2 consecutive slides per outlined technical piece** (`piece:<id>:idea` followed by `piece:<id>:method`), pithy 3–9 word conceptual headlines, detailed takeaways in `sub`, stable slide ids, acyclic taught-before-used concepts, and live finding/claim/result evidence.",
             "- Do NOT output slide HTML yet.",
             "",
         ]
@@ -1290,7 +1290,7 @@ def generate_slides(
             L += [
                 "## Full regeneration requested",
                 "Build a fresh, cohesive slide deck from scratch from the current project record rather than patching old slides.",
-                "Follow the 3-act structure (`system`, `implementation`, `status`, optional `appendix`) with pithy 3–9 word conceptual titles, "
+                "Follow the 3-act structure (`system`, `implementation`, `status`, optional `appendix`) starting with Slide 1 Cover (overarching scientific objective title) and Slide 2 Scientific Objectives summary (from `OBJECTIVE.md`, free of implementation details and results), then the full system overview and **2 consecutive slides per outlined technical piece** (Slide 1: conceptual idea; Slide 2: how it is or will be implemented algorithmically), pithy 3–9 word conceptual titles, "
                 "`data-slide-id` matching `storyline.json`, and section divider slides between acts.",
                 "",
             ]

@@ -7,7 +7,7 @@
   the body, and a footer the app adds. The body's blocks stack cleanly from the top below the title bar.
 
   Required 3-Act Slide Categories (data-section attribute on EVERY <section class="slide">):
-    data-section="system"          Act 1 · Conceptual System (teal)          — story/motivation, full system, technical pieces
+    data-section="system"          Act 1 · Conceptual System (teal)          — story/motivation, full system, 2 slides per piece (idea + method)
     data-section="implementation"  Act 2 · Implementation & Milestones (sage) — milestones in chronological order (completed vs. planned)
     data-section="status"          Act 3 · System Status (amber)             — returns to Act 1 system pieces & completion status
     data-section="appendix"        Appendix (slate, optional)                — secondary scorecards, equations, deep dives
@@ -29,42 +29,42 @@
   Text helpers: small, muted, lead (a little larger), center, mono. Lists are <ul> and <ol>.
 -->
 
-<!-- ACT 1 · COVER: pithy conceptual title (3–9 words), crisp subtitle, and a 3-act roadmap. -->
+<!-- ACT 1 · SLIDE 1 COVER: title MUST summarize the overarching scientific objective (from OBJECTIVE.md) — NO specific implementation details or results. -->
 <section class="slide cover" data-section="system" data-slide-id="cover">
   <div class="band">
     <p class="kicker">Research briefing · December 18, 2026</p>
-    <h1>Do Small Language Models Learn to Count?</h1>
-    <p class="sub">An automated discovery system for finding and stress-testing internal counting circuits</p>
+    <h1>Discovering Verifiable Circuits in Language Models</h1>
+    <p class="sub">Scientific objective: determine whether neural networks implement behaviors via compact, causally manipulable internal variables</p>
   </div>
   <h3>Roadmap of this briefing</h3>
   <div class="cols">
-    <div class="box teal fill"><h3>1. Conceptual System</h3><p class="small">Motivation, the full 4-piece system architecture, and how each piece works and connects.</p></div>
+    <div class="box teal fill"><h3>1. Conceptual System</h3><p class="small">Scientific objectives, the full 4-piece discovery system, and each piece's idea and algorithmic method.</p></div>
     <div class="box sage fill"><h3>2. Implementation &amp; Milestones</h3><p class="small">Milestones M1–M3 in chronological order: completed results, interpretations, and planned tests.</p></div>
     <div class="box amber fill"><h3>3. System Status Board</h3><p class="small">Returning to the 4 system pieces to see what is validated today and what remains.</p></div>
   </div>
 </section>
 
-<!-- ACT 1 · MOTIVATION & PROOF BAR: short conceptual title; concrete takeaway in <p class="sub">. -->
-<section class="slide" data-section="system" data-slide-id="motivation">
-  <h2>Why Accuracy Alone Is Not Enough</h2>
-  <p class="sub">A model can count right on 98% of strings without storing a real, manipulable counting variable</p>
+<!-- ACT 1 · SLIDE 2 SCIENTIFIC OBJECTIVES: pure summary of research/OBJECTIVE.md (goal, gap, proof bar, motivating example) — NO implementation details or results. -->
+<section class="slide" data-section="system" data-slide-id="objective">
+  <h2>Scientific Objectives &amp; Proof Bar</h2>
+  <p class="sub">Goal: move beyond post-hoc explanations toward falsifiable, predictive accounts of internal neural computation</p>
   <div class="cols">
     <div class="card navy">
-      <h3>What accuracy tells us</h3>
+      <h3>Core scientific goal &amp; gap</h3>
       <ul>
-        <li><strong>The behavior exists:</strong> the model outputs the right count on 98% of test strings.</li>
-        <li><strong>Not the mechanism:</strong> memorizing common lengths or surface cues scores nearly as well.</li>
+        <li><strong>Overarching objective:</strong> test whether an automated scientific pipeline can uncover true internal algorithms inside trained language models — and cleanly decline when none exists.</li>
+        <li><strong>Why standard methods fall short:</strong> high task accuracy or correlational importance scores cannot distinguish genuine internal variables from surface heuristics or post-hoc stories.</li>
       </ul>
     </div>
     <div class="card teal">
-      <h3>What our proof bar demands</h3>
+      <h3>What counts as scientific proof</h3>
       <ul>
-        <li><strong>A named variable:</strong> a running count stored in specific directions we can isolate.</li>
-        <li><strong>Causal prediction:</strong> swapping that variable across prompts shifts unseen outputs as predicted.</li>
+        <li><strong>Causal isolation:</strong> identify a compact internal representation whose manipulation predictably changes model behavior.</li>
+        <li><strong>Out-of-sample prediction:</strong> the discovered explanation must forecast intervention outcomes on unseen inputs and tasks — not just fit development data.</li>
       </ul>
     </div>
   </div>
-  <div class="callout"><span class="pill plum">Running example</span>On <em>“a a b a → 3”</em> vs. <em>“a b b b → 1”</em>, swapping only the stored count directions from the second string into the first must turn the model's answer from 3 into 1.</div>
+  <div class="callout"><span class="pill plum">Motivating example</span>On counting prompts like <em>“a a b a → 3”</em> vs. <em>“a b b b → 1”</em>, a true mechanistic explanation must identify the stored count variable and predictably flip the output from 3 to 1 when swapped.</div>
 </section>
 
 <!-- ACT 1 · FULL SYSTEM OVERVIEW: name the 3–5 main technical pieces cleanly; reuse these exact names in Acts 2 and 3. -->
@@ -80,30 +80,55 @@
   <p class="note"><b>How the pieces connect:</b> each piece narrows the search for the next and can halt early if the data fails its bar, preventing post-hoc stories.</p>
 </section>
 
-<!-- ACT 1 · TECHNICAL PIECE WALKTHROUGH: medium technical depth with .steps strip, definitions, mechanism, pass/fail, and running example. -->
-<section class="slide" data-section="system" data-slide-id="piece-directions">
-  <h2>Piece 2: Isolating Causal Directions</h2>
-  <p class="sub">Finds the smallest set of linear patterns inside the screened layer that transfers the full count effect</p>
+<!-- ACT 1 · TECHNICAL PIECE (2 CONSECUTIVE SLIDES PER PIECE): Slide 1 = Idea & Role; Slide 2 = Method / Implementation. -->
+<!-- PIECE SLIDE 1 (IDEA): conceptual motivation, definitions, input/output role, and intuition on the running example. -->
+<section class="slide" data-section="system" data-slide-id="piece-directions-idea">
+  <h2>Piece 2 (Idea): Isolating Causal Directions</h2>
+  <p class="sub">Instead of treating an entire layer as a black box, test whether a tiny linear subspace carries the whole count signal</p>
   <div class="steps"><span class="done">1. Site Screening</span><span class="now">2. Direction Finder</span><span>3. Rule Fitter</span><span>4. Held-Out Verifier</span></div>
   <div class="cols">
     <div class="card teal">
-      <h3>How it works (from Piece 1 → Piece 3)</h3>
-      <ol>
-        <li><strong>Input from Piece 1:</strong> activations from the screened layer on prompt pairs that differ only in their count of <em>a</em>'s.</li>
-        <li><strong>Direction definition:</strong> a fixed weighted pattern across the layer's neurons; projecting splits each activation into the part <em>along</em> the direction vs. the perpendicular remainder.</li>
-        <li><strong>Selective swap &amp; hand-off:</strong> copies only the coordinates along 1, 2, or 4 candidate directions into the base run, then passes the winning subspace to <strong>Piece 3 (Rule Fitter)</strong>.</li>
-      </ol>
+      <h3>Why this piece is needed</h3>
+      <p><strong>Site Screening (Piece 1)</strong> tells us <em>which</em> layer matters, not <em>what</em> inside its hundreds of neurons encodes the count.</p>
+      <p><strong>Key concept — linear direction:</strong> a fixed weighted pattern across a layer's neurons. Splitting an activation into the part <em>along</em> a few directions vs. the perpendicular remainder lets us test whether the count lives in a compact subspace.</p>
     </div>
-    <div class="card sage">
-      <h3>Pass / decline bar</h3>
+    <div class="card navy">
+      <h3>Role in the system (Piece 1 → Piece 3)</h3>
       <ul>
-        <li><strong>Carries the effect:</strong> swapping only those directions achieves at least <strong>90%</strong> of a full-layer swap's shift.</li>
-        <li><strong>Leaves remainder quiet:</strong> swapping only the perpendicular remainder moves outputs under <strong>10%</strong>.</li>
-        <li><strong>Decline rule:</strong> if no candidate set beats random directions of the same rank, stop and report no explanation.</li>
+        <li><strong>In from Piece 1:</strong> activations from the screened layer on paired prompts that differ only in their count of <em>a</em>'s.</li>
+        <li><strong>Core test:</strong> swapping only the candidate subspace must move the answer, while swapping the perpendicular remainder must leave it unchanged.</li>
+        <li><strong>Out to Piece 3:</strong> the minimal verified basis (or a clean decline if no compact subspace works).</li>
       </ul>
     </div>
   </div>
-  <div class="callout"><span class="pill plum">Running example</span>Copying just 2 directions from <em>“a b b b”</em> (count 1) into <em>“a a b a”</em> (count 3) flips the output from 3 to 1; copying every other coordinate leaves the output at 3.</div>
+  <div class="callout"><span class="pill plum">Running example</span>If the count lives on 2 directions, copying just those 2 coordinates from <em>“a b b b”</em> (1) into <em>“a a b a”</em> (3) should flip the answer from 3 to 1 while copying everything else leaves it at 3.</div>
+</section>
+
+<!-- PIECE SLIDE 2 (METHOD / IMPLEMENTATION): concrete algorithmic steps, math/objective, controls, pass/fail, and worked trace.
+     If a piece is not yet built, tag it cleanly with <span class="chip planned">Planned implementation</span> and explain the planned algorithm. -->
+<section class="slide" data-section="system" data-slide-id="piece-directions-method">
+  <h2>Piece 2 (Method): Low-Rank Orthogonal Patching</h2>
+  <p class="sub">Implemented via rotated subspace optimization on training pairs, verified against random subspace controls on held-out pairs</p>
+  <div class="steps"><span class="done">1. Site Screening</span><span class="now">2. Direction Finder</span><span>3. Rule Fitter</span><span>4. Held-Out Verifier</span></div>
+  <div class="cols">
+    <div class="card teal">
+      <h3>Algorithm (measured → fitted → tested)</h3>
+      <ol>
+        <li><strong>Collect paired activations (measured):</strong> run base prompt $x$ and source prompt $x'$ through the screened layer to get vectors $h, h' \in \mathbb{R}^d$.</li>
+        <li><strong>Fit orthonormal basis $Q \in \mathbb{R}^{d \times r}$ (fitted):</strong> for candidate ranks $r \in \{1, 2, 4\}$, replace only the subspace projection $h_{\text{patch}} = h + Q Q^\top (h' - h)$ and optimize $Q$ via gradient descent to minimize cross-entropy toward $x'$'s answer.</li>
+        <li><strong>Verify complement &amp; pick smallest rank (tested):</strong> evaluate both $Q$ and its perpendicular complement $I - Q Q^\top$ on held-out pairs, selecting the smallest $r$ that passes.</li>
+      </ol>
+    </div>
+    <div class="card sage">
+      <h3>Quantitative pass / decline bar</h3>
+      <ul>
+        <li><strong>Sufficiency:</strong> patching $Q$ alone recovers at least <strong>90%</strong> of a full-layer swap's logit shift on held-out pairs.</li>
+        <li><strong>Complement quiet:</strong> patching only $(I - Q Q^\top)$ shifts outputs by under <strong>10%</strong>.</li>
+        <li><strong>Control &amp; decline:</strong> must beat random orthonormal bases of rank $r$; otherwise halt and decline rather than pass noise to Piece 3.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="callout"><span class="pill plum">Worked trace</span>On <em>“a a b a”</em> vs. <em>“a b b b”</em>, rank $r=1$ recovers 58% (fails); rank $r=2$ recovers 94% with 4% complement leakage, so $Q \in \mathbb{R}^{d \times 2}$ is passed to <strong>Piece 3 (Rule Fitter)</strong>.</div>
 </section>
 
 <!-- ACT 2 · SECTION DIVIDER: signals transition from Conceptual System to Chronological Implementation. -->

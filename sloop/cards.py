@@ -613,8 +613,11 @@ class CardsMixin:
              if story_needed else
              f"1. Keep `{R(sf)}` unchanged ({story_reason or 'story inputs unchanged'})."),
             f"2. Write the complete headlines-only outline to `{R(slf)}` as valid JSON (`main_point`, `pieces`, `concepts`, `slides`) "
-            "following the 3-act flow (`system`, `implementation`, `status`, optional `appendix`) with pithy 3–9 word conceptual titles "
-            "(detailed takeaways in `sub`), acyclic taught-before-used concepts, live finding/claim/result evidence, and every key finding covered.",
+            "following the 3-act flow (`system`, `implementation`, `status`, optional `appendix`) starting with **Slide 1 Cover** "
+            "(title summarizing the project's overarching scientific objective from `OBJECTIVE.md`, NOT implementation/results) and "
+            "**Slide 2 Scientific Objectives** (`beat: \"system:objective\"`, summarizing scientific goals & proof bar without implementation/results), "
+            "followed by the system overview and **2 consecutive slides per outlined technical piece** (`piece:<id>:idea` then `piece:<id>:method`), "
+            "pithy 3–9 word conceptual titles (detailed takeaways in `sub`), acyclic taught-before-used concepts, live finding/claim/result evidence, and every key finding covered.",
             "3. Change nothing else yet (don't write `deck.html`, don't touch the record or code, and don't commit).",
             "",
         ]
@@ -700,7 +703,10 @@ class CardsMixin:
               "data-section=\"...\" data-slide-id=\"...\">` elements, one per slide, not a whole page: no `<html>`, `<head>` or `<style>`.",
               *story_fmt,
               "- **Required 3-act slide categories (`data-section`):** put `data-section=\"system\"` (Act 1: Conceptual System — "
-              "motivation, full system overview, and medium-depth technical pieces), `data-section=\"implementation\"` (Act 2: "
+              "Slide 1 cover whose title summarizes the overarching scientific objective from `OBJECTIVE.md`, Slide 2 summarizing the "
+              "project's scientific objectives without implementation details or results, full system overview, and 2 consecutive slides "
+              "per technical piece: Slide 1 for the conceptual idea, Slide 2 for how it is or will be implemented at a level that conveys "
+              "the actual method/algorithm), `data-section=\"implementation\"` (Act 2: "
               "Implementation & Milestones — milestones M1..Mn in chronological order, clearly differentiating completed results "
               "and interpretations from planned experiments not yet run), `data-section=\"status\"` (Act 3: System Status — "
               "returning directly to Act 1's technical pieces with completion status, linked milestones, and what remains), or "
