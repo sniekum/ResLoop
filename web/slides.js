@@ -240,12 +240,6 @@ function renderSlides() {
     ? `Version ${cur.v}, ${slWhen(cur.t)}${cur.reasons && cur.reasons.length ? ", after " + cur.reasons.join(", ") : ""}${anyBusy ? " · updating…" : ""}`
     : anyBusy ? (loopQueued && !saBusy && !loopBusy ? "Update queued…" : "Generating slides…") : "";
   const curRev = cur && cur.review;
-  const revFlagTip = curRev && curRev.pass === false
-    ? [curRev.summary, ...(curRev.issues || []).map(x => `${x.slide}: ${x.problem}`)].filter(Boolean).join(" · ")
-    : "";
-  const revFlagChip = !SNAP && curRev && curRev.pass === false
-    ? `<span class="pl-doubt" tabindex="0" data-tip="${esc(revFlagTip || "The slides reviewer flagged remaining issues.")}" data-tip-title="Slides reviewer note">Deck flagged</span>`
-    : "";
   const viewToggle = n ? `<div class="sl-view-toggle" role="group" aria-label="View mode">
       <button type="button" data-slview="slides" aria-pressed="${slViewMode === "slides" ? "true" : "false"}">Slides</button>
       <button type="button" data-slview="storyline" aria-pressed="${slViewMode === "storyline" ? "true" : "false"}">Storyline</button>
@@ -253,7 +247,7 @@ function renderSlides() {
   const tools = `<div class="sltool">
       <select id="sl-ver" aria-label="Version"><option value="0">Latest</option>${SL.versions.map(x => `<option value="${x.v}"${x.v === slVer ? " selected" : ""}>Version ${x.v}, ${esc(slWhen(x.t))}</option>`).join("")}</select>
       ${viewToggle}
-      <span class="hint grow">${esc(status)}${revFlagChip ? " " + revFlagChip : ""}</span>
+      <span class="hint grow">${esc(status)}</span>
       ${slViewMode === "slides" && canCompare ? `<button data-slcmp class="${slCompare ? "primary" : ""}">${slCompare ? "Hide diff" : `Compare with v${SL.v - 1}`}</button>` : ""}
       ${n ? `<button data-ask="slide" data-askid="${slIdx}">Ask Advisor</button><button data-slexport>Export HTML</button><button data-slprint>Print / PDF</button>` : ""}</div>`;
   const autoLbl = SL.model_default ? `Default (${SL.model_default})` : "Default";
