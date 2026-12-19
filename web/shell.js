@@ -258,6 +258,11 @@ const ROLE_MODEL_META = {
 };
 const SETTING_META = {
   MAX_TEAMS: ["Max parallel teams", "1–8 workstreams running in parallel worktrees"],
+  SWARM_ALLOW_SUGGESTIONS: ["Planner may suggest swarms", "Let the planner propose a swarm via Requests when stuck or at a fork (never auto-launches without your approval)"],
+  SWARM_MAX_EXPLORERS: ["Max explorers per swarm", "2–6 isolated parallel explorers exploring distinct approaches inside a team"],
+  SWARM_MAX_ROUNDS: ["Max swarm rounds", "1–4 exploration rounds before forced convergence on a winner or clean stop"],
+  SWARM_EXPLORER_MODELS: ["Explorer models", "Round-robin across your installed frontier CLIs (recommended) or use Coder on every explorer"],
+  SWARM_MAX_LOCAL_HEAVY: ["Max concurrent heavy local runs", "Queue heavy local GPU/RAM runs (0 = unlimited); coding, lightweight checks, and external/Unity jobs stay parallel"],
   CHECKPOINT_EVERY: ["Steps per checkpoint", "Steps per team between scheduled checkpoints"],
   TRIGGER_SINGLE_REVIEWER_CHANGES: ["Single-reviewer churn trigger", "Consecutive CHANGES from one reviewer before calling an early checkpoint"],
   PLANNER_RESET_EVERY: ["Planner context refresh (checkpoints)", "Soft-compact the planner every N checkpoints and hard-reset every 2×N (0 = rely on CLI auto-compaction)"],
@@ -303,10 +308,9 @@ async function openSettings() {
   const pfNote = !pf.ok && pf.message
     ? `<span class="err" style="display:block;font-size:12.5px;margin-top:4px">${esc(pf.message)}</span>`
     : (pf.fallback_note ? `<span class="hint" style="margin-top:2px">${esc(pf.fallback_note)}</span>` : "");
-  const roleSection = roleRows
-    ? `<div class="set-group-head"><h4>Loop agent models</h4><span class="hint">Shared across all teams. Leave on Default to use each CLI's own default model.</span>${pfNote}</div>${roleRows}<div class="set-group-head"><h4>Loop &amp; automation</h4></div>`
-    : "";
-  const otherRows = Object.entries(r.values).filter(([k]) => !MODEL_SETTING_KEYS.has(k) && !ROLE_MODEL_SET.has(k)).map(([k, v]) => {
+  const SWARM_KEYS = ["SWARM_ALLOW_SUGGESTIONS", "SWARM_MAX_EXPLORERS", "SWARM_MAX_ROUNDS", "SWARM_EXPLORER_MODELS", "SWARM_MAX_LOCAL_HEAVY"];
+  const SWARM_SET = new Set(SWARM_KEYS);
+  const renderRow = ([k, v]) => {
     const [lbl, help] = SETTING_META[k] || [k, ""];
     if (choices[k]) {
       const opts = choices[k].map(c => `<option value="${esc(c.value)}"${c.value === v ? " selected" : ""}${c.ok === false && c.value !== v ? " disabled" : ""}>${esc(c.label)}</option>`).join("");
@@ -319,7 +323,15 @@ async function openSettings() {
       return `<label class="set-row"><span><strong>${esc(lbl)}</strong><span class="hint">${esc(help)}</span></span><input type="text" data-setk="${esc(k)}" data-settype="list" value="${esc(v.join(", "))}"></label>`;
     }
     return `<label class="set-row"><span><strong>${esc(lbl)}</strong><span class="hint">${esc(help)}</span></span><input type="number" data-setk="${esc(k)}" data-settype="int" value="${esc(v)}"></label>`;
-  }).join("");
+  };
+  const swarmRows = SWARM_KEYS.filter(k => k in r.values).map(k => renderRow([k, r.values[k]])).join("");
+  const swarmSection = swarmRows
+    ? `<div class="set-group-head"><h4>Swarm exploration</h4><span class="hint">Opt-in parallel exploration inside a team. Request one via Direct the Planner or approve a Planner suggestion.</span></div>${swarmRows}`
+    : "";
+  const roleSection = roleRows
+    ? `<div class="set-group-head"><h4>Loop agent models</h4><span class="hint">Shared across all teams. Leave on Default to use each CLI's own default model.</span>${pfNote}</div>${roleRows}${swarmSection}<div class="set-group-head"><h4>Loop &amp; automation</h4></div>`
+    : swarmSection;
+  const otherRows = Object.entries(r.values).filter(([k]) => !MODEL_SETTING_KEYS.has(k) && !ROLE_MODEL_SET.has(k) && !SWARM_SET.has(k)).map(renderRow).join("");
   body.innerHTML = roleSection + otherRows;
 }
 $("#settings-btn")?.addEventListener("click", openSettings);

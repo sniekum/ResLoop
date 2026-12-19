@@ -430,12 +430,10 @@ function vizSidebarHtml() {
   const list = items.map(it => {
     const sel = vzMode === "view" && vzSel === it.id;
     const sub = it.busy ? `${it.stage || "Generating…"}${it.pct ? ` (${it.pct}%)` : ""}`
-      : [it.milestone, it.kind === "explainer" ? "Explainer" : "", vzAge(it.updated_t)].filter(Boolean).join(" · ");
-    const warnDot = !it.busy && (it.integrity === "warning" || (it.warn_count || 0) > 0 || it.review_flagged)
-      ? `<span class="vz-warn-dot" title="${esc(it.review_flagged ? (it.review_summary || "Flagged by DataViz reviewer") : "Data comparability or provenance warning")}"></span>` : "";
+      : [it.milestone, it.kind === "explainer" ? "Explainer" : "", (it.error && !it.versions) ? "Failed" : "", vzAge(it.updated_t)].filter(Boolean).join(" · ");
     return `<button type="button" class="xi${sel ? " sel" : ""}" data-vz-sel="${esc(it.id)}">
       <span class="xt">${esc(it.title || "Untitled visual")}</span>
-      <span class="xs">${warnDot}${it.stale ? `<span class="wait-dot" title="Source data changed since this visual was built"></span>` : ""}${it.error && !it.versions ? `<span class="vz-err-dot" title="${esc(it.error)}"></span>` : ""}${esc(sub)}</span>
+      <span class="xs">${esc(sub)}</span>
     </button>`;
   }).join("");
   return `<nav class="xlist vz-list">

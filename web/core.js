@@ -529,15 +529,28 @@ function savedView(repo = SEL) {
   return VALID_VIEWS.has(v) ? v : "overview";
 }
 let VIEW = savedView(SEL);
-const nice = {coder: "Coder", bugs: "Bug reviewer", science: "Science reviewer", planner: "Planner", reporter: "Reporter"};
+const nice = {coder: "Coder", bugs: "Bug reviewer", science: "Science reviewer", planner: "Planner", reporter: "Reporter", explorer: "Explorer", synthesizer: "Synthesizer"};
 const kindName = {agy: "Antigravity", codex: "Codex", claude: "Claude Code"};
-const phaseText = {coder: "coding", review: "reviewing", wait: "waiting on a job"};
+const phaseText = {coder: "coding", review: "reviewing", wait: "waiting on a job", swarm: "swarm exploration"};
 function teamName(tid) {
   const s = String(tid || "").trim();
   const m = /^t(\d+)$/i.exec(s);
   return m ? `Team ${m[1]}` : s;
 }
-const agentTitle = (a) => a.team ? `${teamName(a.team)} · ${nice[a.role] || a.role}` : nice[a.role] || a.role;
+function swarmSlotName(slot) {
+  const s = String(slot || "").trim().toLowerCase();
+  if (s === "synth") return "Synthesizer";
+  const m = /^s(\d+)$/.exec(s);
+  return m ? `Explorer ${m[1]}` : (s || "Explorer");
+}
+const agentTitle = (a) => {
+  if (!a) return "";
+  if (a.role === "explorer" && a.team) {
+    const nm = swarmSlotName(a.swarm_slot || (a.label || "").split("-").slice(1).join("-"));
+    return `${teamName(a.team)} · ${nm}${a.approach ? ` (${a.approach})` : ""}`;
+  }
+  return a.team ? `${teamName(a.team)} · ${nice[a.role] || a.role}` : nice[a.role] || a.role;
+};
 
 function fmtProgElapsed(startedAt) {
   const s0 = Number(startedAt);

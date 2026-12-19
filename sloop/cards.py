@@ -127,10 +127,14 @@ class CardsMixin:
         'Orders add up: a new one never replaces an old one by itself. If the human changes an existing order, add the '
         'new one with "replaces": "O2"; if they drop one, cancel it.',
         '{"do": "cancel_order", "id": "O2"} · {"do": "set", "checkpoint_every": 8} · {"do": "restart", "agent": "..."}',
+        '{"do": "swarm", "team": "t1", "goal": "...", "explorers": 3, "max_rounds": 2, "approaches": ["Name A: charter", "Name B: charter"]}: '
+        'ONLY when the human explicitly asks for a swarm — runs K isolated parallel explorers inside a team, evaluated '
+        'side-by-side by its Bug & Science reviewers before converging on the best solution (approaches, explorers, max_rounds, '
+        'models="diverse_frontier"|"same", dev_eval, held_out are optional)',
     ]
 
     def header(self, a: Agent, title: str, fresh: bool) -> list:
-        ld = self.loop_dir(a.team)
+        ld = (a.cwd / cfg.LOOP) if a.role in ("explorer", "synthesizer") else self.loop_dir(a.team)
         lines = [f"# {title}", "",
                  f"_Task card from herdr_loop.py, {time.strftime('%Y-%m-%d %H:%M')}. You are the "
                  f"**{cfg.ROLE_TITLE[a.role]}**" + (f" of team {a.team}" if a.team else "") + " in an automated "
@@ -286,6 +290,10 @@ class CardsMixin:
                       f"{cfg.LOOP}/teams/{other} HEAD && git merge FETCH_HEAD`, resolve the conflicts so both teams' "
                       "changes keep working, run the tests, and commit the merge. Mention it in your report.", ""]
         t["integrate"] = []
+        sh = t.get("swarm_handoff")
+        if sh:
+            L += ["### Swarm convergence handoff", sh, ""]
+            t["swarm_handoff"] = None
         wr = t.get("wait_result")
         if wr:
             what = {"finished": "has finished",
@@ -468,7 +476,14 @@ class CardsMixin:
               "correctness and validity problems seriously, but don't adopt their caution on direction by default. "
               "Be ambitious, and steer the teams away from minutiae.",
               f"- {cap} The first workstream goes to team t1 (the main checkout). Keep a workstream's name to let its "
-              "team continue; drop it to end it. Parallelize only genuinely independent, substantial work.", ""]
+              "team continue; drop it to end it. Parallelize only genuinely independent, substantial work.",
+              *(["- **Swarm exploration (opt-in only):** Never start a swarm unprompted. If a team is stuck or at a "
+                 "genuine algorithmic fork where 2–" + str(cfg.SWARM_MAX_EXPLORERS) + " diverse parallel approaches to "
+                 "the *same* task would help, end with `PLAN: NEEDS_HUMAN` proposing a swarm (with concrete option cards "
+                 "listing the orthogonal approaches vs. continuing single-path). If the human explicitly approves a swarm "
+                 "for a workstream, add a `### Swarm` subsection under that workstream with `Explorers:`, `Eval:`, "
+                 "`Held-out:`, and bullet approaches (`- s1: <name> — <charter>`)."]
+                if (cfg.SWARM_ALLOW_SUGGESTIONS and self.can_parallel()) else []), ""]
         if k == 0 and rec and pw.get("needs_backfill"):
             L += ["### Backfill existing repository progress (starting checkpoint)",
                   "This folder already contains prior work. Make sure Sloop's structured views start accurate:",
@@ -758,3 +773,233 @@ class CardsMixin:
                   "", f"Write your reply to `{self.R(a, reply)}`. {self.reminder} Lead with the direct answer. "
                   "Then stop."]
         return "\n".join(L) + "\n"
+
+    # ── swarm task cards ──
+
+    def swarm_charter_card(self, tid: str, sw: dict, contract: Path, out: Path, fresh: bool) -> str:
+        """Phase 0: Planner designs the frozen dev eval contract, locked held-out boundary, and K orthogonal approaches."""
+        a = self.agents["planner"]
+        k = sw["max_explorers"]
+        L = self.header(a, f"Task card: PLANNER, Swarm {sw['id']} charter (team {tid})", fresh)
+        L += [
+            f"The human authorized a **{k}-explorer swarm** (`{sw['id']}`) inside team **{tid}** "
+            f"(workstream `{sw.get('workstream') or '-'}`, up to {sw['max_rounds']} round(s)).",
+            "",
+            f"**Swarm goal:** {sw.get('goal') or ''}",
+            "",
+            "## Inputs",
+            f"- Team {tid}'s directive: `{self.R(a, self.loop_dir(tid) / 'DIRECTIVE.md')}`",
+            f"- `{self.R(a, self.p.notebook)}` and `{cfg.RESULTS_FILE}`",
+            *self.record_lines(a),
+            "",
+            "## Do",
+            f"1. Write the frozen swarm contract to `{self.R(a, contract)}` with these exact sections:",
+            "   - `## Objective`: the concrete task every explorer is trying to solve.",
+            "   - `## Frozen dev evaluation`: the exact reproducible dev benchmark, test command, and acceptance bar all "
+            "explorers must use so candidates are strictly comparable.",
+            "   - `## Locked held-out boundary`: what held-out splits / confirmatory tests are strictly OFF-LIMITS during "
+            "swarm exploration (reserved for post-convergence confirmation on the single promoted winner).",
+            f"   - `## Approaches`: exactly **{k}** structurally distinct, non-overlapping approaches as `### s1: <short name>` … "
+            f"`### s{k}: <short name>` sections. Give each explorer a genuinely different algorithmic family, representation, "
+            "or mechanism — never duplicate approaches or cosmetic personas.",
+            "",
+        ]
+        L += self.write_block(a, out, "PLAN", [
+            f"`## For the human`: 2–3 plain lines naming the {k} approaches being explored and the frozen dev bar. {self.reminder}",
+        ])
+        return "\n".join(L) + "\n"
+
+    def swarm_explorer_card(self, tid: str, sw: dict, slot: str, out: Path, fresh: bool) -> str:
+        """Phase 1: Isolated explorer card for one slot in its own git worktree (zero cross-talk)."""
+        e = sw["explorers"][slot]
+        a = self.agents[e["agent_id"]]
+        rnd = sw["round"]
+        L = self.header(a, f"Task card: SWARM EXPLORER {slot} (team {tid}, {sw['id']} round {rnd}/{sw['max_rounds']})", fresh)
+        L += [
+            f"You are **Explorer `{slot}`** inside swarm `{sw['id']}` (round {rnd} of {sw['max_rounds']}) in an "
+            f"isolated git worktree on branch `{e['branch']}`.",
+            "",
+            f"## Your assigned approach: {e['approach']}",
+            e.get("charter") or e["approach"],
+            "",
+            "## Frozen contract & rules",
+            f"- Read `{self.R(a, a.cwd / cfg.LOOP / 'SWARM.md')}` for the shared objective, frozen dev evaluation, and locked held-out boundary.",
+            "- **Strict isolation (zero cross-talk):** Work ONLY in your own worktree. Never inspect or read sibling explorers' worktrees or branches.",
+            "- **Anti-p-hacking boundary:** Evaluate ONLY on the frozen dev benchmark/checks. NEVER inspect, tune on, or evaluate against locked held-out confirmatory data.",
+            "- **Honest negative evidence:** If your assigned approach proves infeasible or hits a structural wall, do not hack around the eval — document why clearly and end with `EXPLORER: ABANDONED`.",
+            self.heavy_lock_hint(tid, slot),
+            "- Commit your code cleanly to your branch with clear messages. If you run dev experiments, append JSON lines to "
+            f"`{cfg.RESULTS_FILE}` (they will be tagged with `{sw['id']}` / `{slot}` automatically).",
+            "",
+        ]
+        L += self.write_block(a, out, "EXPLORER", [
+            "`## Approach`: 1–3 concise sentences on what you implemented and why it fits your charter.",
+            "`## Dev evaluation`: exact command(s) run and observed dev metrics vs. the frozen bar (plus test pass/fail).",
+            "`## Trade-offs & limitations`: honest caveats, compute/runtime cost, failure cases, or remaining gaps.",
+            "`## Commits & key files`: commits and files changed.",
+            "If you launched a long external/cluster job (e.g. Unity/SLURM) that is still running, put `WAIT_FOR: file <done_marker>` just above `EXPLORER: WAITING`.",
+        ])
+        return "\n".join(L) + "\n"
+
+    def swarm_explorer_finish_card(self, tid: str, sw: dict, slot: str, out: Path, wait_res: str, wait_info: dict, fresh: bool) -> str:
+        """Follow-up card for an explorer after its external/cluster WAIT_FOR job finishes."""
+        e = sw["explorers"][slot]
+        a = self.agents[e["agent_id"]]
+        L = self.header(a, f"Task card: SWARM EXPLORER {slot} finish after job ({sw['id']})", fresh)
+        L += [
+            f"Your background/external job (`{wait_info.get('target', '')}`) ended with status: **{wait_res}**.",
+            "",
+            f"Inspect the job output, commit any final analysis/code updates on branch `{e['branch']}`, "
+            f"record dev metrics in `{cfg.RESULTS_FILE}`, and finalize `{self.R(a, out)}`.",
+            "",
+        ]
+        L += self.write_block(a, out, "EXPLORER", [
+            "`## Approach`, `## Dev evaluation`, `## Trade-offs & limitations`, `## Commits & key files`.",
+        ])
+        return "\n".join(L) + "\n"
+
+    def swarm_review_card(self, tid: str, sw: dict, role: str, out: Path, fresh: bool) -> str:
+        """Phase 2: Shared comparative review by the team's single Bug Reviewer or Science Reviewer."""
+        a = self.agent_of(tid, role)
+        rnd = sw["round"]
+        compare_path = self.repo / sw["compare_file"]
+        contract_path = self.repo / sw["contract_file"]
+        slots = sorted((sw.get("explorers") or {}).keys(), key=lambda s: int(re.sub(r"\D", "", s) or 0))
+        L = self.header(a, f"Task card: {cfg.ROLE_TITLE[role]} (team {tid}), Swarm {sw['id']} round {rnd} comparative review", fresh)
+        L += [
+            f"Team **{tid}** just completed **Swarm `{sw['id']}` round {rnd}/{sw['max_rounds']}** ({len(slots)} parallel explorers).",
+            "You are judging **all candidates side-by-side**. Review independently (do not read the other reviewer's swarm review, and do not edit code or commit).",
+            "",
+            "## Inputs",
+            f"- Frozen swarm contract: `{self.R(a, contract_path)}`",
+            f"- Comparative candidate packet (all {len(slots)} summaries, diff stats, and read-only worktree paths): `{self.R(a, compare_path)}`",
+            *self.record_lines(a),
+            "",
+            "## Your comparative lens",
+        ]
+        if role == "bugs":
+            L += [
+                *self.rule_lines("bugs"),
+                "- Audit **every** candidate's diff/code in its read-only worktree for bugs, broken tests, irreproducibility, or violations of the frozen eval / locked held-out boundary.",
+                "- Explicitly mark each slot **VALID** or **DISQUALIFIED** (with exact blocking bugs if disqualified).",
+                "- Format one concise summary bullet per slot like `- **s1**: VALID — <short engineering verdict>` so the comparison table captures it cleanly.",
+            ]
+        else:
+            L += [
+                *self.rule_lines("science"),
+                "- Rank valid candidates strictly on **verifiable empirical dev evidence** — NEVER by persuasive prose or majority vote.",
+                "- Explicitly flag any **complementary strengths** across two candidates that would justify a single `SYNTHESIZE` convergence round.",
+                f"- Note selection multiplicity ({len(slots)} approaches tried on dev -> locked held-out confirmatory check is still required after promotion before marking claims `supported`).",
+                "- Format one concise summary bullet per slot like `- **s1**: #1 — <short scientific verdict>` so the comparison table captures it cleanly.",
+            ]
+        L += [""] + self.write_block(a, out, "SWARM_REVIEW", [
+            "`## Slot-by-slot verdict`: one concise `- **sN**: ...` bullet per explorer slot.",
+            "`## Comparative ranking & trade-offs`: evidence-backed comparison across candidates (and any complementary pairs worth synthesizing).",
+            "`## Disqualifications / Risks`: bugs, contract violations, or leakage risks.",
+            *self.record_part(),
+        ])
+        return "\n".join(L) + "\n"
+
+    def swarm_decide_card(self, tid: str, sw: dict, out: Path, next_app_file: Path, fresh: bool) -> str:
+        """Phase 3: Planner convergence gate — PROMOTE, SYNTHESIZE, NEXT_ROUND (if allowed), or NO_WINNER."""
+        a = self.agents["planner"]
+        rnd = sw["round"]
+        is_final = rnd >= sw["max_rounds"]
+        slots = sorted((sw.get("explorers") or {}).keys(), key=lambda s: int(re.sub(r"\D", "", s) or 0))
+        L = self.header(a, f"Task card: PLANNER, Swarm {sw['id']} round {rnd}/{sw['max_rounds']} convergence decision", fresh)
+        L += [
+            f"All explorers and both comparative reviewers have finished **Swarm `{sw['id']}` round {rnd} of {sw['max_rounds']}** for team **{tid}**.",
+            "",
+            "## Inputs",
+            f"- Frozen swarm contract: `{self.R(a, self.repo / sw['contract_file'])}`",
+            f"- Comparative candidate packet: `{self.R(a, self.repo / sw['compare_file'])}`",
+        ]
+        for role in cfg.REVIEW_ROLES:
+            rf = (sw.get("reviews") or {}).get(role, {}).get("file")
+            if rf:
+                L.append(f"- {cfg.ROLE_TITLE[role]} comparative review: `{self.R(a, self.repo / rf)}`")
+        L += [
+            "",
+            "## Choose ONE convergence action",
+            f"- **`SWARM_DECISION: PROMOTE: <slot>`** (one of {', '.join(slots)}): merge ONLY that winning branch into team {tid}, archive losers, and hand off to team {tid} for locked held-out confirmation.",
+            "- **`SWARM_DECISION: SYNTHESIZE: <s_i>, <s_j>`**: spawn 1 focused convergence coder starting from `<s_i>` to integrate the exact winning piece from `<s_j>`, followed by Bug + Science review.",
+        ]
+        if not is_final:
+            L.append(
+                f"- **`SWARM_DECISION: NEXT_ROUND: <short reason>`**: advance to round {rnd + 1}/{sw['max_rounds']}. "
+                f"If you choose `NEXT_ROUND`, you MUST also write the next round's approaches to `{self.R(a, next_app_file)}` "
+                f"using `### s1: <name>` … `### s{sw['max_explorers']}: <name>` (add `Seed: <prior_slot>` under an elite you want "
+                "warm-started from its branch, and spawn genuinely orthogonal replacement angles informed by round "
+                f"{rnd}'s lessons)."
+            )
+        else:
+            L.append(f"- **Final round ({rnd}/{sw['max_rounds']}):** `NEXT_ROUND` is NOT allowed — you MUST converge (`PROMOTE`, `SYNTHESIZE`, or `NO_WINNER`).")
+        L += [
+            "- **`SWARM_DECISION: NO_WINNER: <reason>`**: no valid candidate cleared the bar; preserve negative evidence and re-plan cleanly.",
+            "- Never promote a candidate the Bug Reviewer disqualified for correctness/leakage unless you explicitly resolve the objection.",
+            "",
+        ]
+        L += self.write_block(a, out, "SWARM_DECISION", [
+            f"`## For the human`: crisp 3–5 line plain-language comparison explaining why this decision won and what happens next. {self.reminder}",
+            "`## Synthesis / Handoff details`: if `SYNTHESIZE`, state exact pieces to take from `<s_i>` and `<s_j>`; if `PROMOTE`, note the locked held-out confirmatory check to run next.",
+            *self.record_part(),
+        ])
+        return "\n".join(L) + "\n"
+
+    def swarm_synthesize_card(self, tid: str, sw: dict, out: Path, fresh: bool) -> str:
+        """1-round convergence synthesizer combining two complementary candidates cleanly."""
+        sy = sw["synthesizer"]
+        a = self.agents[sy["agent_id"]]
+        s_i, s_j = (sy.get("from_slots") or ["s1", "s2"])[:2]
+        e_i = (sw.get("explorers") or {}).get(s_i, {})
+        e_j = (sw.get("explorers") or {}).get(s_j, {})
+        L = self.header(a, f"Task card: SWARM SYNTHESIZER (team {tid}, {sw['id']}: {s_i} + {s_j})", fresh)
+        L += [
+            f"You are running the **single convergence round** for swarm `{sw['id']}` on branch `{sy['branch']}` "
+            f"(already branched from primary candidate `{s_i}: {e_i.get('approach', s_i)}`).",
+            "",
+            "## Inputs",
+            f"- Frozen swarm contract: `{self.R(a, a.cwd / cfg.LOOP / 'SWARM.md')}`",
+            f"- Primary candidate `{s_i}` ({e_i.get('approach', s_i)}) worktree (read-only): `{self.R(a, self.repo / e_i['workdir'])}`" if e_i.get("workdir") else "",
+            f"- Secondary candidate `{s_j}` ({e_j.get('approach', s_j)}) worktree (read-only): `{self.R(a, self.repo / e_j['workdir'])}`" if e_j.get("workdir") else "",
+            "",
+            "## Planner's synthesis instructions",
+            sy.get("instructions") or f"Combine the strongest verified parts of {s_i} and {s_j}.",
+            "",
+            "## Rules",
+            "- Integrate cleanly, run the frozen dev benchmark & tests, and stay strictly off the locked held-out boundary.",
+            self.heavy_lock_hint(tid, "synth"),
+            "- Commit your synthesized changes cleanly to your branch.",
+            "",
+        ]
+        L += self.write_block(a, out, "EXPLORER", [
+            "`## Approach`: what was combined from each candidate.",
+            "`## Dev evaluation`: exact dev benchmark metrics vs. both parent candidates and the frozen bar.",
+            "`## Trade-offs & limitations` and `## Commits & key files`.",
+        ])
+        return "\n".join([x for x in L if x is not None]) + "\n"
+
+    def swarm_synth_review_card(self, tid: str, sw: dict, role: str, out: Path, fresh: bool) -> str:
+        """Bug / Science review gate on the synthesized hybrid branch before promotion."""
+        a = self.agent_of(tid, role)
+        sy = sw["synthesizer"]
+        from_slots = " + ".join(sy.get("from_slots") or [])
+        L = self.header(a, f"Task card: {cfg.ROLE_TITLE[role]} (team {tid}), Swarm {sw['id']} synthesis review", fresh)
+        L += [
+            f"Verify the synthesized convergence branch combining **{from_slots}** before Sloop promotes it to team **{tid}**.",
+            "",
+            "## Inputs",
+            f"- Frozen swarm contract: `{self.R(a, self.repo / sw['contract_file'])}`",
+            f"- Synthesized worktree (read-only): `{self.R(a, self.repo / sy['workdir'])}` (branch `{sy['branch']}`)",
+            f"- Synthesis candidate report: `{self.R(a, self.repo / sy['candidate_file'])}`" if sy.get("candidate_file") else "",
+            "",
+            "## Lens",
+            *self.rule_lines(role),
+            "- Return `VERDICT: OK` if the synthesized branch is sound and ready to promote (locked held-out confirmation still runs next). Return `VERDICT: CHANGES` if a blocking flaw prevents promotion (Sloop will fall back to the verified primary candidate).",
+            "",
+        ]
+        L += self.write_block(a, out, "VERDICT", [
+            "MUST FIX (only blocking flaws) · SHOULD FIX · Notes",
+            *self.record_part(),
+        ])
+        return "\n".join([x for x in L if x is not None]) + "\n"

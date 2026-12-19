@@ -11,8 +11,15 @@ const agentsNow = () => ST ? (ST.running ? ST.state.agents_info || [] : ST.setup
 const selAgent = () => store.get("agent:" + SEL, "planner");
 
 function renderAgents() {
-  const rank = (a) => a.role === "planner" ? 0 : a.team ? 1 : 2;
-  const list = agentsNow().filter(a => a.role !== "reporter").sort((a, b) => rank(a) - rank(b));
+  const roleOrder = {planner: 0, coder: 1, explorer: 2, synthesizer: 2, bugs: 3, science: 4};
+  const list = agentsNow().filter(a => a.role !== "reporter").sort((a, b) => {
+    const r = (a.role === "planner" ? 0 : 1) - (b.role === "planner" ? 0 : 1);
+    if (r) return r;
+    const t = String(a.team || "").localeCompare(String(b.team || ""));
+    if (t) return t;
+    const ro = (roleOrder[a.role] ?? 5) - (roleOrder[b.role] ?? 5);
+    return ro || String(a.label || "").localeCompare(String(b.label || ""));
+  });
   if (!list.length) {
     $("#alist").innerHTML = ""; $("#tname").textContent = "No agents yet"; $("#tact").textContent = ""; $("#tag-acts").innerHTML = "";
     $("#holdbar").innerHTML = `<span>They start with the run. Start or resume it from Command Center.</span>`; $("#holdbar").className = "holdbar";
@@ -26,9 +33,12 @@ function renderAgents() {
   $("#alist").innerHTML = groups.map(([g, as]) => `<h3>${esc(g)}${as[0].team && teamWs[as[0].team] ? " · " + esc(teamWs[as[0].team]) : ""}</h3>` + as.map(a => {
     const act = ST.running ? (a.activity || "idle") : "", cls = !ST.running || act === "idle" ? "" : /held|waiting|blocked/.test(act) ? "waiting" : "working";
     const harness = kindName[a.kind] || a.kind || "", model = a.model || "";
+    const roleLbl = a.role === "explorer"
+      ? `${swarmSlotName(a.swarm_slot || (a.label || "").split("-").slice(1).join("-"))}${a.approach ? " · " + a.approach : ""}`
+      : (nice[a.role] || a.role);
     const sub = [harness, act].filter(Boolean).join(" · ");
     return `<button class="ag ${a.label === label ? "sel" : ""}" data-agent="${esc(a.label)}" title="${esc([model, harness].filter(Boolean).join(" · "))}"><span class="dot ${cls}"></span>
-      <span class="an">${esc(nice[a.role] || a.role)}${a.held !== null && a.held !== undefined ? '<span class="tag">held</span>' : ""}</span>
+      <span class="an">${esc(roleLbl)}${a.held !== null && a.held !== undefined ? '<span class="tag">held</span>' : ""}</span>
       ${model ? `<span class="am">${esc(model)}</span>` : ""}
       <span class="aa">${esc(sub)}</span></button>`;
   }).join("")).join("");

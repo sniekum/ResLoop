@@ -73,6 +73,7 @@ def unit(code: Path) -> None:
     print("unit checks", flush=True)
     H = load(code / "herdr_loop.py", "hl_new")
     interrupted_steps(H)
+    swarm_unit(H, code)
     ms = H.parse_milestones(MILESTONES + "\n## M3. Later\n- Status: Active (since May)\nSome note.\n")
     check([m["id"] for m in ms] == ["M1", "M2", "M3"], "milestones are read with their ids")
     check(ms[0]["done_when"] == ["held-out accuracy is reported with three seeds", "the split is checked for leakage"],
@@ -2637,7 +2638,7 @@ def interrupted_steps(H):
 
 # ─────────────────────────────── runs with the stand-in herdr ───────────────────────────────
 class Run:
-    def __init__(self, tmp: Path, code: Path, name: str, py: str, rules: dict, record: bool):
+    def __init__(self, tmp: Path, code: Path, name: str, py: str, rules: dict, record: bool, nl: dict = None):
         # short folder names: a Unix socket's path must stay under ~104 characters
         self.dir, self.code, self.py = tmp / name, code, py
         self.proj = self.dir / "proj"
@@ -2660,7 +2661,7 @@ class Run:
                         FAKE_DIR=str(self.dir / "f"), XDG_STATE_HOME=str(self.dir / "s"),
                         XDG_CONFIG_HOME=str(self.dir / "c"),
                         HERDR_SOCKET_PATH=str(self.dir / "c" / "herdr" / "herdr.sock"),
-                        FAKE_DELAY="0.1", FAKE_RULES=json.dumps(rules))
+                        FAKE_DELAY="0.1", FAKE_RULES=json.dumps(rules), FAKE_NL=json.dumps(nl or {}))
         for k in ("HERDR_SESSION", "HERDR_ENV"):
             self.env.pop(k, None)
         self.log = self.proj / ".herdr-loop" / "logs" / "loop.log"
@@ -3074,6 +3075,178 @@ def run_reliability_and_worktree(tmp: Path, code: Path, py: str) -> None:
         r.stop()
 
 
+def swarm_unit(H, code: Path) -> None:
+    print("swarm unit checks", flush=True)
+    # 1. Explorer model strategy: diverse_frontier round-robins across installed frontier CLIs, auto-falls back when 1 CLI
+    with tempfile.TemporaryDirectory() as td:
+        bin3 = Path(td) / "bin3"
+        bin1 = Path(td) / "bin1"
+        bin3.mkdir(); bin1.mkdir()
+        for k in ("agy", "claude", "codex"):
+            p = bin3 / k
+            p.write_text("#!/bin/sh\nexit 0\n")
+            p.chmod(0o755)
+        p1 = bin1 / "claude"
+        p1.write_text("#!/bin/sh\nexit 0\n")
+        p1.chmod(0o755)
+        specs_div = H.resolve_swarm_explorer_specs(4, strategy="diverse_frontier", path=str(bin3))
+        check([s["kind"] for s in specs_div][:3] == ["agy", "claude", "codex"] and specs_div[3]["kind"] == "agy",
+              f"diverse_frontier round-robins across installed frontier CLIs ({[s['kind'] for s in specs_div]})")
+        specs_same = H.resolve_swarm_explorer_specs(3, strategy="same", path=str(bin3))
+        check([s["kind"] for s in specs_same] == ["agy", "agy", "agy"],
+              f"same strategy puts Coder model on every explorer ({[s['kind'] for s in specs_same]})")
+        specs_one = H.resolve_swarm_explorer_specs(3, strategy="diverse_frontier", path=str(bin1))
+        check([s["kind"] for s in specs_one] == ["claude", "claude", "claude"],
+              f"diverse_frontier auto-falls back to single-model Self-MoA when only 1 CLI is installed ({[s['kind'] for s in specs_one]})")
+
+    # 2. Heavy local lock: serializes heavy local runs (max_slots=1), tracks active/waiting, auto-cleans stale PIDs, unlimited when 0
+    with tempfile.TemporaryDirectory() as td:
+        repo = Path(td)
+        events = []
+        overlap = []
+        active = {"n": 0}
+        def worker(slot):
+            with H.acquire_heavy_slot(repo, slot, max_slots=1, cmd_desc="train.py"):
+                active["n"] += 1
+                overlap.append(active["n"])
+                events.append(("enter", slot))
+                time.sleep(0.15)
+                events.append(("exit", slot))
+                active["n"] -= 1
+        t1 = threading.Thread(target=worker, args=("t1-s1",))
+        t2 = threading.Thread(target=worker, args=("t1-s2",))
+        t1.start(); time.sleep(0.03); t2.start()
+        time.sleep(0.04)
+        st_mid = H.read_heavy_lock_state(repo)
+        t1.join(); t2.join()
+        check(max(overlap) == 1 and len(events) == 4, f"heavy_lock serializes concurrent local heavy runs (max_active={max(overlap)})")
+        check(len(st_mid["running"]) == 1 and len(st_mid["waiting"]) == 1,
+              f"read_heavy_lock_state reports running + waiting holders ({st_mid['by_holder']})")
+        check(not H.read_heavy_lock_state(repo)["by_holder"], "heavy_lock cleans up status metadata after release")
+        # Stale PID auto-pruning
+        stale = repo / ".herdr-loop" / "locks" / "status" / "dead-999999.json"
+        stale.parent.mkdir(parents=True, exist_ok=True)
+        stale.write_text(json.dumps({"holder": "t1-s9", "state": "running", "pid": 9999999, "since": 1.0}))
+        check(not H.read_heavy_lock_state(repo)["by_holder"] and not stale.exists(),
+              "read_heavy_lock_state auto-prunes dead PID status files")
+        # CLI invocation
+        rc = subprocess.run(
+            [sys.executable, str(code / "sloop" / "heavy_lock.py"), "--repo", str(repo), "--slot", "t1-cli", "--max", "1",
+             "--", sys.executable, "-c", "print('locked-ok')"],
+            capture_output=True, text=True,
+        )
+        check(rc.returncode == 0 and "locked-ok" in rc.stdout, "heavy_lock.py CLI runs wrapped heavy command cleanly")
+
+    # 3. Swarm parsers (PLAN ### Swarm, SWARM.md contract, Seed elites, SWARM_DECISION, candidate packets, comparative notes)
+    ws_body = ("### Objective\nSolve X.\n### Swarm\n- Explorers: 3\n- Max rounds: 2\n- Models: same\n"
+               "- Eval: pytest dev.py\n- Held-out: test_locked.json\n"
+               "- s1: Spectral SVD — Low-rank spectral projection\n"
+               "- s2: Sparse L1 — L1 sparse basis\n")
+    sp = H.parse_swarm_spec(ws_body)
+    check(sp is not None and sp["explorers"] == 3 and sp["max_rounds"] == 2 and sp["models"] == "same"
+          and len(sp["approaches"]) == 2 and sp["approaches"][0]["name"] == "Spectral SVD",
+          f"parse_swarm_spec reads PLAN.md ### Swarm block ({sp})")
+    contract = H.render_swarm_contract("sw001", "Solve X", "pytest dev.py", "locked.json", sp["approaches"], "t1", "M1", "baseline")
+    cp = H.parse_swarm_contract(contract, max_explorers=3)
+    check(cp["objective"] == "Solve X" and "pytest dev.py" in cp["dev_eval"] and "locked.json" in cp["held_out"]
+          and [a["slot"] for a in cp["approaches"]] == ["s1", "s2"],
+          "render_swarm_contract / parse_swarm_contract round-trip cleanly")
+    seeded = H.parse_swarm_approaches("### s1: Elite\nSeed: s2\nRefine s2.\n### s2: Fresh\nNew angle.\n", max_explorers=3)
+    check(seeded[0]["seed"] == "s2" and seeded[1]["seed"] is None, f"parse_swarm_approaches extracts Seed elites ({seeded})")
+    check(H.parse_swarm_decision("PROMOTE", "s2 beats baseline", ["s1", "s2"])["slot"] == "s2"
+          and H.parse_swarm_decision("SYNTHESIZE", "combine Explorer 1 and Explorer 2", ["s1", "s2"])["slots"] == ["s1", "s2"]
+          and H.parse_swarm_decision("NO_WINNER", "none passed", ["s1", "s2"])["action"] == "NO_WINNER",
+          "parse_swarm_decision handles PROMOTE, SYNTHESIZE, and NO_WINNER")
+    notes = H.parse_comparative_notes("- **s1**: VALID — clean\n- **s2**: #1 — 0.94 dev_acc\n", ["s1", "s2"])
+    check("VALID" in notes.get("s1", "") and "0.94" in notes.get("s2", ""), f"parse_comparative_notes extracts slot lines ({notes})")
+
+    # 4. Swarm settings validation via editable_config / update_user_config
+    ec = H._config.editable_config()
+    check(ec["values"]["SWARM_EXPLORER_MODELS"] == "diverse_frontier"
+          and ec["values"]["SWARM_MAX_EXPLORERS"] == 3
+          and ec["values"]["SWARM_MAX_ROUNDS"] == 2
+          and ec["values"]["SWARM_MAX_LOCAL_HEAVY"] == 1
+          and ec["values"]["SWARM_ALLOW_SUGGESTIONS"] is True,
+          "default swarm settings are exposed in editable_config()")
+    bad_ok = False
+    try:
+        H._config._coerce_setting("SWARM_EXPLORER_MODELS", "weak_random")
+    except ValueError:
+        bad_ok = True
+    check(bad_ok, "invalid SWARM_EXPLORER_MODELS choice is rejected")
+
+
+def run_swarm_lifecycle(tmp: Path, code: Path, py: str) -> None:
+    print("swarm lifecycle: explicit-only guard, 2-round exploration, synthesis, promotion & cleanup", flush=True)
+    rules = {
+        # c00 tries an unprompted ### Swarm block in PLAN.md -> must be IGNORED (human-explicit-only!)
+        "planner:c0": "PLAN:baseline=M1|PLAN_SWARM:baseline",
+        # Round 1: s3 abandons cleanly; Planner chooses NEXT_ROUND seeding s2
+        "t1-s3:swarm:sw001:r1": "ABANDONED",
+        "planner:swarm:sw001:r1": "NEXT_ROUND: refine s2 and test hybrid angle",
+        # Round 2: Planner chooses SYNTHESIZE: s1, s2 -> convergence synthesizer + Bug/Science review -> promoted!
+        "planner:swarm:sw001:r2": "SYNTHESIZE: s1, s2",
+        # Checkpoint c01: Planner suggests a swarm via NEEDS_HUMAN -> human approves -> sw002 runs and promotes s2!
+        "planner:c1": "OPTIONS_Q: Should we run a 2-explorer swarm for M1?",
+        "planner:swarm:sw002:r1": "PROMOTE: s2",
+        "planner:c2": "COMPLETE",
+    }
+    nl = {
+        "run a 3-explorer swarm": [{"do": "swarm", "team": "t1", "goal": "Solve direction finding", "explorers": 3, "max_rounds": 2}],
+    }
+    r = Run(tmp, code, "sw", py, rules, nl=nl, record=True)
+    (r.proj / "models").mkdir()
+    r.start(every=6)
+    p = r.proj
+    try:
+        # Wait for c00 and confirm unprompted ### Swarm in PLAN.md was ignored
+        check(r.wait(r"c00 done", 90), "checkpoint c00 completes")
+        check("ignored unprompted ### Swarm block" in text(r.log),
+              "unprompted ### Swarm in PLAN.md is ignored without human authorization")
+        # Wait for step 1 so team t1 is active and healthy, then request swarm via Direct the Planner!
+        check(r.wait(r"t1 step 1: bugs OK", 90), "step 1 completes normally before swarm")
+        out = r.send("msg", "planner", "Please run a 3-explorer swarm to solve direction finding")
+        check(out.get("ok") and "queued a 3-explorer swarm" in out.get("msg", ""),
+              f"Direct the Planner queues authorized swarm action ({out.get('msg', '')[:100]})")
+        # Wait for sw001 to run Round 1 (3 explorers, s3 abandoned, NEXT_ROUND) -> Round 2 -> SYNTHESIZE -> PROMOTE!
+        check(r.wait(r"t1 swarm sw001 finished -> PROMOTE", 240),
+              "sw001 completes 2 rounds, synthesis + dual review, and promotes hybrid winner")
+        # Verify promoted synthesized file landed on team t1 checkout & losing branches/worktrees cleaned up!
+        check((p / "work" / "swarm-sw001-r1-synth.txt").exists() or any((p / "work").glob("swarm-sw001-*synth.txt")),
+              "synthesized winning code landed on Team 1's branch")
+        sw1_worktrees = [d for d in (p / ".herdr-loop" / "swarms" / "sw001").iterdir() if d.is_dir() and (d.name.startswith("r1-s") or d.name.startswith("r2-s") or d.name == "synth")]
+        check(not sw1_worktrees, f"all sw001 explorer & synthesizer worktrees cleaned up ({sw1_worktrees})")
+        st_after = r.state()
+        leftover_exp = [a for a in st_after.get("agents_info") or [] if a.get("role") in ("explorer", "synthesizer")]
+        check(not leftover_exp, f"transient swarm explorer agents removed from agents_info after convergence ({leftover_exp})")
+        # Verify results.jsonl recorded all attempted explorer experiments with swarm tags
+        res_rows = [json.loads(l) for l in text(p / ".herdr-loop" / "results.jsonl").splitlines() if l.strip()]
+        sw1_res = [x for x in res_rows if x.get("swarm") == "sw001"]
+        check(len(sw1_res) >= 4 and {x.get("swarm_slot") for x in sw1_res} >= {"s1", "s2", "synth"},
+              f"results.jsonl recorded all sw001 explorer & synth runs with swarm tags ({len(sw1_res)} rows)")
+        # Verify Research Feed emitted synthesized swarm comparison cards (NEXT_ROUND, SYNTHESIZE, PROMOTE)
+        feed = [json.loads(l) for l in text(p / ".herdr-loop" / "feed.jsonl").splitlines() if l.strip()]
+        sw1_feed = [e for e in feed if e.get("kind") == "swarm" and e.get("swarm_id") == "sw001"]
+        check([e.get("decision") for e in sw1_feed] == ["NEXT_ROUND", "SYNTHESIZE", "PROMOTE"],
+              f"feed.jsonl emitted clean synthesized Swarm Comparison cards ({[e.get('decision') for e in sw1_feed]})")
+        # Verify next coder step card received the held-out confirmatory handoff!
+        check(r.wait(r"t1 step 3:", 90) or r.wait(r"t1 step 2:", 90), "post-swarm coder step runs")
+        cards_txt = "\n".join(f.read_text() for f in (p / ".herdr-loop" / "steps").glob("*/coder.task.md"))
+        check("Swarm convergence handoff" in cards_txt and "locked held-out confirmatory check" in cards_txt,
+              "post-swarm coder task card receives held-out confirmatory check handoff")
+
+        # Now test Planner-suggests-and-asks path at checkpoint c01 -> human approves swarm -> sw002 runs & promotes s2!
+        r.send("checkpoint", "test planner-suggested swarm approval")
+        check(r.wait(r"needs you \(q1\)", 120), "planner suggests a swarm via NEEDS_HUMAN at checkpoint c01")
+        r.send("say", "#q1 Yes, approve swarm with option 1")
+        check(r.wait(r"t1 swarm sw002 finished -> PROMOTE", 240),
+              "human approval of planner swarm suggestion authorizes sw002 and promotes s2")
+        check((p / "work" / "swarm-sw002-r1-s2.txt").exists() and not (p / "work" / "swarm-sw002-r1-s1.txt").exists(),
+              "PROMOTE merges ONLY winning branch s2 into Team 1 (losing branch s1 never merged)")
+    finally:
+        r.stop()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--python", default=sys.executable)
@@ -3086,6 +3259,7 @@ def main() -> int:
         run_with_record(tmp, code, args.python)
         run_without_record(tmp, code, args.python)
         run_reliability_and_worktree(tmp, code, args.python)
+        run_swarm_lifecycle(tmp, code, args.python)
     finally:
         if args.keep:
             print(f"kept {tmp}")

@@ -24,6 +24,7 @@ from . import config as cfg
 from .briefing import generate_briefing, is_briefing_busy, read_live_briefing_settings
 from .plain import generate_plain, is_plain_busy, read_live_plain_settings, rewrite_request_plain
 from .cards import CardsMixin
+from .swarm import SwarmMixin, parse_swarm_spec
 from .gitops import (
     add_git_exclude,
     commit_paths,
@@ -107,7 +108,7 @@ from .util import (
 )
 
 
-class Loop(CardsMixin):
+class Loop(CardsMixin, SwarmMixin):
     def __init__(self, paths: Paths, st: dict, args):
         self.p, self.repo, self.st, self.args = paths, paths.repo, st, args
         self.wait_poll = int(getattr(args, "wait_poll_sec", None) or cfg.WAIT_POLL_SEC)
@@ -206,7 +207,10 @@ class Loop(CardsMixin):
             if aid in self.agents:
                 continue
             team = info.get("team")
-            cwd = self.repo if team is None else self.team_dir(team)
+            if info.get("workdir"):
+                cwd = self.repo / info["workdir"]
+            else:
+                cwd = self.repo if team is None else self.team_dir(team)
             self.agents[aid] = Agent(aid, info["kind"], info["role"], team, info["name"], cwd)
 
     def agent_of(self, tid: str, role: str) -> Agent:
@@ -249,7 +253,8 @@ class Loop(CardsMixin):
                 "phase": "coder", "phase_started": time.time(), "phase_head": None, "step": None,
                 "last_step": None, "steps_since_cp": 0, "cp_steps": [], "health": new_health(),
                 "wait": None, "wait_result": None, "coder_status": None, "new_directive": False,
-                "directive_held_back": False, "integrate": [], "results_offset": 0, "error": None}
+                "directive_held_back": False, "integrate": [], "results_offset": 0, "error": None,
+                "swarm": None, "pending_swarm": None, "swarm_handoff": None}
 
     def add_team(self, tid: str) -> None:
         with self.lock:
@@ -362,7 +367,8 @@ class Loop(CardsMixin):
         return list(self.role_spec(role).get("args") or [])
 
     def start_agent(self, a: Agent, pane: str) -> None:
-        args = self.role_args(a.role)
+        ast = self.st["agents"].get(a.id, {})
+        args = list(ast["args"]) if ast.get("args") is not None else self.role_args(a.role)
         cmd = ["agent", "start", a.name, "--kind", a.kind, "--pane", pane, "--timeout", "120000"]
         if args:
             cmd += ["--", *args]
@@ -380,17 +386,18 @@ class Loop(CardsMixin):
     def respawn_agent(self, a: Agent) -> str:
         """Hard-restart an agent's process in herdr (closing its stale pane if possible and starting fresh).
         Reloads herdr_loop_config.py so any updated role model/harness in Settings takes effect immediately."""
-        try:
-            cfg.reload_if_changed()
-            spec = self.role_spec(a.role)
-            if spec.get("kind") and spec["kind"] != a.kind:
-                a.kind = spec["kind"]
-                with self.lock:
-                    if a.id in self.st["agents"]:
-                        self.st["agents"][a.id]["kind"] = a.kind
-                        self.save()
-        except Exception:
-            pass
+        if a.role not in ("explorer", "synthesizer"):
+            try:
+                cfg.reload_if_changed()
+                spec = self.role_spec(a.role)
+                if spec.get("kind") and spec["kind"] != a.kind:
+                    a.kind = spec["kind"]
+                    with self.lock:
+                        if a.id in self.st["agents"]:
+                            self.st["agents"][a.id]["kind"] = a.kind
+                            self.save()
+            except Exception:
+                pass
         old_pane = self.st["agents"].get(a.id, {}).get("pane")
         if old_pane:
             try:
@@ -636,7 +643,15 @@ class Loop(CardsMixin):
                     compacted = True
             self.refresh_rules()
             if a.team:
-                self.mirror_shared(a.team)
+                if a.role in ("explorer", "synthesizer"):
+                    dst = a.cwd / cfg.LOOP
+                    dst.mkdir(parents=True, exist_ok=True)
+                    for name in cfg.SHARED_FILES:
+                        s, d = self.p.root / name, dst / name
+                        if s.exists() and mtime(s) > mtime(d):
+                            shutil.copy2(s, d)
+                else:
+                    self.mirror_shared(a.team)
             if resume_out is not None:
                 label = f"resuming {label}"
                 prompt = self.step_resume_prompt(a, card, resume_out)
@@ -2323,6 +2338,9 @@ class Loop(CardsMixin):
         card, out = self.p.cp(k) / "planner.task.md", self.p.cp(k) / "planner.md"
         v, det, _ = self.marker_turn(a, card, lambda f: self.planner_card(k, f), out, "PLAN", "CONTINUE",
                                      f"checkpoint c{k:02d} plan")
+        if v == "NEEDS_HUMAN":
+            with self.lock:
+                self.st["checkpoint"]["swarm_authorized"] = True
         v, det = self.resolve_human(a, card, out, "PLAN", v, det, "CONTINUE")
         self.scan_record(a, out, {"checkpoint": k})
         self.check_proposal(a, k, started)
@@ -2487,6 +2505,22 @@ class Loop(CardsMixin):
                          health=new_health(), error=None)
                 if body is not None:
                     t.update(directive=label, new_directive=True, milestone=new_ms)
+                    sw_spec = parse_swarm_spec(body)
+                    if sw_spec and not t.get("swarm"):
+                        if cp.get("swarm_authorized"):
+                            t["pending_swarm"] = {
+                                "goal": sw_spec.get("goal") or first_line_of(body, "Objective") or name,
+                                "explorers": sw_spec.get("explorers"),
+                                "max_rounds": sw_spec.get("max_rounds"),
+                                "model_strategy": sw_spec.get("models"),
+                                "approaches": sw_spec.get("approaches") or [],
+                                "dev_eval": sw_spec.get("dev_eval") or "",
+                                "held_out": sw_spec.get("held_out") or "",
+                                "authorized_by": "human_checkpoint",
+                            }
+                            self.ev(f"{tid}: authorized swarm queued from checkpoint c{k:02d}")
+                        else:
+                            self.ev(f"{tid}: ignored unprompted ### Swarm block in PLAN.md (swarms require human request or approval)")
                 if ms_changed or no_ms_switch or (cfg.RESET_AT_CHECKPOINT and k > 0):
                     for role in cfg.TEAM_ROLES:
                         ast = self.st["agents"][f"{tid}.{role}"]
@@ -2507,10 +2541,15 @@ class Loop(CardsMixin):
                         if rot or (cfg.REVIEWER_RESET_TURNS and r_tsr >= cfg.REVIEWER_RESET_TURNS):
                             rast["fresh"] = True
                             rast["compact"] = False
+        retired_swarms = []
         with self.lock:
             for tid, t in self.st["teams"].items():
                 if tid not in assigned and t.get("active"):
                     t["active"] = False
+                    if t.get("swarm"):
+                        retired_swarms.append((tid, t["swarm"]))
+                        t["swarm"] = None
+                        t["phase"] = "coder"
                     self.ev(f"team {tid} (workstream {t.get('workstream')}) finished")
             self.st["checkpoints"].append({"id": k, "reason": cp["reason"], "plan": v, "tag": tag, "at": time.time(),
                                            "teams": {tid: w[0] for tid, w in assigned.items()}})
@@ -2520,6 +2559,9 @@ class Loop(CardsMixin):
             if v == "COMPLETE":
                 self.st["phase"] = "done"
             self.save()
+        for rtid, rsw in retired_swarms:
+            self._close_swarm_agents(rtid, rsw)
+            self._cleanup_round_worktrees(rsw)
         self.feed_add({"kind": "checkpoint", "id": k, "reason": cp["reason"], "plan": v, "tag": tag,
                        "teams": {tid: {"workstream": w[0], "milestone": self.team(tid).get("milestone"),
                                        "directive": self.team(tid).get("directive"), "new_directive": w[2] is not None}
@@ -2678,18 +2720,27 @@ class Loop(CardsMixin):
                 return
             try:
                 ph = t["phase"]
-                if self.stop_req.is_set() or t.get("error") or (ph in ("coder", "wait") and self.hold_needed(tid)):
+                if self.stop_req.is_set() or t.get("error") or (ph in ("coder", "wait", "swarm") and self.hold_needed(tid)):
                     self.parked[tid] = True
                     while self.hold_needed(tid) and t.get("active") and not self.exiting.is_set():
                         time.sleep(0.5)
                     self.parked[tid] = False
                     continue
+                if ph == "coder" and t.get("pending_swarm") and not t.get("step") and not t.get("swarm"):
+                    with self.lock:
+                        ps = t.pop("pending_swarm", None)
+                        self.save()
+                    if ps:
+                        self.start_swarm(tid, **ps)
+                        continue
                 if ph == "coder":
                     self.phase_coder(tid)
                 elif ph == "review":
                     self.phase_review(tid)
                 elif ph == "wait":
                     self.phase_wait(tid)
+                elif ph == "swarm":
+                    self.phase_swarm(tid)
             except StopLoop:
                 continue
             except AgentGone as e:
@@ -2938,6 +2989,31 @@ class Loop(CardsMixin):
                         self.st["agents"][a.id]["fresh"] = True
                         self.save()
                     done.append(f"{a.label}'s context resets before its next task")
+                elif do == "swarm":
+                    tid = str(act.get("team") or cfg.LEAD).strip().lower()
+                    if tid not in self.st["teams"] or not self.team(tid).get("active"):
+                        raise ValueError(f"team '{tid}' is not active")
+                    if not self.can_parallel():
+                        raise ValueError("swarm exploration requires a git repository with at least one commit on a branch")
+                    t = self.team(tid)
+                    if t.get("swarm") or t.get("pending_swarm"):
+                        raise ValueError(f"team {tid} already has an active or queued swarm")
+                    goal = str(act.get("goal") or t.get("title") or t.get("workstream") or "Swarm exploration").strip()
+                    spec = {
+                        "goal": goal,
+                        "explorers": act.get("explorers"),
+                        "max_rounds": act.get("max_rounds"),
+                        "model_strategy": act.get("models") or act.get("model_strategy"),
+                        "approaches": act.get("approaches") if isinstance(act.get("approaches"), list) else [],
+                        "dev_eval": str(act.get("dev_eval") or ""),
+                        "held_out": str(act.get("held_out") or ""),
+                        "authorized_by": "human_direct",
+                    }
+                    with self.lock:
+                        t["pending_swarm"] = spec
+                        self.save()
+                    k_eff = max(2, min(cfg.SWARM_MAX_EXPLORERS, int(spec["explorers"] or cfg.SWARM_MAX_EXPLORERS)))
+                    done.append(f"queued a {k_eff}-explorer swarm on {tid} ({goal[:80]})")
                 elif do:
                     done.append(f"skipped unknown action '{do}'")
             except (ValueError, TypeError) as e:
@@ -3137,6 +3213,8 @@ class Loop(CardsMixin):
                               "steps_since_cp": t.get("steps_since_cp", 0), "wait": w,
                               "wait_log": self.wait_log_info(tid, w) if w else None,
                               "error": t.get("error"), "parked": bool(self.parked.get(tid)),
+                              "swarm": self.swarm_status(tid),
+                              "pending_swarm": bool(t.get("pending_swarm")),
                               "agents": {r: (self.agents[f"{tid}.{r}"].activity,
                                              int((time.time() - self.agents[f"{tid}.{r}"].since) / 60))
                                          for r in cfg.TEAM_ROLES}})
@@ -3186,7 +3264,15 @@ class Loop(CardsMixin):
             live = [a for a in self.agents.values() if a.team is None or self.team(a.team).get("active")]
             s["agents_list"] = [a.label for a in live]
             s["agents_info"] = [{"label": a.label, "name": a.name, "role": a.role, "team": a.team, "kind": a.kind,
-                                 "model": cfg.agent_model_label(a.kind, a.role, args=self.role_args(a.role)),
+                                 "model": (self.st["agents"].get(a.id, {}).get("model")
+                                           or cfg.agent_model_label(
+                                               a.kind, a.role,
+                                               args=(self.st["agents"].get(a.id, {}).get("args")
+                                                     if self.st["agents"].get(a.id, {}).get("args") is not None
+                                                     else self.role_args(a.role)),
+                                           )),
+                                 "approach": self.st["agents"].get(a.id, {}).get("approach") or "",
+                                 "swarm_slot": self.st["agents"].get(a.id, {}).get("swarm_slot") or "",
                                  "activity": a.activity, "min": int((time.time() - a.since) / 60),
                                  "turns": int(self.st["agents"].get(a.id, {}).get("turns", 0) or 0),
                                  "turns_since_reset": int(
@@ -3418,6 +3504,34 @@ class Loop(CardsMixin):
                 self.request_checkpoint(f"the human rolled back to checkpoint c{k:02d}", stage="rollback",
                                         rollback_to=k)
                 yield ok(f"Rolling back to c{k:02d} once the teams finish their current steps, then re-planning.")
+            elif cmd == "swarm":
+                # Direct human/CLI swarm trigger: `swarm <tid> <json_or_goal>`
+                tid = args[0] if args else cfg.LEAD
+                raw = " ".join(args[1:]).strip() if len(args) > 1 else ""
+                if raw.startswith("{"):
+                    spec = json.loads(raw)
+                else:
+                    spec = {"goal": raw or "Swarm exploration"}
+                if tid not in self.st["teams"] or not self.team(tid).get("active"):
+                    raise ValueError(f"team '{tid}' is not active")
+                if not self.can_parallel():
+                    raise ValueError("swarm exploration requires a git repository with at least one commit on a branch")
+                t = self.team(tid)
+                if t.get("swarm") or t.get("pending_swarm"):
+                    raise ValueError(f"team {tid} already has an active or queued swarm")
+                with self.lock:
+                    t["pending_swarm"] = {
+                        "goal": str(spec.get("goal") or t.get("title") or t.get("workstream") or "Swarm exploration"),
+                        "explorers": spec.get("explorers"),
+                        "max_rounds": spec.get("max_rounds"),
+                        "model_strategy": spec.get("models") or spec.get("model_strategy"),
+                        "approaches": spec.get("approaches") if isinstance(spec.get("approaches"), list) else [],
+                        "dev_eval": str(spec.get("dev_eval") or ""),
+                        "held_out": str(spec.get("held_out") or ""),
+                        "authorized_by": "human_cmd",
+                    }
+                    self.save()
+                yield ok(f"Queued swarm exploration on {tid}.")
             elif cmd == "log":
                 n = int(args[0]) if args else 40
                 with self.lock:

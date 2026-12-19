@@ -63,6 +63,14 @@ AGENT_ARGS = {
 MAX_TEAMS = 3            # most workstreams the planner may run in parallel (1 turns parallelism off)
 CHECKPOINT_EVERY = 5     # steps per team between scheduled checkpoints
 
+# Optional Swarm Exploration (inside a team: K isolated explorer coders + shared comparative Bug & Science reviewers).
+# Swarms only launch when you explicitly request one via Direct the Planner or approve a Planner suggestion.
+# SWARM_ALLOW_SUGGESTIONS = True               # planner may suggest a swarm via Requests when stuck or at a fork
+# SWARM_MAX_EXPLORERS = 3                      # max isolated parallel explorers per swarm round (2-6)
+# SWARM_MAX_ROUNDS = 2                         # max exploration rounds before forced convergence (1-4)
+# SWARM_EXPLORER_MODELS = "diverse_frontier"   # "diverse_frontier" (installed frontier CLIs) or "same" (CODER_MODEL)
+# SWARM_MAX_LOCAL_HEAVY = 1                    # max concurrent heavy local runs (0 = unlimited; remote/Unity stay parallel)
+
 # Early-checkpoint trigger when a single reviewer asks for CHANGES this many steps in a row (even if the other
 # reviewer says OK — prevents one reviewer from spinning silently without hitting the dual-reviewer trigger).
 # TRIGGER_SINGLE_REVIEWER_CHANGES = 3

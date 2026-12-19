@@ -845,17 +845,13 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     check("sums up the open questions" in pg.locator(".dpage").inner_text()
           and "sums up the open questions" in pg.locator(".slchg").text_content(),
           "a change you ask for reaches the reporter, and the new version says what you asked")
-    # Phase 2: Since you last looked lead + sidebar dot + Mark seen clears it
+    # A saved last-seen version from an older client should no longer add a banner or dots.
     pg.evaluate("repo => { store.set('slseen:' + repo, 1); renderSlides(); }", str(toy))
-    pg.wait_for_selector(".sl-since", timeout=5000)
-    check("Since version 1:" in pg.locator(".sl-since").inner_text()
-          and pg.locator(".sllist .sli-dot").count() >= 1,
-          "Overview Slides shows a calm 'Since version N' lead and quiet sidebar dots for meaningful updates")
-    pg.screenshot(path=str(out / "slides-since.png"))
-    pg.click("[data-slseen]")
-    pg.wait_for_selector(".sl-since", state="detached", timeout=5000)
-    check(pg.locator(".sl-since").count() == 0 and pg.locator(".sllist .sli-dot").count() == 0,
-          "clicking Mark seen hides the 'Since you last looked' lead and clears sidebar dots")
+    check(pg.locator("#slides .sl-since, #slides [data-slseen], #slides .sli-dot").count() == 0
+          and "Since version" not in pg.locator("#slides").inner_text()
+          and pg.locator("#slides .slchg > summary").is_visible()
+          and pg.locator("#sl-ver option").count() > 1,
+          "Slides keeps version details available without the last-seen banner or dots")
     # Phase 4: Storyline ghost-deck view + clickable headline jump + Edit story modal
     pg.click('[data-slview="storyline"]')
     pg.wait_for_selector(".sl-storyline", timeout=5000)
@@ -2146,6 +2142,57 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.wait_for_selector("#explorer h2:text('Set up the scientific objective and milestones')", timeout=10000)
     check(pg.locator("#explorer .choice").count() == 3, "a project without a record offers three ways to set one up")
     pg.click("#tab-overview")
+    # ── Swarm UI checks: zero clutter when idle, Settings swarm controls, Feed Swarm Comparison card & filter ──
+    pg.click(f'button.proj[data-proj="{toy}"]')
+    pg.click("#tab-overview")
+    pg.wait_for_selector("#teams .team", timeout=10000)
+    check(pg.locator("#teams .swarm-box").count() == 0,
+          "non-swarm teams show zero swarm clutter on Command Center")
+    pg.click("#settings-btn")
+    pg.wait_for_selector('#settings-body [data-setk="SWARM_EXPLORER_MODELS"]', timeout=10000)
+    pg.locator('#settings-body [data-setk="SWARM_ALLOW_SUGGESTIONS"]').scroll_into_view_if_needed()
+    pg.screenshot(path=str(out / "swarm-settings.png"))
+    check("swarm exploration" in pg.locator("#settings-body").inner_text().lower()
+          and pg.locator('#settings-body [data-setk="SWARM_EXPLORER_MODELS"]').input_value() == "diverse_frontier"
+          and pg.locator('#settings-body [data-setk="SWARM_MAX_EXPLORERS"]').input_value() == "3"
+          and pg.locator('#settings-body [data-setk="SWARM_MAX_LOCAL_HEAVY"]').input_value() == "1",
+          "Settings dialog shows Swarm exploration controls with diverse_frontier default and heavy local limit")
+    pg.select_option('#settings-body [data-setk="SWARM_EXPLORER_MODELS"]', "same")
+    pg.fill('#settings-body [data-setk="SWARM_MAX_EXPLORERS"]', "4")
+    pg.click("#settings-save")
+    pg.wait_for_function("() => !document.querySelector('#settings-dlg').open", timeout=10000)
+    cfg_txt = (app.code / "herdr_loop_config.py").read_text()
+    check("SWARM_EXPLORER_MODELS = 'same'" in cfg_txt and "SWARM_MAX_EXPLORERS = 4" in cfg_txt,
+          "saving Swarm exploration settings writes them cleanly to herdr_loop_config.py")
+    app.post("/api/config", {"values": {"SWARM_EXPLORER_MODELS": "diverse_frontier", "SWARM_MAX_EXPLORERS": 3}})
+    # Append a synthesized swarm comparison entry to toy's feed.jsonl and verify card + Swarm rounds filter
+    feed_p = Path(toy) / ".herdr-loop" / "feed.jsonl"
+    head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=toy, text=True).strip()
+    sw_entry = {
+        "t": time.time(), "kind": "swarm", "swarm_id": "sw001", "team": "t1", "workstream": "baseline",
+        "milestone": "M1", "goal": "Direction finding formulation", "round": 1, "max_rounds": 2,
+        "model_strategy": "diverse_frontier", "decision": "PROMOTE", "winner": "s2",
+        "synthesized_from": [], "promoted_commit": head_sha[:12],
+        "summary": "Promoted Explorer 2 (Sparse L1) after clearing 0.94 dev accuracy with clean Bug & Science review.",
+        "candidates": [
+            {"slot": "s1", "approach": "Spectral SVD", "model": "Antigravity", "status": "ready", "commits": 1,
+             "metrics": "dev_acc=0.88", "bug_note": "VALID", "science_note": "#2", "chosen": False},
+            {"slot": "s2", "approach": "Sparse L1", "model": "Claude Opus", "status": "ready", "commits": 2,
+             "metrics": "dev_acc=0.94", "bug_note": "VALID", "science_note": "#1 — best dev score", "chosen": True},
+        ],
+    }
+    with feed_p.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(sw_entry) + "\n")
+    pg.select_option("#f-kind", "swarms")
+    pg.wait_for_selector("article.fe.swarm", timeout=10000)
+    sw_txt = pg.locator("article.fe.swarm").first.inner_text()
+    check("Swarm Round 1/2" in sw_txt and "Promoted Explorer 2" in sw_txt and "Sparse L1" in sw_txt
+          and pg.locator("article.fe.swarm tr.chosen").count() == 1
+          and pg.locator("article.fe.swarm [data-preview-commit]").count() == 1,
+          f"Research Feed renders a single synthesized Swarm Comparison card with chosen row & commit link ({sw_txt[:140]!r})")
+    pg.locator("article.fe.swarm").first.scroll_into_view_if_needed()
+    pg.screenshot(path=str(out / "swarm-feed.png"))
+    pg.select_option("#f-kind", "")
 
 
 PNG = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00"

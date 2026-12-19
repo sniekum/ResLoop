@@ -159,6 +159,37 @@ function entryHtml(e) {
         ${bList}
         ${parts.length ? `<p class="hint">${esc(parts.join("; "))}</p>` : ""}</article>`;
     }
+    case "swarm": {
+      const dec = String(e.decision || "").toUpperCase();
+      const decLabel = dec === "PROMOTE"
+        ? (e.winner === "synth" && (e.synthesized_from || []).length
+          ? `Promoted hybrid (${e.synthesized_from.map(swarmSlotName).join(" + ")})`
+          : `Promoted ${swarmSlotName(e.winner)}`)
+        : dec === "SYNTHESIZE" ? `Synthesizing ${(e.synthesized_from || []).map(swarmSlotName).join(" + ")}`
+        : dec === "NEXT_ROUND" ? `Advancing to round ${(Number(e.round) || 1) + 1}`
+        : dec === "NO_WINNER" ? "No winner"
+        : dec || "Completed";
+      const decCls = dec === "PROMOTE" ? "good" : dec === "NO_WINNER" ? "warn" : "";
+      const cands = e.candidates || [];
+      const tbl = cands.length ? `<table class="swarm-tbl"><thead><tr><th>Approach</th><th>Model</th><th>Result</th><th>Review</th></tr></thead><tbody>${cands.map(c => {
+        const revBits = [c.bug_note ? `Bugs: ${c.bug_note}` : "", c.science_note ? `Science: ${c.science_note}` : ""].filter(Boolean).join(" · ");
+        const resBits = [c.status && c.status !== "ready" ? c.status : "", c.metrics || ""].filter(Boolean).join(" — ");
+        return `<tr class="${c.chosen ? "chosen" : ""}">
+          <td><strong>${esc(swarmSlotName(c.slot))}</strong>${c.approach ? ` <span class="hint">${esc(c.approach)}</span>` : ""}</td>
+          <td class="hint">${esc(c.model || "")}</td>
+          <td>${esc(resBits || "—")}</td>
+          <td class="hint">${esc(revBits || "—")}</td>
+        </tr>`;
+      }).join("")}</tbody></table>` : "";
+      const commitBtn = e.promoted_commit
+        ? `<button class="link" data-preview-commit="${esc(e.promoted_commit)}"><code>${esc(e.promoted_commit.slice(0, 7))}</code></button>`
+        : "";
+      return `<article class="fe swarm${isNew}" data-swarm-key="${esc(e.swarm_id || "")}:${esc(e.round || 1)}"><div class="fhead"><span class="fteam">${esc(teamName(e.team))}</span><strong>Swarm Round ${esc(e.round || 1)}/${esc(e.max_rounds || 1)}</strong>
+          <span class="ws" title="${esc(e.workstream || "")}">${esc(e.goal || e.workstream || "")}</span>${msChip(e.milestone)}<span class="spill ${decCls}">${esc(decLabel)}</span>${commitBtn}${time}${askBtn("swarm", e.n)}</div>
+        ${longProse(key, e.summary)}
+        ${tbl}
+      </article>`;
+    }
     case "rollback":
       return `<article class="fe cp${isNew}"><div class="fhead"><span class="cpmark">Rolled back to ${esc(cpName(e.to))}</span><span class="hint">the work after it is kept under git tags</span>${time}</div></article>`;
   }

@@ -216,7 +216,8 @@ def sh(*cmd):
     return subprocess.run(list(cmd), cwd=cwd, capture_output=True, text=True)
 
 
-DEFAULT = {"STATUS": "STEP_DONE", "VERDICT": "OK", "ASSESSMENT": "ON_TRACK", "PLAN": "CONTINUE", "DECK": "UPDATED", "STORY": "UPDATED"}
+DEFAULT = {"STATUS": "STEP_DONE", "VERDICT": "OK", "ASSESSMENT": "ON_TRACK", "PLAN": "CONTINUE", "DECK": "UPDATED",
+           "STORY": "UPDATED", "EXPLORER": "CANDIDATE_READY", "SWARM_REVIEW": "REVIEWED", "SWARM_DECISION": "PROMOTE: s1"}
 STORY_MD = """# Story contract
 
 ## Readers
@@ -330,7 +331,94 @@ if m:
         logcall({"event": "message", "who": who, "msg": msg, "fresh": "Fresh context" in card})
         out(agent())
     outrel = re.search(r"^- `([^`]+)`(?:, with:|\.)$", card, re.M).group(1)
-    key = re.search(r"^\s{4}(STATUS|VERDICT|ASSESSMENT|PLAN|DECK|STORY):", card, re.M).group(1)
+    key = re.search(r"^\s{4}(STATUS|VERDICT|ASSESSMENT|PLAN|DECK|STORY|EXPLORER|SWARM_REVIEW|SWARM_DECISION):", card, re.M).group(1)
+    # ── Swarm cards (charter, explorer, synthesizer, comparative review, decision, synthesis review) ──
+    sw_m = re.search(r"\b(sw\d+)\b", title)
+    if sw_m and ("charter" in title.lower() or key in ("EXPLORER", "SWARM_REVIEW", "SWARM_DECISION") or "synthesis review" in title.lower()):
+        sw_id = sw_m.group(1)
+        rnd_m = re.search(r"round (\d+)", title, re.I)
+        rnd = int(rnd_m.group(1)) if rnd_m else 1
+        if "charter" in title.lower() and role == "planner":
+            cm_path = re.search(r"frozen swarm contract to `([^`]+)`", card).group(1)
+            write(cm_path, (
+                f"# Swarm Contract `{sw_id}`\n\n"
+                "## Objective\nFind the best direction-finding formulation.\n\n"
+                "## Frozen dev evaluation\nRun `pytest dev_eval.py` (target dev_acc >= 0.90).\n\n"
+                "## Locked held-out boundary\nNever inspect or evaluate on `heldout_test.json` during swarm rounds.\n\n"
+                "## Approaches\n"
+                "### s1: Spectral SVD\nFit a low-rank spectral SVD subspace.\n\n"
+                "### s2: Sparse L1\nUse L1-regularized sparse direction recovery.\n\n"
+                "### s3: Nonlinear MLP\nTry an MLP probe baseline.\n"
+            ))
+            write(outrel, "## For the human\n- Chartered 3 orthogonal approaches (Spectral SVD, Sparse L1, Nonlinear MLP) on the frozen dev eval.\nPLAN: CONTINUE\n")
+            logcall({"event": "swarm_charter", "who": who, "sw": sw_id})
+            out(agent())
+        if key == "EXPLORER":
+            slot = "synth" if "SYNTHESIZER" in title else (re.search(r"EXPLORER (s\d+)", title).group(1) if re.search(r"EXPLORER (s\d+)", title) else "s1")
+            rk = f"{who}:swarm:{sw_id}:r{rnd}"
+            srule = rules.get(rk) or rules.get(f"{who}:swarm:r{rnd}") or rules.get(f"{who}:swarm") or ""
+            score_map = {"s1": 0.88, "s2": 0.94, "s3": 0.61, "synth": 0.97}
+            sc = score_map.get(slot, 0.85)
+            if srule != "ABANDONED":
+                fname = f"work/swarm-{sw_id}-r{rnd}-{slot}.txt"
+                write(fname, f"swarm {sw_id} round {rnd} slot {slot} score={sc}\n")
+                reg = cwd / ".herdr-loop" / "results.jsonl"
+                reg.parent.mkdir(parents=True, exist_ok=True)
+                with open(reg, "a") as f:
+                    f.write(json.dumps({"id": f"{sw_id}-r{rnd}-{slot}", "command": "pytest dev_eval.py",
+                                        "hypothesis": f"approach {slot} improves dev score",
+                                        "expected": "dev_acc >= 0.90", "metrics": {"dev_acc": sc}}) + "\n")
+                sh("git", "add", "-A"); sh("git", "commit", "-q", "-m", f"swarm {sw_id} r{rnd} {slot}")
+            marker_val = srule if srule in ("CANDIDATE_READY", "ABANDONED") else "CANDIDATE_READY"
+            cand_body = (
+                f"## Approach\nImplemented `{slot}` for {sw_id} round {rnd}.\n\n"
+                f"## Dev evaluation\ndev_acc = {sc:.2f} (bar 0.90) on frozen dev benchmark.\n\n"
+                f"## Trade-offs & limitations\n{'Hit structural instability and abandoned cleanly.' if marker_val == 'ABANDONED' else 'Needs locked held-out confirmation after convergence.'}\n\n"
+                f"## Commits & key files\n- `work/swarm-{sw_id}-r{rnd}-{slot}.txt`\n\n"
+                f"EXPLORER: {marker_val}\n"
+            )
+            write(outrel, cand_body)
+            logcall({"event": "swarm_explorer", "who": who, "sw": sw_id, "round": rnd, "slot": slot, "marker": marker_val, "cwd": str(cwd)})
+            out(agent())
+        if key == "SWARM_REVIEW":
+            if role == "bugs":
+                rev = (
+                    "## Slot-by-slot verdict\n"
+                    "- **s1**: VALID — clean diff and passing dev checks\n"
+                    "- **s2**: VALID — clean diff, reproducible seed\n"
+                    "- **s3**: DISQUALIFIED — abandoned dead end\n\n"
+                    "## Comparative ranking & trade-offs\nBoth s1 and s2 respected the locked held-out boundary.\n\n"
+                    "## Disqualifications / Risks\ns3 abandoned.\n\nSWARM_REVIEW: REVIEWED\n"
+                )
+            else:
+                rev = (
+                    "## Slot-by-slot verdict\n"
+                    "- **s2**: #1 — highest dev_acc (0.94), clears 0.90 bar\n"
+                    "- **s1**: #2 — stable spectral basis (0.88), complements s2 sparsity\n"
+                    "- **s3**: #3 — abandoned (0.61)\n\n"
+                    "## Comparative ranking & trade-offs\ns1 and s2 have complementary strengths; locked held-out confirmation required after convergence.\n\n"
+                    "## Disqualifications / Risks\nAccount for K=3 dev selection multiplicity.\n\nSWARM_REVIEW: REVIEWED\n"
+                )
+            write(outrel, rev)
+            logcall({"event": "swarm_review", "who": who, "sw": sw_id, "round": rnd, "role": role})
+            out(agent())
+        if "synthesis review" in title.lower() and key == "VERDICT":
+            srule = rules.get(f"{who}:synth:{sw_id}") or rules.get(f"{who}:synth") or "OK"
+            write(outrel, f"## MUST FIX\nNone.\n## Notes\nSynthesized branch verified.\nVERDICT: {srule}\n")
+            logcall({"event": "swarm_synth_review", "who": who, "sw": sw_id, "role": role, "verdict": srule})
+            out(agent())
+        if key == "SWARM_DECISION":
+            srule = rules.get(f"planner:swarm:{sw_id}:r{rnd}") or rules.get(f"planner:swarm:r{rnd}") or rules.get("planner:swarm") or "PROMOTE: s2"
+            if srule.startswith("NEXT_ROUND"):
+                na_m = re.search(r"next round's approaches to `([^`]+)`", card)
+                if na_m:
+                    write(na_m.group(1), (
+                        "### s1: Refined Sparse L1\nSeed: s2\nTighten L1 regularization around s2.\n\n"
+                        "### s2: Hybrid Spectral-Sparse\nCombine spectral projection with sparse support.\n"
+                    ))
+            write(outrel, f"## For the human\n- Round {rnd} decision: {srule} based on comparative Bug & Science evidence.\n\n## Synthesis / Handoff details\nCombine s1 spectral basis with s2 sparsity; run locked held-out check next.\n\nSWARM_DECISION: {srule}\n")
+            logcall({"event": "swarm_decide", "who": who, "sw": sw_id, "round": rnd, "decision": srule})
+            out(agent())
     if role == "reporter" and key == "STORY":
         story_p = ".herdr-loop/slides/story.md"
         if not (cwd / story_p).exists() or "Keep `" not in card:
@@ -364,12 +452,13 @@ if m:
     rule = rules.get(rk) or (rules.get(f"{who}:*") if sm else "") or ""
     parts = [p.replace("{step}", sm.group(1) if sm else "").strip() for p in rule.split("|")]
     plan_part = next((p for p in parts if p.startswith("PLAN:")), "")
+    plan_swarm_part = next((p for p in parts if p.startswith("PLAN_SWARM:")), "")
     om_part = next((p for p in parts if p.startswith("ORDER_MET:")), "")
     rec_parts = [p for p in parts if p.startswith(("CLAIM_", "MILESTONE_STATUS", "MILESTONE_NOTE", "MILESTONE_CHECK",
                                                    "FINDING_"))]
     prop_part = next((p for p in parts if p.startswith("PROPOSE:")), "")
     res_parts = [p.split(":", 1)[1].strip() for p in parts if p.startswith("RESULT:")]
-    rule = next((p for p in parts if not p.startswith(("PLAN:", "ORDER_MET:", "CLAIM_", "MILESTONE_STATUS",
+    rule = next((p for p in parts if not p.startswith(("PLAN:", "PLAN_SWARM:", "ORDER_MET:", "CLAIM_", "MILESTONE_STATUS",
                                                          "MILESTONE_NOTE", "MILESTONE_CHECK", "FINDING_", "PROPOSE:",
                                                          "RESULT:"))), "")
     msfile = cwd / "research" / "MILESTONES.md"
@@ -410,6 +499,11 @@ if m:
                 plan += (f"## Workstream: {w}\n" + (f"### Milestone\n{mid}\n" if mid and mid != "none" else "")
                          + f"### In plain words\nGet the {w} right\nSo the {w} result can be trusted.\n"
                          + f"### Objective\nDo {w} well.\n### Why\nGoals.\n### Done when\nIt works.\n")
+                if plan_swarm_part and w == plan_swarm_part.split(":", 1)[1].strip():
+                    plan += ("### Swarm\n- Explorers: 2\n- Max rounds: 1\n- Models: diverse_frontier\n"
+                             "- Eval: pytest dev_eval.py\n- Held-out: heldout_test.json\n"
+                             "- s1: Linear Ridge — Regularized linear projection.\n"
+                             "- s2: Sparse L1 — L1 sparse basis selection.\n")
             write(".herdr-loop/PLAN.md", plan)
         body += ("## For the human\n### Context\n- Checkpoint digest from the planner.\n- Next: "
                  + ", ".join(w.partition("=")[0] for w in ws) + "\n")
@@ -462,6 +556,14 @@ if m:
 m = re.search(r"rewrite `([^`]+)`", text)
 if m and "answered your question" in text:
     key = re.search(r"one of: (\w+):", text).group(1)
+    if who == "planner" and key == "PLAN" and "approve swarm" in text.lower():
+        plan = ("# Plan P099\n## Workstream: baseline\n### Milestone\nM1\n"
+                "### In plain words\nSwarm baseline\nTry two distinct approaches.\n"
+                "### Objective\nSolve baseline via approved swarm.\n### Why\nApproved by human.\n### Done when\nIt works.\n"
+                "### Swarm\n- Explorers: 2\n- Max rounds: 1\n- Models: diverse_frontier\n"
+                "- s1: Ridge — Regularized linear model.\n"
+                "- s2: Sparse L1 — Sparse feature selector.\n")
+        write(".herdr-loop/PLAN.md", plan)
     write(m.group(1), f"resolved after the human's answer\n{key}: {DEFAULT[key]}\n")
     logcall({"event": "answered", "who": who, "text": text[:120]}); out(agent())
 m = re.search(r"Some record lines in `([^`]+)` have problems", text)

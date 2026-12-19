@@ -376,6 +376,8 @@ def enrich_agents_models(agents: list) -> list:
     """Ensure every agent dict carries its resolved concrete model label (works even for already-running loops)."""
     sess = herdr_agent_sessions() if any(a.get("kind") == "claude" for a in agents or []) else {}
     for a in agents or []:
+        if a.get("role") in ("explorer", "synthesizer") and a.get("model"):
+            continue
         sid = sess.get(a.get("name") or "", "")
         lbl = H._config.agent_model_label(a.get("kind") or "", a.get("role") or "", session_id=sid)
         if lbl or not a.get("model"):
@@ -391,7 +393,9 @@ def agents_from_state(st: dict) -> list:
         if team and not teams.get(team, {}).get("active"):
             continue
         out.append({"label": aid.replace(".", "-"), "name": a.get("name"), "role": a.get("role"), "team": team,
-                    "kind": a.get("kind"), "activity": "", "min": 0, "held": None,
+                    "kind": a.get("kind"), "model": a.get("model") or "",
+                    "approach": a.get("approach") or "", "swarm_slot": a.get("swarm_slot") or "",
+                    "activity": "", "min": 0, "held": None,
                     "turns": int(a.get("turns", 0) or 0),
                     "turns_since_reset": int(a.get("turns_since_reset", a.get("turns", 0)) or 0)})
     return enrich_agents_models(out)

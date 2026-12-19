@@ -4,6 +4,8 @@ const whoIs = (label) => {
   if (!label || label === "planner") return "The planner";
   if (label === "reporter") return "The reporter";
   const [t, r] = label.split("-");
+  if (r && /^s\d+$/i.test(r)) return `${swarmSlotName(r)} (${teamName(t)})`;
+  if (r === "synth") return `Synthesizer (${teamName(t)})`;
   return `${nice[r] || r} (${teamName(t)})`;
 };
 const ago = (t) => { const m = Math.round(((SNAP ? SNAP.taken : Date.now() / 1000) - t) / 60); return m < 1 ? "just now" : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
@@ -240,13 +242,55 @@ function renderDash(s) {
   $("#planner").innerHTML = `<button type="button" class="ag-row" data-term="planner" title="Open Planner in Agents"><span class="dot ${pa === "idle" ? "" : /held|waiting|blocked|failed/.test(pa) ? "waiting" : "working"}"></span><strong>Planner</strong>
     <span class="act">${pa === "idle" ? "idle" : esc(pa) + ", " + pm + " min"}</span></button>`;
   setHtml($("#planner-queued"), queuedHtml(queued.filter(x => x.agent === "planner"), true));
+  const swarmStageLabel = {
+    charter: "Drafting approaches",
+    explore: "Exploring in parallel",
+    review: "Comparative review",
+    decide: "Choosing winner",
+    synthesize: "Synthesizing top 2",
+    synth_review: "Reviewing synthesis",
+  };
   $("#teams").innerHTML = s.teams.map(t => {
-    const agents = Object.entries(t.agents).map(([r, [act, min]]) => {
+    const sw = t.swarm;
+    const agents = Object.entries(t.agents).filter(([r]) => !(sw && r === "coder")).map(([r, [act, min]]) => {
       const cls = act === "idle" ? "" : /failed/.test(act) ? "bad" : /held|waiting|blocked/.test(act) ? "waiting" : "working";
       const label = `${t.id}-${r}`;
       return `<li><button type="button" class="ag-row" data-term="${label}" title="Open in Agents"><span class="dot ${cls}"></span><span class="role">${nice[r] || r}</span>
         <span class="act">${act === "idle" ? "idle" : esc(act) + ", " + min + " min"}</span></button></li>`;
     }).join("");
+    let swarmBlock = "";
+    if (sw) {
+      const stgTxt = swarmStageLabel[sw.stage] || sw.stage || "";
+      const expRows = (sw.explorers || []).map(e => {
+        const cls = e.status === "ready" ? "good" : (e.status === "error" || e.status === "abandoned") ? "bad"
+          : (e.wait || e.heavy === "waiting" || /waiting|held|blocked/.test(e.activity || "")) ? "waiting"
+          : (e.status === "running" || (e.activity && e.activity !== "idle")) ? "working" : "";
+        const heavyCue = e.heavy === "waiting" ? "waiting for heavy local slot" : e.heavy === "running" ? "heavy local run" : "";
+        const actBits = [
+          e.model || kindName[e.kind] || e.kind || "",
+          heavyCue || (e.status === "ready" ? `ready${e.commits ? ` · ${e.commits} commit${e.commits === 1 ? "" : "s"}` : ""}`
+            : e.status === "abandoned" ? "abandoned"
+            : e.status === "error" ? "error"
+            : e.wait ? "waiting on external job"
+            : (e.activity && e.activity !== "idle" ? `${e.activity}, ${e.min} min` : e.status || "pending")),
+        ].filter(Boolean);
+        return `<li><button type="button" class="ag-row swarm-row" data-term="${esc(e.label)}" title="Open ${esc(swarmSlotName(e.slot))} in Agents"><span class="dot ${cls}"></span><span class="role">${esc(swarmSlotName(e.slot))}</span><span class="sw-app">${esc(e.approach || "")}</span>
+          <span class="act">${esc(actBits.join(" · "))}</span></button></li>`;
+      }).join("");
+      let synthRow = "";
+      if (sw.synthesizer) {
+        const sy = sw.synthesizer;
+        const cls = sy.status === "ready" ? "good" : sy.status === "error" ? "bad" : sy.heavy === "waiting" ? "waiting" : "working";
+        const fromTxt = (sy.from_slots || []).map(swarmSlotName).join(" + ");
+        const actBits = [sy.model || kindName[sy.kind] || "", sy.heavy === "waiting" ? "waiting for heavy local slot" : (sy.activity || sy.status)].filter(Boolean);
+        synthRow = `<li><button type="button" class="ag-row swarm-row" data-term="${esc(sy.label)}" title="Open Synthesizer in Agents"><span class="dot ${cls}"></span><span class="role">Synthesizer</span><span class="sw-app">${esc(fromTxt)}</span>
+          <span class="act">${esc(actBits.join(" · "))}</span></button></li>`;
+      }
+      swarmBlock = `<div class="swarm-box"><div class="swarm-head"><strong>Swarm · Round ${esc(sw.round)} of ${esc(sw.max_rounds)}</strong><span class="hint">${esc(stgTxt)}</span></div>
+        ${(expRows || synthRow) ? `<ul class="agents swarm-agents">${expRows}${synthRow}</ul>` : ""}</div>`;
+    } else if (t.pending_swarm) {
+      swarmBlock = `<div class="note">Swarm exploration queued to start after the current step.</div>`;
+    }
     let waitNote = "";
     if (t.wait) {
       const wl = t.wait_log;
@@ -255,9 +299,12 @@ function renderDash(s) {
     }
     const tQueued = queuedHtml(queued.filter(x => x.agent.startsWith(t.id + "-")));
     const notes = (t.error ? `<div class="note bad">Stopped by an error: ${esc(t.error)}. Check its agents' terminals, then press Resume.</div>` : "") + waitNote;
+    const stepRight = sw
+      ? `swarm round ${sw.round}/${sw.max_rounds}`
+      : `${t.step ? "step " + t.step + ", " : ""}${t.parked ? "holding" : phaseText[t.phase] || t.phase}`;
     return `<div class="team" data-team="${esc(t.id)}"><div class="thead"><strong>${esc(teamName(t.id))}</strong><span class="ws" title="${esc(t.workstream || "")}">${esc(t.plain || t.workstream || "no workstream yet")}</span>
-      <span class="tstep">${t.step ? "step " + t.step + ", " : ""}${t.parked ? "holding" : phaseText[t.phase] || t.phase}</span></div>
-      <ul class="agents">${agents}</ul>${tQueued}${notes}</div>`;
+      <span class="tstep">${esc(stepRight)}</span></div>
+      ${swarmBlock}<ul class="agents">${agents}</ul>${tQueued}${notes}</div>`;
   }).join("") || `<div class="team">No teams yet; the planner sets them up at the first checkpoint.</div>`;
   $("#cps").innerHTML = s.checkpoint_list.length ? `<ul class="plain">${[...s.checkpoint_list].reverse().map(c => {
       const id = "c" + String(c.id).padStart(2, "0");

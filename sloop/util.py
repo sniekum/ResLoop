@@ -57,7 +57,8 @@ def read_marker(path: Path, key: str, since=None):
 
 def strip_markers(text: str) -> str:
     return "\n".join(l for l in text.splitlines() if not re.match(
-        r"^\W*(STATUS|VERDICT|ASSESSMENT|PLAN|ORDER_MET|WAIT_FOR|WAIT_LOG|CLAIM_NEW|CLAIM_EVIDENCE|CLAIM_STATUS|"
+        r"^\W*(STATUS|VERDICT|ASSESSMENT|PLAN|EXPLORER|SWARM_REVIEW|SWARM_DECISION|ORDER_MET|WAIT_FOR|WAIT_LOG|"
+        r"CLAIM_NEW|CLAIM_EVIDENCE|CLAIM_STATUS|"
         r"MILESTONE_STATUS|MILESTONE_NOTE|MILESTONE_CHECK|FINDING_SET|FINDING_WHY|FINDING_CLAIMS|FINDING_DROP)\s*:",
         l)).strip()
 

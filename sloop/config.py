@@ -49,6 +49,11 @@ CHAT_MODELS = [                    # the app's chat about a project: command-lin
 ]
 CHAT_TIMEOUT_SEC = 900             # longest a chat reply may take
 MAX_TEAMS = 3                      # most workstreams the planner may run in parallel
+SWARM_ALLOW_SUGGESTIONS = True     # planner may suggest a swarm via Requests when stuck/at a fork (never auto-launches)
+SWARM_MAX_EXPLORERS = 3            # max isolated parallel explorers per swarm round (2-6)
+SWARM_MAX_ROUNDS = 2               # max exploration rounds before forced convergence (1-4)
+SWARM_EXPLORER_MODELS = "diverse_frontier"  # "diverse_frontier" (installed frontier CLIs) or "same" (CODER_MODEL)
+SWARM_MAX_LOCAL_HEAVY = 1          # max concurrent heavy local GPU/RAM runs across swarm explorers (0 = unlimited)
 CHECKPOINT_EVERY = 5               # steps (per team) between scheduled checkpoints
 TRIGGER_NO_COMMIT_STEPS = 3        # early checkpoint: a team's coder made no commit this many steps in a row
 TRIGGER_BOTH_CHANGES_STEPS = 3     # early checkpoint: both reviewers asked for changes this many steps in a row
@@ -139,6 +144,11 @@ EDITABLE_KEYS = (
     "SCIENCE_MODEL",
     "REPORTER_MODEL",
     "MAX_TEAMS",
+    "SWARM_ALLOW_SUGGESTIONS",
+    "SWARM_MAX_EXPLORERS",
+    "SWARM_MAX_ROUNDS",
+    "SWARM_EXPLORER_MODELS",
+    "SWARM_MAX_LOCAL_HEAVY",
     "CHECKPOINT_EVERY",
     "TRIGGER_SINGLE_REVIEWER_CHANGES",
     "PLANNER_RESET_EVERY",
@@ -413,6 +423,51 @@ def resolve_role_spec(role: str, path: str = None) -> dict:
         "fallback": fell_back,
         "installed": kind in avail,
     }
+
+
+SWARM_MODEL_STRATEGIES = ("diverse_frontier", "same")
+
+
+def resolve_swarm_explorer_specs(k: int, strategy: str = None, path: str = None) -> list:
+    """Resolve (kind, args, model) for `k` swarm explorers.
+    - `"diverse_frontier"` (default): Explorer 1 uses resolved `coder`; Explorers 2..K round-robin across
+      other installed frontier CLIs reusing each CLI's configured frontier role args (never weak/mini models).
+      Automatically falls back to single-model Self-MoA (`coder`) when only 1 CLI is installed.
+    - `"same"`: All K explorers use the resolved `coder` model/args (Self-MoA with distinct approach charters).
+    """
+    n = max(1, int(k or 1))
+    strat = str(strategy or globals().get("SWARM_EXPLORER_MODELS") or "diverse_frontier").strip().lower()
+    if strat not in SWARM_MODEL_STRATEGIES:
+        strat = "diverse_frontier"
+    coder = resolve_role_spec("coder", path=path)
+    coder_entry = {"kind": coder["kind"], "args": list(coder.get("args") or [])}
+    pool = [coder_entry]
+    if strat == "diverse_frontier":
+        avail = installed_clis(path=path)
+        seen_kinds = {coder_entry["kind"]}
+        # Reuse configured frontier role specs for other installed CLIs so user model/effort overrides apply
+        role_by_kind = {}
+        for role in ("planner", "bugs", "science", "reporter"):
+            spec = resolve_role_spec(role, path=path)
+            rk = spec.get("kind") or ""
+            if rk and rk in avail and rk not in role_by_kind:
+                role_by_kind[rk] = {"kind": rk, "args": list(spec.get("args") or [])}
+        for kind in avail:
+            if kind in seen_kinds:
+                continue
+            seen_kinds.add(kind)
+            entry = role_by_kind.get(kind) or {"kind": kind, "args": _borrow_args_for_kind(kind)}
+            pool.append(entry)
+    out = []
+    for i in range(n):
+        chosen = pool[i % len(pool)]
+        out.append({
+            "slot": f"s{i + 1}",
+            "kind": chosen["kind"],
+            "args": list(chosen["args"]),
+            "model": agent_model_label(chosen["kind"], args=chosen["args"]),
+        })
+    return out
 
 
 def preflight_roles(path: str = None, include_reporter: bool = False) -> dict:
@@ -801,6 +856,10 @@ def editable_config(path: str = None) -> dict:
         "role_defaults": role_defaults,
         "preflight": {k: pf[k] for k in ("ok", "installed_clis", "missing", "fallbacks", "message", "fallback_note")},
         "choices": {
+            "SWARM_EXPLORER_MODELS": [
+                {"value": "diverse_frontier", "label": "Diverse frontier models (recommended)", "ok": True},
+                {"value": "same", "label": "Same model (Coder on all explorers)", "ok": True},
+            ],
             "BRIEFING_MODEL": flat_choices,
             "ADVISOR_MODEL": flat_choices,
             "DATAVIZ_MODEL": flat_choices,
@@ -1085,6 +1144,9 @@ def _coerce_setting(key: str, val):
         n = int(val)
         bounds = {
             "MAX_TEAMS": (1, 8),
+            "SWARM_MAX_EXPLORERS": (2, 6),
+            "SWARM_MAX_ROUNDS": (1, 4),
+            "SWARM_MAX_LOCAL_HEAVY": (0, 8),
             "CHECKPOINT_EVERY": (1, 50),
             "TRIGGER_SINGLE_REVIEWER_CHANGES": (1, 20),
             "PLANNER_RESET_EVERY": (0, 100),
@@ -1115,6 +1177,11 @@ def _coerce_setting(key: str, val):
         return items
     if isinstance(default, str):
         s = str(val or "").strip()
+        if key == "SWARM_EXPLORER_MODELS":
+            low = s.lower()
+            if low not in SWARM_MODEL_STRATEGIES:
+                raise ValueError(f"{key} must be one of: {', '.join(SWARM_MODEL_STRATEGIES)}")
+            return low
         if key in MODEL_SETTING_KEYS or key in ROLE_MODEL_KEYS:
             chat_models = globals().get("CHAT_MODELS") or []
             valid_kinds = {str(m.get("kind") or "") for m in chat_models} & {"claude", "codex", "agy"}
@@ -1181,7 +1248,7 @@ LOOP = ".herdr-loop"
 LEAD = "t1"
 REVIEW_ROLES = ("bugs", "science")
 ROLE_TITLE = {"planner": "PLANNER", "coder": "CODER", "bugs": "BUG REVIEWER", "science": "SCIENCE REVIEWER",
-              "reporter": "REPORTER"}
+              "reporter": "REPORTER", "explorer": "SWARM EXPLORER", "synthesizer": "SWARM SYNTHESIZER"}
 SHARED_FILES = ("PROTOCOL.md", "NOTEBOOK.md", "NOTES.md", "KICKOFF.md", "PLAN.md")
 CHUNK_MS = 120_000
 MARKERS = {
@@ -1191,6 +1258,9 @@ MARKERS = {
     "PLAN": ["CONTINUE", "COMPLETE", "NEEDS_HUMAN"],
     "DECK": ["UPDATED", "UNCHANGED"],
     "STORY": ["UPDATED", "UNCHANGED"],
+    "EXPLORER": ["CANDIDATE_READY", "ABANDONED", "WAITING", "NEEDS_HUMAN"],
+    "SWARM_REVIEW": ["REVIEWED", "NEEDS_HUMAN"],
+    "SWARM_DECISION": ["PROMOTE", "SYNTHESIZE", "NEXT_ROUND", "NO_WINNER", "NEEDS_HUMAN"],
 }
 MARKER_HINTS = {
     "DIRECTIVE_DONE": "your directive's 'Done when' criteria are met; cite the evidence",
@@ -1199,13 +1269,20 @@ MARKER_HINTS = {
     "OFF_TRACK": "drifting from the directive or the objective, or going in circles: calls an early checkpoint",
     "COMPLETE": "the scientific objective is met: ends the loop",
     "NEEDS_HUMAN": "only if you critically need the human; write a 'Question for the human' section",
+    "CANDIDATE_READY": "finished exploring your assigned approach and wrote CANDIDATE.md with honest dev metrics",
+    "ABANDONED": "approach proved infeasible or a dead end; explain why clearly in CANDIDATE.md",
+    "REVIEWED": "finished comparing all swarm candidates side-by-side",
+    "PROMOTE": "merge ONE winning slot (e.g. SWARM_DECISION: PROMOTE: s2) into the team branch and converge",
+    "SYNTHESIZE": "combine two complementary slots (e.g. SWARM_DECISION: SYNTHESIZE: s1, s2) in 1 convergence round",
+    "NEXT_ROUND": "keep elite(s) and spawn orthogonal replacement angles for the next exploration round",
+    "NO_WINNER": "no valid candidate cleared the bar; archive lessons and re-plan cleanly",
 }
 DEFAULT_REMINDER = 'Follow "Writing for the human" in PROTOCOL.md.'
 RULE_FILES = {"everyone": "everyone.md", "writing": "writing.md", "planner": "planner.md", "coder": "coder.md",
               "bugs": "bug-reviewer.md", "science": "science-reviewer.md", "claims": "claims.md",
               "milestones": "milestones.md", "goals_milestones": "objective-and-milestones.md", "reporter": "reporter.md",
               "slides_story": "slides-story.md", "slides_review": "slides-review.md", "slides_lint": "slides-lint.md",
-              "plain": "plain.md", "setup": "setup.md"}
+              "plain": "plain.md", "setup": "setup.md", "swarm": "swarm.md"}
 ORDER_ACTIONS = ("stop", "pause", "notify", "checkpoint")
 ORDER_EVENTS = ("next_checkpoint", "directive_done", "step_done", "milestone_done")
 EVENT_TEXT = {"next_checkpoint": "at the next checkpoint", "directive_done": "when a team next finishes its directive",
@@ -1224,7 +1301,8 @@ CHECK_STATES = ("met", "partly", "open", "moot")  # the progress of a milestone'
 CLAIM_STATUS_CAN = {"supported": ("science",), "refuted": ("science",), "proposed": ("science",),
                     "contested": ("science", "bugs"), "retracted": ("coder", "science", "planner")}
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg")
-FEED_KINDS = {"steps": ("step",), "checkpoints": ("checkpoint", "rollback"), "questions": ("question", "answer"),
+FEED_KINDS = {"steps": ("step",), "swarms": ("swarm",), "checkpoints": ("checkpoint", "rollback"),
+              "questions": ("question", "answer"),
               "decisions": ("answer", "proposal", "proposal_decided", "human_change", "order_fired")}
 HERDR_TESTED_FILE = BASE_DIR / "herdr-tested.json"
 

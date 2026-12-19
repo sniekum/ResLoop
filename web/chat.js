@@ -103,6 +103,16 @@ function aboutItem(kind, id) {
     if ((e.results || []).length) L.push("Experiments:", ...e.results.map(r => `- ${typeof r === "string" ? r : r.id}`));
     return {kind, label: `step ${e.step} of ${teamName(e.team)}`, detail: L.join("\n")};
   }
+  if (kind === "swarm" && FD) {
+    const e = FD.entries.find(x => String(x.n) === String(id)); if (!e) return null;
+    L.push(`Swarm ${e.swarm_id || ""} round ${e.round || 1}/${e.max_rounds || 1} on ${teamName(e.team)} (goal: ${e.goal || e.workstream || "?"}), ${when(e.t)}. Decision: ${e.decision || "?"}${e.winner ? ` (${e.winner})` : ""}.`,
+      `Artifacts are in .herdr-loop/swarms/${e.swarm_id || ""}/.`);
+    if (e.summary) L.push(`Summary:\n\n${e.summary}`);
+    if ((e.candidates || []).length) {
+      L.push("Candidates:", ...e.candidates.map(c => `- ${c.slot} (${c.approach || ""}, ${c.model || ""}, ${c.status || ""}): ${c.metrics || ""}${c.bug_note ? ` | Bugs: ${c.bug_note}` : ""}${c.science_note ? ` | Science: ${c.science_note}` : ""}`));
+    }
+    return {kind: "step", label: `swarm round ${e.round || 1} of ${teamName(e.team)}`, detail: L.join("\n")};
+  }
   if (kind === "briefing" && BR && BR.brief && BR.brief.text) {
     return {kind: "other", label: "the Project Brief",
             detail: `The current Project Brief (written by ${BR.brief.model || "the briefing model"}):\n\n${clip(BR.brief.text, 6000)}`};

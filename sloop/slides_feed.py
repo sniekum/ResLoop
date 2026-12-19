@@ -1835,7 +1835,7 @@ def feed_view(repo: Path, team: str = "", kind: str = "", milestone: str = "", l
     def keep(e):
         k = e.get("kind")
         if k in ("checkpoint", "rollback"):
-            return not want or k in want or kind in ("steps", "questions")
+            return not want or k in want or kind in ("steps", "swarms", "questions")
         if want and k not in want:
             return False
         if team and e.get("team") != team and team_of(e.get("agent")) != team:

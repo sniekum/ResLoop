@@ -102,31 +102,6 @@ function versionChanges(ver) {
     structured: false,
   };
 }
-function changesSinceVersion(versions, seenV, latestV) {
-  if (!seenV || !latestV || latestV <= seenV) return null;
-  const newer = [...(versions || [])].filter(x => x.v > seenV && x.v <= latestV).sort((a, b) => a.v - b.v);
-  if (!newer.length) return null;
-  const byKey = new Map();
-  for (const ver of newer) {
-    const vc = versionChanges(ver);
-    for (const item of [...vc.belief, ...vc.added, ...vc.evidence]) {
-      const k = item.id || item.title;
-      const prev = byKey.get(k);
-      if (!prev) byKey.set(k, {...item});
-      else if (item.kind === "belief") {
-        byKey.set(k, {...item, was: prev.was || item.was, now: item.now || item.title});
-      } else if (prev.kind === "evidence" && item.kind === "new") {
-        byKey.set(k, {...item});
-      }
-    }
-  }
-  const items = [...byKey.values()];
-  const belief = items.filter(x => x.kind === "belief");
-  const added = items.filter(x => x.kind === "new");
-  const evidence = items.filter(x => x.kind === "evidence");
-  if (!belief.length && !added.length && !evidence.length) return null;
-  return {fromV: seenV, toV: latestV, belief, added, evidence, keys: new Set(byKey.keys())};
-}
 
 function storyMainPoint(storyText) {
   const m = String(storyText || "").match(/^##\s+The main point\s*\n+([\s\S]*?)(?=\n##\s|$)/im);
@@ -247,13 +222,9 @@ function renderSlides() {
   const anyBusy = saBusy || loopBusy || loopQueued;
   const slides = slList(SL), n = slides.length;
   slIdx = Math.max(0, Math.min(slIdx, n - 1));
-  const latestV = (SL.versions && SL.versions.length) ? SL.versions[0].v : (SL.v || 0);
-  let seenV = (!SNAP && SEL) ? store.get("slseen:" + SEL, null) : latestV;
-  if (!SNAP && SEL && seenV === null && latestV > 0) { seenV = latestV; store.set("slseen:" + SEL, latestV); }
   const cur = SL.versions.find(x => x.v === SL.v), vc = versionChanges(cur);
   const changedKeys = new Set([...vc.belief, ...vc.evidence].map(x => x.id || x.title));
   const addedKeys = new Set(vc.added.map(x => x.id || x.title));
-  const since = (!SNAP && (!slVer || slVer === latestV)) ? changesSinceVersion(SL.versions, seenV, latestV) : null;
   const s = slides[slIdx];
   const prevSlides = slPrevList(SL);
   const prevMatch = s && ((s.id && prevSlides.find(x => x.id && x.id === s.id)) || prevSlides.find(x => x.title === s.title));
@@ -376,19 +347,6 @@ function renderSlides() {
       ${revDetails}
       ${lintDetails}
       ${cur.note ? `<div class="prose">${linkNoteIds(md(cur.note), slides)}</div>` : ""}</details>` : "";
-  const sinceLead = since ? (() => {
-    const bits = [
-      since.belief.length && `${since.belief.length} belief${since.belief.length === 1 ? "" : "s"} changed`,
-      since.added.length && `${since.added.length} new slide${since.added.length === 1 ? "" : "s"}`,
-      since.evidence.length && `${since.evidence.length} updated`,
-    ].filter(Boolean).join(", ");
-    const links = [
-      ...since.belief.map(b => `<span class="sl-since-item"><span class="sl-was">${esc(b.was || "")}</span> → ${slideLink(slides, b, b.now || b.title)}</span>`),
-      ...since.added.map(a => `<span class="sl-since-item">New: ${slideLink(slides, a)}</span>`),
-      ...since.evidence.slice(0, 4).map(ev => `<span class="sl-since-item">${slideLink(slides, ev)}</span>`),
-    ].join(" · ");
-    return `<div class="sl-since"><div class="sl-since-top"><strong>Since version ${since.fromV}:</strong> <span>${esc(bits)}</span><button type="button" class="quiet" data-slseen="${since.toV}">Mark seen</button></div>${links ? `<div class="sl-since-links">${links}</div>` : ""}</div>`;
-  })() : "";
   const oldList = box.querySelector(".sllist"), oldMain = box.querySelector(".slmain");
   const keep = {list: oldList ? oldList.scrollTop : 0, main: oldMain && +box.dataset.idx === slIdx ? oldMain.scrollTop : 0};
   box.dataset.idx = slIdx;
@@ -408,12 +366,10 @@ function renderSlides() {
   }
 
   const slideBtn = (x, i) => {
-    const k = x.id || x.title;
-    const isSeenNew = !!(since && (since.keys.has(x.id) || since.keys.has(x.title)));
     const isAdded = addedKeys.has(x.id) || addedKeys.has(x.title);
     const isChanged = changedKeys.has(x.id) || changedKeys.has(x.title);
     return `<button class="sli${i === slIdx ? " sel" : ""}${x.divider ? " sli-div" : ""}" data-sl="${i}">
-        <span class="sln">${i + 1}</span>${isSeenNew ? `<span class="sli-dot" title="Changed since version ${since.fromV}"></span>` : ""}<span class="slt">${esc(x.title)}</span>${isAdded ? `<span class="slbadge">new</span>` : isChanged ? `<span class="slbadge">changed</span>` : ""}</button>`;
+        <span class="sln">${i + 1}</span><span class="slt">${esc(x.title)}</span>${isAdded ? `<span class="slbadge">new</span>` : isChanged ? `<span class="slbadge">changed</span>` : ""}</button>`;
   };
   const hasSections = slides.some(x => x.section);
   let listHtml;
@@ -436,7 +392,7 @@ function renderSlides() {
     ? `<div class="row slnav"><button data-slgo="-1"${slIdx ? "" : " disabled"}>← Previous</button>${navSec}<span class="hint">${slIdx + 1} of ${n}</span><button data-slgo="1"${slIdx < n - 1 ? "" : " disabled"}>Next →</button></div>`
     : "";
   box.innerHTML = `<div class="sl"><nav class="sllist">${listHtml}</nav>
-      <div class="slmain">${tools}${genBar}${sinceLead}${chg}
+      <div class="slmain">${tools}${genBar}${chg}
         ${view}
         ${navBar}
       </div></div>`;
@@ -506,14 +462,13 @@ $("#story-form")?.addEventListener("submit", async (e) => {
 });
 
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-sl],[data-slgo],[data-slcmp],[data-slseen],[data-slview],[data-slstory-edit],[data-slregen],[data-slstop],[data-slupdate],[data-slask],[data-slprint],[data-slexport],[data-slexport-quiz]"); if (!b) return;
+  const b = e.target.closest("[data-sl],[data-slgo],[data-slcmp],[data-slview],[data-slstory-edit],[data-slregen],[data-slstop],[data-slupdate],[data-slask],[data-slprint],[data-slexport],[data-slexport-quiz]"); if (!b) return;
   const d = b.dataset;
   if (d.sl !== undefined) return goSlide(+d.sl);
   if (d.slgo) return goSlide(slIdx + +d.slgo);
   if (d.slview !== undefined) { slViewMode = d.slview === "storyline" ? "storyline" : "slides"; renderSlides(); return; }
   if (d.slstoryEdit !== undefined) { openStoryEditor(); return; }
   if (d.slcmp !== undefined) { slCompare = !slCompare; renderSlides(); return; }
-  if (d.slseen !== undefined) { if (SEL) store.set("slseen:" + SEL, +d.slseen); renderSlides(); return; }
   if (d.slexport !== undefined || d.slexportQuiz !== undefined) {
     const quiz = d.slexportQuiz !== undefined ? "&quiz=1" : "";
     const url = withT(`/api/slides/export?repo=${encodeURIComponent(SEL)}&v=${slVer}${quiz}`);

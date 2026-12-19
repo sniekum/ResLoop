@@ -36,7 +36,7 @@ async function snapGet(path) {
 function snapFeed(D, q) {   // feed_view's filters (sloop/slides_feed.py), over the whole feed
   const F = D.feed, want = D.feedKinds[q.kind] || [];
   const keep = (e) => {
-    if (e.kind === "checkpoint" || e.kind === "rollback") return !want.length || want.includes(e.kind) || ["steps", "questions"].includes(q.kind);
+    if (e.kind === "checkpoint" || e.kind === "rollback") return !want.length || want.includes(e.kind) || ["steps", "swarms", "questions"].includes(q.kind);
     if (want.length && !want.includes(e.kind)) return false;
     if (q.team && e.team !== q.team && String(e.agent || "").split("-")[0] !== q.team) return false;
     return !q.milestone || e.milestone === q.milestone;
