@@ -405,10 +405,12 @@ def read_live_plain_settings() -> bool:
 
 
 def plain_models() -> tuple:
-    """(writer, reviewer): model dicts or None. The reviewer defaults to an installed model of another kind."""
+    """(writer, reviewer): model dicts or None. Built-in reviewer stays cross-provider if writer switches."""
     writer, _, _, models = cfg.resolve_model_setting("PLAIN_MODEL")
     reviewer, configured, _, _ = cfg.resolve_model_setting("PLAIN_REVIEW_MODEL")
-    if not configured and writer:
+    explicit = cfg.is_model_setting_explicit("PLAIN_REVIEW_MODEL")
+    need_other = (not configured) or (not explicit and writer and reviewer and reviewer.get("kind") == writer.get("kind"))
+    if need_other and writer:
         other = next((m for m in models if m["ok"] and m["kind"] != writer["kind"]), None)
         reviewer = dict(other, spec=other["name"], model_id="", cli_name=other["name"]) if other else writer
     return (writer if writer and writer.get("ok") else None), (reviewer if reviewer and reviewer.get("ok") else None)

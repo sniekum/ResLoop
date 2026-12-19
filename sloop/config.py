@@ -16,19 +16,19 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # ═══════════════ DEFAULTS (override them in herdr_loop_config.py) ═══════════════
 PLANNER = {"kind": "agy", "args": []}
 TEAM_ROLES = {                     # every team has these three agents
-    "coder": {"kind": "agy", "args": []},
-    "bugs": {"kind": "codex", "args": []},       # bug reviewer: correctness, tests, reproducibility
+    "coder": {"kind": "codex", "args": []},      # coder: implements code and runs experiments
+    "bugs": {"kind": "agy", "args": []},         # bug reviewer: correctness, tests, reproducibility
     "science": {"kind": "claude", "args": []},   # science reviewer: methodology, validity, claims
 }
 AGENT_ARGS: dict = {}              # shortcut: {"planner": [...], "coder": [...], "bugs": [...], "science": [...]}
-REPORTER = {"kind": "agy", "args": []}     # keeps the slides (projects with a project record); without args of its
+REPORTER = {"kind": "claude", "args": []}  # keeps the slides (projects with a project record); without args of its
                                            # own, it uses those of another agent of the same kind
-PLANNER_MODEL = ""                 # model/effort override for Planner (empty = PLANNER/AGENT_ARGS default)
-CODER_MODEL = ""                   # model/effort override for Team Coders (empty = TEAM_ROLES/AGENT_ARGS default)
-BUGS_MODEL = ""                    # model/effort override for Bug / code reviewers (empty = default)
-SCIENCE_MODEL = ""                 # model/effort override for Science reviewers (empty = default)
-REPORTER_MODEL = ""                # model/effort override for Overview Slides writer (empty = default)
-SLIDES_REVIEW_MODEL = ""           # model that reviews Overview Slides (empty = an installed model of another kind)
+PLANNER_MODEL = "agy:gemini-4-neon@xhigh"  # model/effort for Planner (empty = PLANNER/AGENT_ARGS default)
+CODER_MODEL = "codex:gpt-6.3-astra@high"   # model/effort for Team Coders (empty = TEAM_ROLES/AGENT_ARGS default)
+BUGS_MODEL = "agy:gemini-4-neon@high"      # model/effort for Bug / code reviewers (empty = default)
+SCIENCE_MODEL = "claude:opus@xhigh"        # model/effort for Science reviewers (empty = default)
+REPORTER_MODEL = "claude:opus@high"        # model/effort for Overview Slides writer (empty = default)
+SLIDES_REVIEW_MODEL = "agy:gemini-4-neon@high"  # model that reviews Overview Slides (empty = auto other provider)
 SLIDES_AFTER_CHECKPOINT = True     # the reporter updates the slides after every checkpoint (and whenever you ask)
 SLIDES_PLAIN_WAIT_SEC = 900        # after a checkpoint, the slides wait this long at most for the plain words to finish
 SLIDES_STORY = True                # plan Overview Slides from a story contract (story.md) and storyline (storyline.json)
@@ -36,12 +36,12 @@ SLIDES_COLD_READ = True            # review Overview Slides with a separate cold
 BRIEFING_AFTER_CHECKPOINT = True   # auto-refresh the independent Project Brief after every checkpoint
 BRIEFING_MODEL = ""                # model name from CHAT_MODELS for Project Brief (empty = first installed)
 ADVISOR_MODEL = ""                 # model name from CHAT_MODELS for Research Advisor & record drafting (empty = first installed)
-DATAVIZ_MODEL = ""                 # model name from CHAT_MODELS for DataViz generation (empty = first installed)
-DATAVIZ_REVIEW_MODEL = ""          # model that reviews DataViz figures (empty = an installed one of another kind than the builder)
+DATAVIZ_MODEL = "claude:opus@high"         # model for DataViz generation (empty = first installed)
+DATAVIZ_REVIEW_MODEL = "codex:gpt-6.3-astra@high"  # model that reviews DataViz figures (empty = auto other provider)
 PLAIN_AFTER_CHECKPOINT = True      # rewrite the Explorer's changed parts in plain words after every checkpoint
 PLAIN_COLD_READ = True             # review Milestones plain words with a separate blind cold read before accuracy check
-PLAIN_MODEL = ""                   # model name from CHAT_MODELS that writes the Explorer's plain words (empty = first installed)
-PLAIN_REVIEW_MODEL = ""            # model that reviews them (empty = an installed one of another kind than the writer)
+PLAIN_MODEL = "claude:opus@high"           # model that writes Milestones plain words (empty = first installed)
+PLAIN_REVIEW_MODEL = "codex:gpt-6.3-astra@high"    # model that reviews Milestones plain words (empty = auto other provider)
 CHAT_MODELS = [                    # the app's chat about a project: command-line agents run headless on your
     {"name": "Claude Code", "kind": "claude", "args": []},   # subscriptions; "args" picks a model, e.g.
     {"name": "Codex", "kind": "codex", "args": []},          # ["--model", "sonnet"]; kinds: claude, codex, agy
@@ -64,10 +64,12 @@ HEADLESS_REVIEWERS = False         # run step/checkpoint reviews headless (codex
 ISOLATE_LEAD_TEAM = False          # run team t1 in its own git worktree instead of the main checkout
 TEAM_LOCAL_REPLAN = True           # replan a finished team locally when another team is mid-long-turn
 RESET_AT_CHECKPOINT = False        # legacy: force hard context clear on all team roles at every checkpoint
-PLANNER_RESET_EVERY = 8            # soft-compact planner every N checkpoints; hard-reset every 2*N (0 = off)
-CODER_COMPACT_TURNS = 10           # soft-compact coder after N turns since last compact/reset (0 = off)
-CODER_RESET_TURNS = 16             # hard-reset coder after N turns since last reset (0 = off)
-REVIEWER_RESET_TURNS = 8           # hard-reset reviewers after N turns since last reset (0 = off)
+PLANNER_COMPACT_CHECKPOINTS = 8    # soft-compact planner every N checkpoints where supported (0 = off)
+PLANNER_RESET_CHECKPOINTS = 16     # hard-reset planner every N checkpoints (0 = off)
+PLANNER_RESET_EVERY = 8            # legacy alias (maps to compact=N, reset=2*N if set in older herdr_loop_config.py)
+CODER_COMPACT_TURNS = 8            # soft-compact coder after N turns since last compact/reset (0 = off)
+CODER_RESET_TURNS = 18             # hard-reset coder after N turns since last reset (0 = off)
+REVIEWER_RESET_TURNS = 6           # hard-reset reviewers after N turns since last reset (0 = off)
 CLEAR_COMMAND = {"agy": "/clear", "codex": "/clear", "claude": "/clear"}
 CLEAR_WAIT_SEC = 4
 COMPACT_COMMAND = {
@@ -151,7 +153,8 @@ EDITABLE_KEYS = (
     "SWARM_MAX_LOCAL_HEAVY",
     "CHECKPOINT_EVERY",
     "TRIGGER_SINGLE_REVIEWER_CHANGES",
-    "PLANNER_RESET_EVERY",
+    "PLANNER_COMPACT_CHECKPOINTS",
+    "PLANNER_RESET_CHECKPOINTS",
     "CODER_COMPACT_TURNS",
     "CODER_RESET_TURNS",
     "REVIEWER_RESET_TURNS",
@@ -203,6 +206,7 @@ def _reset_defaults() -> None:
 
 _CONFIG_SIG = None
 _BASE_ROLE_KINDS: dict = {}
+_EXPLICIT_USER_KEYS: set = set()
 
 
 def _config_sig():
@@ -217,17 +221,26 @@ def _config_sig():
 
 
 def _load_user_config() -> None:
-    global _CONFIG_SIG, _BASE_ROLE_KINDS
+    global _CONFIG_SIG, _BASE_ROLE_KINDS, _EXPLICIT_USER_KEYS
     _reset_defaults()
     cfg = config_file()
     g = globals()
     _CONFIG_SIG = _config_sig()
+    _EXPLICIT_USER_KEYS = set()
     if cfg.exists():
         ns: dict = {}
         exec(compile(cfg.read_text(), str(cfg), "exec"), ns)
+        _EXPLICIT_USER_KEYS = {k for k in ns if k.isupper() and k in _DEFAULT_SETTINGS}
         for k, v in ns.items():
             if k.isupper() and k in _DEFAULT_SETTINGS:
                 g[k] = v
+        # Backwards compatibility: map legacy PLANNER_RESET_EVERY -> separate compact/reset settings unless overridden
+        if "PLANNER_RESET_EVERY" in ns:
+            legacy_pr = max(0, int(ns["PLANNER_RESET_EVERY"] or 0))
+            if "PLANNER_COMPACT_CHECKPOINTS" not in ns:
+                g["PLANNER_COMPACT_CHECKPOINTS"] = legacy_pr
+            if "PLANNER_RESET_CHECKPOINTS" not in ns:
+                g["PLANNER_RESET_CHECKPOINTS"] = 2 * legacy_pr
     legacy = {"codex": "bugs", "claude": "science"}  # v2 AGENT_ARGS keys
     for k, args in (g["AGENT_ARGS"] or {}).items():
         k = legacy.get(k, k) if legacy.get(k) not in g["AGENT_ARGS"] else k
@@ -382,17 +395,19 @@ def _resolve_default_kind(role: str, base_kind: str, avail: list, coder_kind: st
 
 def resolve_role_spec(role: str, path: str = None) -> dict:
     """Resolve effective (kind, args) for a loop role, automatically falling back to an installed CLI
-    when the role is on Default (no explicit *_MODEL override) and its default CLI isn't installed.
-    Explicit *_MODEL overrides never silently fall back so preflight can report the missing CLI clearly."""
+    when the role is on a built-in default (not explicitly pinned in herdr_loop_config.py) and its
+    default CLI isn't installed. Explicit user *_MODEL overrides never silently fall back so preflight
+    can report the missing CLI clearly."""
     g = globals()
     key = _ROLE_KEY_BY_ROLE.get(role, "")
     override = str(g.get(key) or "").strip() if key else ""
+    explicit = bool(override and key in _EXPLICIT_USER_KEYS)
     raw = _raw_role_config(role)
     raw_kind = str(raw.get("kind") or "").strip().lower()
     raw_args = list(raw.get("args") or [])
     avail = installed_clis(path=path)
 
-    if override:
+    if explicit:
         return {
             "role": role,
             "kind": raw_kind,
@@ -407,7 +422,7 @@ def resolve_role_spec(role: str, path: str = None) -> dict:
     if role in ("bugs", "science"):
         coder_raw = _raw_role_config("coder")
         coder_ov = str(g.get("CODER_MODEL") or "").strip()
-        if coder_ov:
+        if coder_ov and "CODER_MODEL" in _EXPLICIT_USER_KEYS:
             coder_kind = str(coder_raw.get("kind") or "").strip().lower()
         else:
             coder_kind, _ = _resolve_default_kind("coder", str(coder_raw.get("kind") or "").strip().lower(), avail)
@@ -419,7 +434,7 @@ def resolve_role_spec(role: str, path: str = None) -> dict:
         "kind": kind,
         "args": args,
         "configured_kind": raw_kind,
-        "override": "",
+        "override": "" if fell_back else override,
         "fallback": fell_back,
         "installed": kind in avail,
     }
@@ -847,10 +862,16 @@ def editable_config(path: str = None) -> dict:
         ek, _ = _resolve_default_kind(role, bk, avail, coder_kind=coder_eff)
         role_defaults[key] = _CLI_NAMES.get(ek, ek)
     pf = preflight_roles(path=path, include_reporter=False)
+    vals = {k: g[k] for k in EDITABLE_KEYS}
+    # If a role is using a built-in default whose CLI isn't installed, show Default (auto-fallback) in Settings
+    # so saving unrelated Settings never accidentally pins an uninstalled CLI into herdr_loop_config.py.
+    for key, role in _ROLE_SETTING_MAP:
+        if key in vals and key not in _EXPLICIT_USER_KEYS and (pf["roles"].get(role) or {}).get("fallback"):
+            vals[key] = ""
     return {
         "file": str(config_file()),
         "exists": config_file().exists(),
-        "values": {k: g[k] for k in EDITABLE_KEYS},
+        "values": vals,
         "defaults": {k: _DEFAULT_SETTINGS[k] for k in EDITABLE_KEYS},
         "model_groups": cat["groups"],
         "role_defaults": role_defaults,
@@ -887,13 +908,28 @@ def available_chat_models() -> list:
     return out
 
 
+def is_model_setting_explicit(key: str) -> bool:
+    """True when `key` is explicitly assigned in herdr_loop_config.py (vs. using Sloop's built-in default)."""
+    cf = config_file()
+    if not cf.exists():
+        return False
+    try:
+        ns: dict = {}
+        exec(compile(cf.read_text(), str(cf), "exec"), ns)
+        return key in ns
+    except Exception:
+        return False
+
+
 def resolve_model_setting(key: str, override: str = "") -> tuple:
     """Resolve a model setting against CHAT_MODELS, supporting '<kind>:<model_id>@<effort>' specs,
     '<harness>@<effort>', and legacy CLI names.
     Reads herdr_loop_config.py live so inline model edits apply immediately even to running processes.
+    Built-in defaults automatically fall back to an installed CLI if their default CLI isn't on PATH.
     Returns (model_dict_or_None, configured_spec, effective_label, models_list).
     """
     configured = str(globals().get(key) or "")
+    explicit_in_file = False
     cf = config_file()
     if cf.exists():
         try:
@@ -901,6 +937,7 @@ def resolve_model_setting(key: str, override: str = "") -> tuple:
             exec(compile(cf.read_text(), str(cf), "exec"), ns)
             if key in ns:
                 configured = str(ns[key] or "")
+                explicit_in_file = True
         except Exception:
             pass
     want = str(override or configured or "").strip()
@@ -952,6 +989,11 @@ def resolve_model_setting(key: str, override: str = "") -> tuple:
                     chosen["cli_name"] = m["name"]
                     chosen["name"] = model_display_name(chosen["spec"], fallback=m["name"])
                     break
+    # Built-in default whose CLI isn't installed auto-falls back cleanly to an installed CLI
+    if chosen is not None and not chosen.get("ok") and not override and not explicit_in_file:
+        chosen = None
+        configured = ""
+        want = ""
     if chosen is None and not want:
         base = next((m for m in models if m["ok"]), models[0] if models else None)
         if base is not None:
@@ -1149,7 +1191,8 @@ def _coerce_setting(key: str, val):
             "SWARM_MAX_LOCAL_HEAVY": (0, 8),
             "CHECKPOINT_EVERY": (1, 50),
             "TRIGGER_SINGLE_REVIEWER_CHANGES": (1, 20),
-            "PLANNER_RESET_EVERY": (0, 100),
+            "PLANNER_COMPACT_CHECKPOINTS": (0, 100),
+            "PLANNER_RESET_CHECKPOINTS": (0, 100),
             "CODER_COMPACT_TURNS": (0, 100),
             "CODER_RESET_TURNS": (0, 100),
             "REVIEWER_RESET_TURNS": (0, 100),

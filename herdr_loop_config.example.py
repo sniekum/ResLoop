@@ -2,12 +2,14 @@
 # Copy this file to herdr_loop_config.py (next to herdr_loop.py) and edit it. Anything you set here overrides
 # the defaults at the top of herdr_loop.py, and herdr_loop_config.py is never part of updates.
 
-# Which command-line agent plays each role. These are the defaults: agy (Antigravity) plans and codes,
-# Codex reviews for bugs, Claude Code reviews the science. Any agent herdr can start works.
+# Which command-line agent plays each role. Built-in defaults: Antigravity (Gemini 4 Neon xhigh) plans,
+# Codex (GPT-6.3 Astra high) codes, Antigravity (Gemini 4 Neon high) reviews for bugs, and Claude Code
+# (Claude Opus xhigh) reviews the science. Any installed agent herdr can start works (with automatic fallback
+# if a default CLI isn't installed).
 # PLANNER = {"kind": "agy", "args": []}
 # TEAM_ROLES = {
-#     "coder": {"kind": "agy", "args": []},
-#     "bugs": {"kind": "codex", "args": []},
+#     "coder": {"kind": "codex", "args": []},
+#     "bugs": {"kind": "agy", "args": []},
 #     "science": {"kind": "claude", "args": []},
 # }
 
@@ -16,40 +18,40 @@
 # answer in its terminal. These flags let the agents work without asking, inside each tool's own sandbox or
 # permission rules. Check what each one allows in that tool's documentation; delete a line to get prompts back.
 AGENT_ARGS = {
-    "planner": ["--mode=auto"],                                               # agy
-    "coder": ["--mode=auto"],                                                 # agy
-    "bugs": ["--sandbox", "workspace-write", "--ask-for-approval", "never"],  # codex
-    "science": ["--permission-mode", "auto"],                                 # claude
+    "planner": ["--mode=auto"],                                                # agy
+    "coder": ["--sandbox", "workspace-write", "--ask-for-approval", "never"],  # codex
+    "bugs": ["--mode=auto"],                                                   # agy
+    "science": ["--permission-mode", "auto"],                                  # claude
 }
 
 # Per-role model/effort overrides (also editable in Sloop's Settings dialog; empty = use the harness default above,
-# or e.g. "agy:gemini-4-neon@xhigh", "codex:gpt-6.3-astra@xhigh", "claude:opus@xhigh"):
-# PLANNER_MODEL = ""
-# CODER_MODEL = ""
-# BUGS_MODEL = ""
-# SCIENCE_MODEL = ""
-# REPORTER_MODEL = ""
-# SLIDES_REVIEW_MODEL = ""          # reviews Overview Slides (empty = an installed model of another kind than writer)
+# built-in defaults shown below):
+# PLANNER_MODEL = "agy:gemini-4-neon@xhigh"
+# CODER_MODEL = "codex:gpt-6.3-astra@high"
+# BUGS_MODEL = "agy:gemini-4-neon@high"
+# SCIENCE_MODEL = "claude:opus@xhigh"
+# REPORTER_MODEL = "claude:opus@high"
+# SLIDES_REVIEW_MODEL = "agy:gemini-4-neon@high"   # reviews Overview Slides (empty = auto other provider)
 
 # The reporter makes the slides in projects with a project record (research/MILESTONES.md). Without flags of its
 # own (AGENT_ARGS "reporter"), it uses those of another agent of the same kind.
-# REPORTER = {"kind": "agy", "args": []}
+# REPORTER = {"kind": "claude", "args": []}
 # SLIDES_AFTER_CHECKPOINT = True   # also update the slides after every checkpoint, not only when you ask
 # SLIDES_PLAIN_WAIT_SEC = 900       # after a checkpoint, the slides wait at most this long for the plain words
 # SLIDES_STORY = True               # keep a story contract (story.md) and storyline (storyline.json) before writing HTML
 # SLIDES_COLD_READ = True           # run a deck-only cold read before the accuracy check during slide review
 
-# Models for Sloop's read-only surfaces (all configurable in Settings; empty = first installed tool in CHAT_MODELS,
-# or e.g. "Antigravity", "Claude Code", "Codex"):
+# Models for Sloop's read-only surfaces (editable inline on each surface; built-in defaults fall back automatically
+# to an installed CLI if their default CLI isn't installed):
 # BRIEFING_AFTER_CHECKPOINT = True
-# BRIEFING_MODEL = ""              # Project Brief on Command Center
-# ADVISOR_MODEL = ""               # Research Advisor & objective/milestone drafting
-# DATAVIZ_MODEL = ""               # DataViz charts and visual explainers
-# DATAVIZ_REVIEW_MODEL = ""        # reviews DataViz figures for clarity & comparability (empty = another provider)
+# BRIEFING_MODEL = ""              # Project Brief on Command Center (empty = first installed)
+# ADVISOR_MODEL = ""               # Research Advisor & objective/milestone drafting (empty = first installed)
+# DATAVIZ_MODEL = "claude:opus@high"               # DataViz charts and visual explainers
+# DATAVIZ_REVIEW_MODEL = "codex:gpt-6.3-astra@high"  # reviews DataViz figures for clarity & comparability
 # PLAIN_AFTER_CHECKPOINT = True     # rewrite the Explorer's changed parts in plain words after each checkpoint
 # PLAIN_COLD_READ = True            # run a separate blind cold read (plain text only) before accuracy review
-# PLAIN_MODEL = ""                  # writes the Explorer's plain words
-# PLAIN_REVIEW_MODEL = ""           # reviews them (empty = an installed model of another kind than the writer)
+# PLAIN_MODEL = "claude:opus@high"                 # writes Milestones plain words
+# PLAIN_REVIEW_MODEL = "codex:gpt-6.3-astra@high"  # reviews Milestones plain words
 
 # The app's chat (ask about a project): which command-line agents its drop-down offers. Each one runs on your own
 # subscription, in the project's folder, and can read the project but not change it. "args" can pick a model.
@@ -78,10 +80,11 @@ CHECKPOINT_EVERY = 5     # steps per team between scheduled checkpoints
 # Context-lifecycle policy (also editable in Settings). Instead of wiping every agent at every checkpoint, Sloop
 # keeps coders warm across continuing directives, soft-compacts where the harness supports /compact (Claude Code,
 # Codex; Antigravity uses native auto-compaction), and hard-resets on workstream switches, thrashing, or turn caps.
-# PLANNER_RESET_EVERY = 8          # soft-compact planner every N checkpoints; hard-reset every 2*N (0 = off)
-# CODER_COMPACT_TURNS = 10         # soft-compact coder after N turns since last compact/reset (0 = off)
-# CODER_RESET_TURNS = 16           # hard-reset coder after N turns since last reset (0 = off)
-# REVIEWER_RESET_TURNS = 8         # hard-reset reviewers after N turns since last reset (0 = off)
+# PLANNER_COMPACT_CHECKPOINTS = 8  # soft-compact planner every N checkpoints where supported (0 = off; Antigravity auto-compacts natively)
+# PLANNER_RESET_CHECKPOINTS = 16   # hard-reset planner every N checkpoints (0 = off)
+# CODER_COMPACT_TURNS = 8          # soft-compact coder after N turns since last compact/reset (0 = off)
+# CODER_RESET_TURNS = 18           # hard-reset coder after N turns since last reset (0 = off)
+# REVIEWER_RESET_TURNS = 6         # hard-reset reviewers after N turns since last reset (0 = off)
 # RESET_AT_CHECKPOINT = False      # set True to restore legacy hard-clear of all team roles at every checkpoint
 
 # Parallel teams use git worktrees under .herdr-loop/teams/tN/ (falling back to clones). Top-level untracked folders

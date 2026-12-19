@@ -667,6 +667,8 @@ def unit(code: Path) -> None:
         old_path_env = os.environ.get("PATH", "")
         old_xdg_state = os.environ.get("XDG_STATE_HOME")
         old_fake_dir = os.environ.get("FAKE_DIR")
+        _vcf = H._config.config_file()
+        _orig_vcfg = _vcf.read_text() if _vcf.exists() else None
         try:
             os.environ["PATH"] = f"{code / 'fake-herdr'}{os.pathsep}{old_path_env}"
             os.environ["XDG_STATE_HOME"] = str(vfake / "state")
@@ -689,7 +691,12 @@ def unit(code: Path) -> None:
                   and "(revised)" in item_after.get("title", ""),
                   f"DataViz reviewer runs on another provider, triggers 1 warm-session revision, and confirms pass ({vcalls}, {rcalls}, {item_after.get('review')})")
         finally:
-            H._config.update_user_config({"DATAVIZ_MODEL": "", "DATAVIZ_REVIEW_MODEL": ""})
+            if _orig_vcfg is None:
+                _vcf.unlink(missing_ok=True)
+            else:
+                _vcf.write_text(_orig_vcfg)
+            H._config._load_user_config()
+            H.reload_config()
             os.environ["PATH"] = old_path_env
             if old_xdg_state is None:
                 os.environ.pop("XDG_STATE_HOME", None)
@@ -868,12 +875,16 @@ def unit(code: Path) -> None:
           "with a record, the planner's part of the rulebook says how to write milestones")
 
     # the reporter: a run whose reporter was another tool gets a new one of the configured kind, under a new name
+    rep_spec = H.resolve_role_spec("reporter")
+    rep_kind, rep_args = rep_spec["kind"], list(rep_spec.get("args") or [])
+    other_kind = "agy" if rep_kind != "agy" else "claude"
+
     class FakeLoop:
         def __init__(self, kind):
             self.lock, self.agents, self.events, self.groups = threading.RLock(), {}, [], []
             self.st = {"prefix": "x", "agents": {} if kind is None else {"reporter": {
-                "name": "x-reporter", "kind": kind, "role": "reporter", "team": None, "fresh": False, "turns": 3,
-                "pane": "p1"}}}
+                "name": "x-reporter", "kind": kind, "args": rep_args if kind == rep_kind else [],
+                "role": "reporter", "team": None, "fresh": False, "turns": 3, "pane": "p1"}}}
             self.repo = code
 
         def save(self):
@@ -884,13 +895,13 @@ def unit(code: Path) -> None:
 
         def ensure_group(self, agents, label, cwd):
             self.groups.append([a.name for a in agents])
-    for kind, name, note in ((None, "x-reporter", False), ("agy", "x-reporter", False), ("claude", "x-reporter-agy", True)):
+    for kind, name, note in ((None, "x-reporter", False), (rep_kind, "x-reporter", False), (other_kind, f"x-reporter-{rep_kind}", True)):
         f = FakeLoop(kind)
         f.rebuild_agents = lambda f=f: H.Loop.rebuild_agents(f)
         a = H.Loop.ensure_reporter(f)
-        check(a.kind == "agy" and a.name == name and f.groups == [[name]]
-              and (f.st["agents"]["reporter"]["pane"] is None) == (kind != "agy")
-              and any("instead of claude" in e for e in f.events) == note,
+        check(a.kind == rep_kind and a.name == name and f.groups == [[name]]
+              and (f.st["agents"]["reporter"]["pane"] is None) == (kind != rep_kind)
+              and any(f"instead of {other_kind}" in e for e in f.events) == note,
               f"the reporter, {'in a new run' if kind is None else 'after ' + ('an ' if kind == 'agy' else 'a ') + kind + ' one'}: {name}"
               + (", and the old one's pane is named" if note else ""))
 
@@ -1558,8 +1569,8 @@ def unit(code: Path) -> None:
             check(ec["values"]["CODER_MODEL"] == "claude:opus@high"
                   and ec["values"]["BUGS_MODEL"] == "codex:gpt-5.4@xhigh"
                   and ec["values"]["SCIENCE_MODEL"] == "claude:sonnet@medium"
-                  and ec["role_defaults"]["CODER_MODEL"] == "Antigravity"
-                  and ec["role_defaults"]["BUGS_MODEL"] == "Codex"
+                  and ec["role_defaults"]["CODER_MODEL"] == "Codex"
+                  and ec["role_defaults"]["BUGS_MODEL"] == "Antigravity"
                   and ec["role_defaults"]["SCIENCE_MODEL"] == "Claude Code",
                   f"update_user_config persists role models and returns role_defaults ({ec.get('role_defaults')})")
             check(cfg_mod.TEAM_ROLES["coder"]["kind"] == "claude"
@@ -1584,7 +1595,7 @@ def unit(code: Path) -> None:
             check(bad_err, "role model settings reject unknown thinking efforts")
             # Clear overrides back to defaults
             cfg_mod.update_user_config({"CODER_MODEL": "", "BUGS_MODEL": "", "SCIENCE_MODEL": ""})
-            check(cfg_mod.TEAM_ROLES["coder"]["kind"] == "agy" and "--model" not in cfg_mod.TEAM_ROLES["coder"]["args"],
+            check(cfg_mod.TEAM_ROLES["coder"]["kind"] == "codex" and "--model" not in cfg_mod.TEAM_ROLES["coder"]["args"],
                   "clearing role model overrides restores the role's default harness and args")
             # extract_slides_html extracts <section> blocks cleanly and strips <script>
             raw_sl = 'Here you go:\n```html\n<section class="slide" data-section="main"><h1>Hi</h1><script>alert(1)</script></section>\n```\n## Note\n- Fresh deck.\n'
@@ -2130,21 +2141,22 @@ def unit(code: Path) -> None:
                       and "Claude Code" in pf_cl["fallback_note"],
                       f"Claude-only PATH auto-falls back all default roles cleanly with Claude args ({pf_cl['fallback_note']!r})")
                 ec_cl = cfg_mod.editable_config(path=b_cl)
-                check(all(v == "Claude Code" for v in ec_cl["role_defaults"].values()),
+                check(all(v == "Claude Code" for v in ec_cl["role_defaults"].values())
+                      and ec_cl["values"]["PLANNER_MODEL"] == "",
                       f"editable_config reports effective fallback defaults when only Claude is installed ({ec_cl['role_defaults']})")
 
                 pf_cl_cx = cfg_mod.preflight_roles(path=b_cl_cx, include_reporter=True)
                 check(pf_cl_cx["ok"] and pf_cl_cx["roles"]["planner"]["kind"] == "claude"
-                      and pf_cl_cx["roles"]["coder"]["kind"] == "claude"
-                      and pf_cl_cx["roles"]["bugs"]["kind"] == "codex"
+                      and pf_cl_cx["roles"]["coder"]["kind"] == "codex"
+                      and pf_cl_cx["roles"]["bugs"]["kind"] == "claude"
                       and pf_cl_cx["roles"]["science"]["kind"] == "claude",
                       f"Claude+Codex PATH preserves dual-provider review ({ {k: v['kind'] for k, v in pf_cl_cx['roles'].items()} })")
 
                 pf_agy_cl = cfg_mod.preflight_roles(path=b_agy_cl)
                 check(pf_agy_cl["ok"] and pf_agy_cl["roles"]["coder"]["kind"] == "agy"
-                      and pf_agy_cl["roles"]["bugs"]["kind"] == "claude"
+                      and pf_agy_cl["roles"]["bugs"]["kind"] == "agy"
                       and pf_agy_cl["roles"]["science"]["kind"] == "claude",
-                      f"Antigravity+Claude PATH falls back Bug reviewer to Claude (cross-provider from Coder) ({ {k: v['kind'] for k, v in pf_agy_cl['roles'].items()} })")
+                      f"Antigravity+Claude PATH falls back Coder to Antigravity while keeping dual-provider review ({ {k: v['kind'] for k, v in pf_agy_cl['roles'].items()} })")
 
                 pf_none = cfg_mod.preflight_roles(path=b_none)
                 check((not pf_none["ok"]) and pf_none["installed_clis"] == []
@@ -2189,15 +2201,27 @@ def unit(code: Path) -> None:
         gsh("commit", "-q", "-m", "add eval script")
 
         cfg_mod = H._config
-        check(cfg_mod.RESET_AT_CHECKPOINT is False and cfg_mod.PLANNER_RESET_EVERY == 8
-              and cfg_mod.CODER_COMPACT_TURNS == 10 and cfg_mod.CODER_RESET_TURNS == 16
-              and cfg_mod.REVIEWER_RESET_TURNS == 8
+        check(cfg_mod.RESET_AT_CHECKPOINT is False
+              and cfg_mod.PLANNER_COMPACT_CHECKPOINTS == 8 and cfg_mod.PLANNER_RESET_CHECKPOINTS == 16
+              and cfg_mod.CODER_COMPACT_TURNS == 8 and cfg_mod.CODER_RESET_TURNS == 18
+              and cfg_mod.REVIEWER_RESET_TURNS == 6
+              and cfg_mod.PLANNER_MODEL == "agy:gemini-4-neon@xhigh"
+              and cfg_mod.CODER_MODEL == "codex:gpt-6.3-astra@high"
+              and cfg_mod.BUGS_MODEL == "agy:gemini-4-neon@high"
+              and cfg_mod.SCIENCE_MODEL == "claude:opus@xhigh"
+              and cfg_mod.PLAIN_MODEL == "claude:opus@high"
+              and cfg_mod.PLAIN_REVIEW_MODEL == "codex:gpt-6.3-astra@high"
+              and cfg_mod.REPORTER_MODEL == "claude:opus@high"
+              and cfg_mod.SLIDES_REVIEW_MODEL == "agy:gemini-4-neon@high"
+              and cfg_mod.DATAVIZ_MODEL == "claude:opus@high"
+              and cfg_mod.DATAVIZ_REVIEW_MODEL == "codex:gpt-6.3-astra@high"
               and cfg_mod.COMPACT_COMMAND["claude"].startswith("/compact")
               and cfg_mod.COMPACT_COMMAND["codex"].startswith("/compact")
               and cfg_mod.COMPACT_COMMAND["agy"] == "",
-              "default context-policy settings use smart per-role budgets and harness-appropriate /compact commands")
+              "default context-policy & role-model settings use recommended budgets and cross-family defaults")
         # Bounds validation in _coerce_setting
-        check(cfg_mod._coerce_setting("PLANNER_RESET_EVERY", "0") == 0
+        check(cfg_mod._coerce_setting("PLANNER_COMPACT_CHECKPOINTS", "0") == 0
+              and cfg_mod._coerce_setting("PLANNER_RESET_CHECKPOINTS", "12") == 12
               and cfg_mod._coerce_setting("CODER_COMPACT_TURNS", 12) == 12
               and cfg_mod._coerce_setting("CODER_RESET_TURNS", 20) == 20
               and cfg_mod._coerce_setting("REVIEWER_RESET_TURNS", 6) == 6,
@@ -2208,6 +2232,20 @@ def unit(code: Path) -> None:
         except ValueError:
             bad_bound = True
         check(bad_bound, "_coerce_setting rejects negative context-policy values")
+        # Legacy PLANNER_RESET_EVERY in older herdr_loop_config.py maps to compact=N, reset=2*N unless overridden
+        _cf = cfg_mod.config_file()
+        _orig_cf = _cf.read_text() if _cf.exists() else None
+        try:
+            _cf.write_text("PLANNER_RESET_EVERY = 5\n")
+            cfg_mod._load_user_config()
+            check(cfg_mod.PLANNER_COMPACT_CHECKPOINTS == 5 and cfg_mod.PLANNER_RESET_CHECKPOINTS == 10,
+                  "legacy PLANNER_RESET_EVERY maps to PLANNER_COMPACT_CHECKPOINTS=N and PLANNER_RESET_CHECKPOINTS=2*N")
+        finally:
+            if _orig_cf is None:
+                _cf.unlink(missing_ok=True)
+            else:
+                _cf.write_text(_orig_cf)
+            cfg_mod._load_user_config()
 
         p = H.Paths(repo)
         p.root.mkdir(parents=True, exist_ok=True)
@@ -2435,27 +2473,33 @@ def unit(code: Path) -> None:
               and not cl.st["agents"]["t1.bugs"]["fresh"] and cl.st["agents"]["t1.science"]["fresh"] is True,
               "local_replan_team on same milestone keeps coder and under-budget reviewer warm while resetting reviewer at cap")
 
-        # 7) cp_planner tiered refresh: soft-compact at PLANNER_RESET_EVERY, hard-reset at 2*PLANNER_RESET_EVERY
-        orig_pr = cfg_mod.PLANNER_RESET_EVERY
+        # 7) cp_planner independent compact & hard-reset checkpoint intervals (plus legacy PLANNER_RESET_EVERY compat)
+        orig_pc, orig_pr = cfg_mod.PLANNER_COMPACT_CHECKPOINTS, cfg_mod.PLANNER_RESET_CHECKPOINTS
         try:
-            cfg_mod.PLANNER_RESET_EVERY = 4
+            cfg_mod.PLANNER_COMPACT_CHECKPOINTS = 3
+            cfg_mod.PLANNER_RESET_CHECKPOINTS = 5
             def fake_cp_marker(a, card, make_card, out, key, default, label):
                 out.parent.mkdir(parents=True, exist_ok=True)
                 out.write_text("## For the human\nOK.\nPLAN: CONTINUE\n")
                 return "CONTINUE", "", False
             cl.marker_turn = fake_cp_marker
             cl.st["agents"]["planner"].update(fresh=False, compact=False)
-            cl.st["checkpoint"] = {"id": 4, "reason": "c4", "stage": "planner", "stage_started": 0.0}
-            cl.cp_planner(4)
+            cl.st["checkpoint"] = {"id": 3, "reason": "c3", "stage": "planner", "stage_started": 0.0}
+            cl.cp_planner(3)
             soft_ok = cl.st["agents"]["planner"]["compact"] is True and cl.st["agents"]["planner"]["fresh"] is False
             cl.st["agents"]["planner"].update(fresh=False, compact=False)
-            cl.st["checkpoint"] = {"id": 8, "reason": "c8", "stage": "planner", "stage_started": 0.0}
-            cl.cp_planner(8)
+            cl.st["checkpoint"] = {"id": 5, "reason": "c5", "stage": "planner", "stage_started": 0.0}
+            cl.cp_planner(5)
             hard_ok = cl.st["agents"]["planner"]["fresh"] is True and cl.st["agents"]["planner"]["compact"] is False
-            check(soft_ok and hard_ok,
-                  "cp_planner soft-compacts at PLANNER_RESET_EVERY and hard-resets at 2*PLANNER_RESET_EVERY")
+            # Hard-reset overrides soft-compact when both divide k (e.g. k=15)
+            cl.st["agents"]["planner"].update(fresh=False, compact=False)
+            cl.st["checkpoint"] = {"id": 15, "reason": "c15", "stage": "planner", "stage_started": 0.0}
+            cl.cp_planner(15)
+            both_ok = cl.st["agents"]["planner"]["fresh"] is True and cl.st["agents"]["planner"]["compact"] is False
+            check(soft_ok and hard_ok and both_ok,
+                  "cp_planner enforces independent PLANNER_COMPACT_CHECKPOINTS and PLANNER_RESET_CHECKPOINTS")
         finally:
-            cfg_mod.PLANNER_RESET_EVERY = orig_pr
+            cfg_mod.PLANNER_COMPACT_CHECKPOINTS, cfg_mod.PLANNER_RESET_CHECKPOINTS = orig_pc, orig_pr
 
         # 8) turn() enforces CODER_COMPACT_TURNS, CODER_RESET_TURNS, REVIEWER_RESET_TURNS, keep=True, and agy native auto-compact
         orig_cc, orig_cr, orig_rr = cfg_mod.CODER_COMPACT_TURNS, cfg_mod.CODER_RESET_TURNS, cfg_mod.REVIEWER_RESET_TURNS
@@ -2839,7 +2883,7 @@ def run_with_record(tmp: Path, code: Path, py: str) -> None:
     check(len(vs) >= 2 and vs[0]["added"] and "Where things stand" in vs[-1]["changed"],
           f"the reporter made a deck and updated it after checkpoints ({len(vs)} versions)")
     starts = [c for c in r.calls() if c.get("cmd") == "agent start" and c["args"][0].endswith("-reporter")]
-    check(len(starts) == 1 and "agy" in starts[0]["args"], "the reporter is one agent, of the configured kind")
+    check(len(starts) == 1 and "claude" in starts[0]["args"], "the reporter is one agent, of the configured kind")
     check(text(rd / "slides" / "deck.html").startswith('<section class="slide cover"')
           and "research/slides/deck.html" in r.git("log", "--name-only", "--format=", "--", "research/slides")
           and "research/slides/story.md" in r.git("log", "--name-only", "--format=", "--", "research/slides")
@@ -3090,10 +3134,10 @@ def swarm_unit(H, code: Path) -> None:
         p1.write_text("#!/bin/sh\nexit 0\n")
         p1.chmod(0o755)
         specs_div = H.resolve_swarm_explorer_specs(4, strategy="diverse_frontier", path=str(bin3))
-        check([s["kind"] for s in specs_div][:3] == ["agy", "claude", "codex"] and specs_div[3]["kind"] == "agy",
+        check([s["kind"] for s in specs_div][:3] == ["codex", "agy", "claude"] and specs_div[3]["kind"] == "codex",
               f"diverse_frontier round-robins across installed frontier CLIs ({[s['kind'] for s in specs_div]})")
         specs_same = H.resolve_swarm_explorer_specs(3, strategy="same", path=str(bin3))
-        check([s["kind"] for s in specs_same] == ["agy", "agy", "agy"],
+        check([s["kind"] for s in specs_same] == ["codex", "codex", "codex"],
               f"same strategy puts Coder model on every explorer ({[s['kind'] for s in specs_same]})")
         specs_one = H.resolve_swarm_explorer_specs(3, strategy="diverse_frontier", path=str(bin1))
         check([s["kind"] for s in specs_one] == ["claude", "claude", "claude"],

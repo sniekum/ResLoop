@@ -2324,16 +2324,20 @@ class Loop(CardsMixin, SwarmMixin):
 
     def cp_planner(self, k: int) -> str:
         a = self.agents["planner"]
-        if k and cfg.PLANNER_RESET_EVERY and k % cfg.PLANNER_RESET_EVERY == 0 and not self.st["checkpoint"].get("planner_reset"):
-            hard = (k % (2 * cfg.PLANNER_RESET_EVERY) == 0)
-            with self.lock:
-                past = self.st["agents"]["planner"]
-                if hard:
-                    past["fresh"] = True
-                    past["compact"] = False
-                else:
-                    past["compact"] = True
-                self.st["checkpoint"]["planner_reset"] = True
+        if k and not self.st["checkpoint"].get("planner_reset"):
+            hard_n = int(cfg.PLANNER_RESET_CHECKPOINTS or 0)
+            soft_n = int(cfg.PLANNER_COMPACT_CHECKPOINTS or 0)
+            do_hard = bool(hard_n and k % hard_n == 0)
+            do_soft = bool(not do_hard and soft_n and k % soft_n == 0)
+            if do_hard or do_soft:
+                with self.lock:
+                    past = self.st["agents"]["planner"]
+                    if do_hard:
+                        past["fresh"] = True
+                        past["compact"] = False
+                    else:
+                        past["compact"] = True
+                    self.st["checkpoint"]["planner_reset"] = True
         self.write_status_md()
         started = self.st["checkpoint"].get("stage_started") or time.time()
         card, out = self.p.cp(k) / "planner.task.md", self.p.cp(k) / "planner.md"

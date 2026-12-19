@@ -907,7 +907,8 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
           and any(h.startswith("Team 1") for h in heads)
           and not any("t1" in h.lower() for h in heads),
           f"the Agents tab hides the background reporter and shows Team 1 / Team 2 cleanly ({heads})")
-    check("Gemini 4 Neon (XHigh)" in am_texts and "GPT-6.3-Astra (High)" in am_texts and "Claude Opus (High)" in am_texts
+    check("Gemini 4 Neon (XHigh)" in am_texts and "GPT-6.3-Astra (High)" in am_texts
+          and "Gemini 4 Neon (High)" in am_texts and "Claude Opus (XHigh)" in am_texts
           and "Gemini 4 Neon (XHigh)" in pg.locator("#tact").inner_text()
           and "turn" in pg.locator("#tact").inner_text(),
           f"the Agents tab lists the active model and quiet turn age for every agent ({am_texts}, header={pg.locator('#tact').inner_text()!r})")
@@ -972,7 +973,8 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
           and pg.locator("#settings-dlg select[data-model-key='DATAVIZ_REVIEW_MODEL']").count() == 0
           and pg.locator("#settings-dlg select[data-model-key='BRIEFING_MODEL']").count() == 0
           and pg.locator("#settings-dlg select[data-model-key='ADVISOR_MODEL']").count() == 0
-          and pg.locator("#settings-dlg [data-setk='PLANNER_RESET_EVERY']").count() == 1
+          and pg.locator("#settings-dlg [data-setk='PLANNER_COMPACT_CHECKPOINTS']").count() == 1
+          and pg.locator("#settings-dlg [data-setk='PLANNER_RESET_CHECKPOINTS']").count() == 1
           and pg.locator("#settings-dlg [data-setk='CODER_COMPACT_TURNS']").count() == 1
           and pg.locator("#settings-dlg [data-setk='CODER_RESET_TURNS']").count() == 1
           and pg.locator("#settings-dlg [data-setk='REVIEWER_RESET_TURNS']").count() == 1
@@ -998,7 +1000,7 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.click("#settings-cancel")
     pg.wait_for_selector("#settings-dlg", state="hidden", timeout=5000)
     cfg_after_cancel = app.get("/api/config")
-    check(cfg_after_cancel.get("values", {}).get("CODER_MODEL", "") == "",
+    check(cfg_after_cancel.get("values", {}).get("CODER_MODEL", "") == "codex:gpt-6.3-astra@high",
           f"Cancelling Settings does not persist role model edits ({cfg_after_cancel.get('values', {}).get('CODER_MODEL')!r})")
     # Re-open Settings, set Coder / Bug reviewer / Science reviewer models, screenshot, Save, verify, then reset
     pg.click("#settings-btn")
@@ -1021,7 +1023,12 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
           and cfg_saved.get("SCIENCE_MODEL") == "claude:opus@max",
           f"Saving Settings persists Coder, Bug reviewer, and Science reviewer models ({cfg_saved})")
     # Reset role models back to defaults and open Storage Inspector from Settings
-    app.post("/api/config", {"values": {"CODER_MODEL": "", "BUGS_MODEL": "", "SCIENCE_MODEL": ""}})
+    app.post("/api/config", {"values": {
+        "PLANNER_MODEL": "agy:gemini-4-neon@xhigh",
+        "CODER_MODEL": "codex:gpt-6.3-astra@high",
+        "BUGS_MODEL": "agy:gemini-4-neon@high",
+        "SCIENCE_MODEL": "claude:opus@xhigh",
+    }})
     pg.click("#settings-btn")
     pg.wait_for_selector("#settings-dlg[open] #settings-storage-btn", timeout=5000)
     pg.click("#settings-storage-btn")

@@ -348,12 +348,14 @@ revision (`issues` may be `[]` when `pass: true`)."""
 
 
 def slides_reviewer_model(writer_kind: str = "") -> tuple:
-    """Resolve SLIDES_REVIEW_MODEL. Empty setting prefers an installed CLI of a DIFFERENT kind than `writer_kind`,
-    falling back to `writer_kind` / first installed when only one CLI is available.
-    Returns (reviewer_or_None, configured_spec, effective_label)."""
+    """Resolve SLIDES_REVIEW_MODEL. Empty setting (or unpinned built-in default matching `writer_kind`) prefers an
+    installed CLI of a DIFFERENT kind than `writer_kind`, falling back to `writer_kind` / first installed when
+    only one CLI is available. Returns (reviewer_or_None, configured_spec, effective_label)."""
     cfg.reload_if_changed()
     reviewer, configured, eff_lbl, models = cfg.resolve_model_setting("SLIDES_REVIEW_MODEL")
-    if not configured:
+    explicit = cfg.is_model_setting_explicit("SLIDES_REVIEW_MODEL")
+    need_other = (not configured) or (not explicit and writer_kind and reviewer and reviewer.get("kind") == writer_kind)
+    if need_other:
         other = next((m for m in models if m["ok"] and (not writer_kind or m["kind"] != writer_kind)), None)
         if other:
             reviewer = dict(other, spec=other["name"], model_id="", cli_name=other["name"])
