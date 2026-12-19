@@ -55,6 +55,7 @@ The agents' rules are Markdown files in `rules/`:
 | `writing.md` | How the agents write anything you read |
 | `planner.md` | How the planner weighs its reviewers, how ambitious it is, when it runs work in parallel |
 | `coder.md` | How the coder handles reviews and experiments |
+| `swarm.md` | When to suggest parallel exploration and how to compare approaches |
 | `bug-reviewer.md`, `science-reviewer.md` | What each reviewer looks for |
 | `everyone.md` | Evidence standards, and when an agent should stop and ask you |
 | `claims.md`, `milestones.md` | What counts as a claim, when to propose one and when it's supported; how the planner treats the milestones and keeps the findings |
@@ -168,6 +169,14 @@ Loops started this way show up in the app too. `gui.sh` opens the app and can be
 - Each parallel team works in a lightweight **git worktree** under `.herdr-loop/teams/tN/` on branch `loop/<run>-tN` (automatically falling back to a full clone on older git setups). Worktrees share git object storage with your repo and symlink top-level untracked folders matching `SHARE_INTO_TEAMS` (glob patterns like `.venv*`, `data`, `models`) instead of copying them.
 - At every checkpoint, each isolated team's work is merged into your branch and its worktree is fast-forwarded. If a merge conflicts, team t1's coder resolves it as part of its next step. Uncommitted changes to tracked files in your checkout hold the merges until a later checkpoint; untracked files don't, unless a team's work adds a file with the same name.
 - Each checkpoint is tagged `hl-<run>-cNN`, and *Roll back* resets everything to one. The abandoned work is kept under tags, and rollback refuses to run while you have uncommitted changes.
+
+### Exploring alternative solutions with a swarm
+
+Use **Direct the Planner** to ask a team to try different ways to solve the same problem. You can also approve a suggestion in **Requests**. For example, “Run a three-explorer swarm to improve direction finding. Keep sparse regression as one approach and use the existing development benchmark.”
+
+For open slots, Sloop makes one extra read-only call per explorer each round. Each gets the same brief and a different starting question in a fresh session, and proposes three ways to solve the problem. The Planner sees the ideas together without model names, groups them by mechanism and explains which differences are worth testing. Sloop checks that the groups cover every proposal and that each chosen approach comes from a different group. The Planner judges which methods are genuinely different. If you specify every approach, the team goes straight to implementation.
+
+Explorers implement their assignments in separate worktrees. After comparative review, the Planner can promote one candidate, combine two, request another round or stop without a winner. A later round can keep a promising branch and use prior findings to generate fresh alternatives under the same evaluation. See the **Research Feed** for comparisons. The brief, proposals and grouping decisions are saved under `.herdr-loop/swarms/<id>/r<N>/`.
 
 ## The project record (objective, milestones, claims)
 

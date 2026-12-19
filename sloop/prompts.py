@@ -119,7 +119,7 @@ _Paths below are relative to your working directory._
   - a **BUG REVIEWER** ({k['bugs']['kind']}): checks that the code is correct and the results are reproducible;
   - a **SCIENCE REVIEWER** ({k['science']['kind']}): checks that the science is sound and that the work advances the scientific objective.
 - {lead_note} Parallel teams work in their own git worktrees on their own branches; the script merges their work into the main branch at every checkpoint.
-- **Optional Swarm Exploration (inside a team):** Only when requested or approved by the human, a team can temporarily run up to {cfg.SWARM_MAX_EXPLORERS} isolated parallel **SWARM EXPLORERS** (each in its own git worktree with a distinct approach charter), evaluated side-by-side by the team's shared Bug & Science reviewers before the Planner promotes ONE winner or synthesizes the top two.
+- **Optional Swarm Exploration (inside a team):** Only when requested or approved by the human, each explorer model independently proposes ideas for open slots. The Planner groups them by mechanism and assigns distinct approaches to up to {cfg.SWARM_MAX_EXPLORERS} **SWARM EXPLORERS** working in parallel in separate git worktrees. The team’s Bug and Science reviewers compare all candidates before the Planner decides.
 
 A script runs the loop and hands out work as **task cards** (`*.task.md`): each says what to read and which file to write.
 You never message the other agents; everything goes through files in `{cfg.LOOP}/`. Don't commit anything in `{cfg.LOOP}/`.

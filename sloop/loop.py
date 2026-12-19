@@ -136,6 +136,7 @@ class Loop(CardsMixin, SwarmMixin):
         self.brief_wake = threading.Event()
         self.brief_trigger = ""
         self.brief_proc = None
+        self.idea_procs = set()
         self.brief_req_n = self.brief_done_n = 0   # briefing rounds asked for / finished (checkpoint slides wait on them)
         self._last_disk_check = 0.0
         self.rebuild_agents()
@@ -2832,6 +2833,7 @@ class Loop(CardsMixin, SwarmMixin):
         try:
             self.ev("stopped now. The agents keep running; resume any time.")
             self.exiting.set()
+            self.stop_brainstorming()
             self.save()
             self.stop_server()
             logging.shutdown()
@@ -2872,6 +2874,7 @@ class Loop(CardsMixin, SwarmMixin):
             self.ev("stopped now. The agents keep running; resume any time.")
         finally:
             self.exiting.set()
+            self.stop_brainstorming()
             for a in self.agents.values():
                 a.set("idle")
             self.save()

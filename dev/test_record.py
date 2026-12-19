@@ -3160,6 +3160,8 @@ def swarm_unit(H, code: Path) -> None:
     notes = H.parse_comparative_notes("- **s1**: VALID — clean\n- **s2**: #1 — 0.94 dev_acc\n", ["s1", "s2"])
     check("VALID" in notes.get("s1", "") and "0.94" in notes.get("s2", ""), f"parse_comparative_notes extracts slot lines ({notes})")
 
+    swarm_ideas_unit(H)
+
     # 4. Swarm settings validation via editable_config / update_user_config
     ec = H._config.editable_config()
     check(ec["values"]["SWARM_EXPLORER_MODELS"] == "diverse_frontier"
@@ -3174,6 +3176,52 @@ def swarm_unit(H, code: Path) -> None:
     except ValueError:
         bad_ok = True
     check(bad_ok, "invalid SWARM_EXPLORER_MODELS choice is rejected")
+
+
+def swarm_ideas_unit(H) -> None:
+    from sloop import swarm
+    open_spec = H.parse_swarm_spec("### Swarm\n- Objective: Solve X\n- Benchmark: dev\n- Rounds: 2\n- K: 3")
+    check(not open_spec["approaches"], "swarm metadata leaves all approaches open for brainstorming")
+
+    fixed = [{"name": "Baseline", "charter": "Refine the baseline", "seed": "s2"}]
+    ideas = [{"name": "Kernel A", "charter": "Map features"},
+             {"name": "Kernel B", "charter": "Implicit map"},
+             {"name": "kernel-A", "charter": "Same title"},
+             {"name": "Renamed", "charter": "Map features."}]
+    pool = swarm._idea_pool(fixed, [ideas])
+    grouped = "## Mechanism groups\n- P1 | Linear | P1 | keep\n- P2, P3 | Kernel | P3 | nonlinear\n"
+    selected = swarm.select_swarm_ideas(grouped, pool, 2, 1)
+    check(len(pool) == 3 and selected[0]["seed"] == "s2" and selected[1]["name"] == "Kernel B"
+          and selected[1]["slot"] == "s2", "collapse repeated proposals and preserve the required seed")
+    invalid = [grouped.replace("Kernel", "LINEAR!"), grouped.replace("P2, P3", "P3"),
+               grouped.replace("P2, P3", "P1, P3"), grouped.replace("P2, P3", "P2, P9"),
+               grouped.replace("| P3 |", "| P1 |"), grouped.replace("| P3 |", "| - |"),
+               grouped.replace("P1 | Linear | P1", "P1, P2 | Linear | P2").replace("P2, P3", "P3")]
+    for bad in invalid:
+        try:
+            swarm.select_swarm_ideas(bad, pool, 2, 1)
+        except ValueError:
+            continue
+        raise AssertionError(f"invalid swarm groups accepted: {bad}")
+    check(True, "selection rejects duplicate mechanisms, missing/unknown/reused IDs, invalid picks and displaced seeds")
+
+    with tempfile.TemporaryDirectory() as td:
+        wd = Path(td)
+        loop = H.Loop(H.Paths(wd), {"agents": {}}, None)
+        spec = {"slot": "s1", "model": "test", "kind": "codex",
+                "args": ["--sandbox", "workspace-write", "-m", "test", "-c", 'model_reasoning_effort="high"']}
+        reply = "### First\nTry this\nSeed: s2\n### Second\nTry another\n"
+        path = wd / "ideas-s1.json"
+        with patch.object(swarm, "run_readonly_turn", side_effect=[("garbage", "", ""), (reply, "", "")]) as run:
+            check(not loop._brainstorm_slot(spec, "prompt", path) and not path.exists(),
+                  "failed idea calls remain retryable")
+            saved = loop._brainstorm_slot(spec, "prompt", path)
+            cached = loop._brainstorm_slot(spec, "prompt", path)
+            check(saved == cached and len(saved) == 2 and "seed" not in saved[0] and run.call_count == 2,
+                  "resume reuses completed proposals and ignores branch instructions from idea authors")
+            check(run.call_args.args[0]["args"] == ["--model", "test", "-c", 'model_reasoning_effort="high"']
+                  and run.call_args.kwargs["no_tools"], "idea generation keeps model and effort without coding permissions")
+        loop.pool.shutdown()
 
 
 def run_swarm_lifecycle(tmp: Path, code: Path, py: str) -> None:
@@ -3211,6 +3259,25 @@ def run_swarm_lifecycle(tmp: Path, code: Path, py: str) -> None:
         # Wait for sw001 to run Round 1 (3 explorers, s3 abandoned, NEXT_ROUND) -> Round 2 -> SYNTHESIZE -> PROMOTE!
         check(r.wait(r"t1 swarm sw001 finished -> PROMOTE", 240),
               "sw001 completes 2 rounds, synthesis + dual review, and promotes hybrid winner")
+        root = p / ".herdr-loop" / "swarms" / "sw001"
+        calls = [json.loads(line) for line in text(r.dir / "f" / "swarm-ideas.jsonl").splitlines()]
+        check(len(calls) == 6 and len({c["cwd"] for c in calls}) == 6
+              and all(not c["session"] and not c["files"] for c in calls)
+              and {c["kind"] for c in calls[:3]} == {"agy", "claude", "codex"}
+              and len({c["prompt"] for c in calls[:3]}) == 3
+              and all("Spectral SVD" not in c["prompt"] for c in calls[:3]),
+              "three independent model calls per round use fresh empty folders and distinct prompts")
+        pool = text(root / "r1" / "ideas.md")
+        first, second = text(root / "SWARM.md"), text(root / "r2" / "SWARM.md")
+        check(pool.count("### P") == 5 and "Rank truncation" in pool and "Rank truncation" not in first
+              and "Nearest neighbors" not in first and "Spectral SVD" in first and "Nonlinear MLP" in first
+              and "Sparse L1" in first and "## Mechanism groups" in text(root / "r1" / "charter.md"),
+              "Planner groups overlapping proposals and assigns only the selected representatives")
+        check("Refined Sparse L1" in second and "Decision tree" in second and "Prototype matching" in second
+              and "round 1 settings" in second and "heldout_test.json round 1" in second
+              and "round 2 settings" not in second and "seeded from s2" in text(r.log)
+              and all("Prior round lessons" in c["prompt"] for c in calls[3:]),
+              "later brainstorming uses prior lessons, keeps the chosen branch and freezes the evaluation")
         # Verify promoted synthesized file landed on team t1 checkout & losing branches/worktrees cleaned up!
         check((p / "work" / "swarm-sw001-r1-synth.txt").exists() or any((p / "work").glob("swarm-sw001-*synth.txt")),
               "synthesized winning code landed on Team 1's branch")
@@ -3241,6 +3308,9 @@ def run_swarm_lifecycle(tmp: Path, code: Path, py: str) -> None:
         r.send("say", "#q1 Yes, approve swarm with option 1")
         check(r.wait(r"t1 swarm sw002 finished -> PROMOTE", 240),
               "human approval of planner swarm suggestion authorizes sw002 and promotes s2")
+        check(len(text(r.dir / "f" / "swarm-ideas.jsonl").splitlines()) == len(calls)
+              and "Ridge" in text(p / ".herdr-loop" / "swarms" / "sw002" / "SWARM.md"),
+              "a fully prescribed set of approaches bypasses brainstorming")
         check((p / "work" / "swarm-sw002-r1-s2.txt").exists() and not (p / "work" / "swarm-sw002-r1-s1.txt").exists(),
               "PROMOTE merges ONLY winning branch s2 into Team 1 (losing branch s1 never merged)")
     finally:

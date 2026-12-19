@@ -339,18 +339,28 @@ if m:
         rnd_m = re.search(r"round (\d+)", title, re.I)
         rnd = int(rnd_m.group(1)) if rnd_m else 1
         if "charter" in title.lower() and role == "planner":
-            cm_path = re.search(r"frozen swarm contract to `([^`]+)`", card).group(1)
-            write(cm_path, (
-                f"# Swarm Contract `{sw_id}`\n\n"
-                "## Objective\nFind the best direction-finding formulation.\n\n"
-                "## Frozen dev evaluation\nRun `pytest dev_eval.py` (target dev_acc >= 0.90).\n\n"
-                "## Locked held-out boundary\nNever inspect or evaluate on `heldout_test.json` during swarm rounds.\n\n"
-                "## Approaches\n"
-                "### s1: Spectral SVD\nFit a low-rank spectral SVD subspace.\n\n"
-                "### s2: Sparse L1\nUse L1-regularized sparse direction recovery.\n\n"
-                "### s3: Nonlinear MLP\nTry an MLP probe baseline.\n"
+            ideas = (cwd / outrel).with_name("ideas.md").read_text()
+            ids = {name: pid for pid, name in re.findall(r"^### (P\d+)(?: \(required\))? — (.+)$", ideas, re.M)}
+            if rnd == 1:
+                svd, rank, mlp = ids["Spectral SVD"], ids["Rank truncation"], ids["Nonlinear MLP"]
+                sparse = ids["Sparse L1"]
+                groups = (f"- {svd}, {rank} | Spectral decomposition | {svd} | Stable baseline\n"
+                          f"- {sparse} | Sparsity | {sparse} | Sparse support\n"
+                          f"- {mlp} | Nonlinear | {mlp} | Flexible boundary\n"
+                          f"- {ids['Nearest neighbors']} | Local method | - | Excess cost\n")
+            else:
+                seed, tree = ids["Refined Sparse L1"], ids["Decision tree"]
+                proto = ids["Prototype matching"]
+                groups = (f"- {seed}, {ids['Sparse L1']} | Sparsity | {seed} | Refine promising candidate\n"
+                          f"- {tree} | Tree | {tree} | Piecewise rules\n"
+                          f"- {proto}, {ids['Nearest neighbors']} | Local methods | {proto} | Use prototypes\n"
+                          f"- {ids['Rank truncation']} | Spectral | - | Already tried\n")
+            write(outrel, (
+                f"## Frozen dev evaluation\nRun pytest dev_eval.py using round {rnd} settings.\n\n"
+                f"## Locked held-out boundary\nReserve heldout_test.json round {rnd}.\n\n"
+                f"## Mechanism groups\n{groups}\n"
+                "## For the human\nThree distinct families selected.\nPLAN: CONTINUE\n"
             ))
-            write(outrel, "## For the human\n- Chartered 3 orthogonal approaches (Spectral SVD, Sparse L1, Nonlinear MLP) on the frozen dev eval.\nPLAN: CONTINUE\n")
             logcall({"event": "swarm_charter", "who": who, "sw": sw_id})
             out(agent())
         if key == "EXPLORER":
@@ -410,11 +420,10 @@ if m:
         if key == "SWARM_DECISION":
             srule = rules.get(f"planner:swarm:{sw_id}:r{rnd}") or rules.get(f"planner:swarm:r{rnd}") or rules.get("planner:swarm") or "PROMOTE: s2"
             if srule.startswith("NEXT_ROUND"):
-                na_m = re.search(r"next round's approaches to `([^`]+)`", card)
+                na_m = re.search(r"refinements in `([^`]+)`", card)
                 if na_m:
                     write(na_m.group(1), (
                         "### s1: Refined Sparse L1\nSeed: s2\nTighten L1 regularization around s2.\n\n"
-                        "### s2: Hybrid Spectral-Sparse\nCombine spectral projection with sparse support.\n"
                     ))
             write(outrel, f"## For the human\n- Round {rnd} decision: {srule} based on comparative Bug & Science evidence.\n\n## Synthesis / Handoff details\nCombine s1 spectral basis with s2 sparsity; run locked held-out check next.\n\nSWARM_DECISION: {srule}\n")
             logcall({"event": "swarm_decide", "who": who, "sw": sw_id, "round": rnd, "decision": srule})

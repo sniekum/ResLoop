@@ -4,12 +4,15 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import signal
 import subprocess
+import tempfile
 import time
 import traceback
 from pathlib import Path
 
 from . import config as cfg
+from .briefing import _kill_group, run_readonly_turn
 from .gitops import (
     dirty,
     fetch_team_branch,
@@ -26,6 +29,8 @@ from .util import (
     Agent,
     clip_words,
     heading_body,
+    load_json,
+    save_json,
     parse_wait_for,
     read_marker,
     read_text,
@@ -152,9 +157,11 @@ def parse_swarm_spec(workstream_body: str, default_explorers: int = None, defaul
         "held_out": "",
         "approaches": [],
     }
+    assignments = []
     for line in body.splitlines():
-        m = re.match(r"^\s*[-*]?\s*(?:\*\*)?([A-Za-z][A-Za-z0-9 _-]{1,24})(?:\*\*)?\s*:\s*(.+)$", line)
+        m = re.match(r"^\s*[-*]?\s*(?:\*\*)?([A-Za-z][A-Za-z0-9 _-]{0,24})(?:\*\*)?\s*:\s*(.+)$", line)
         if not m:
+            assignments.append(line)
             continue
         k = re.sub(r"[\s-]+", "_", m.group(1).strip().lower())
         v = m.group(2).strip()
@@ -180,7 +187,9 @@ def parse_swarm_spec(workstream_body: str, default_explorers: int = None, defaul
             spec["held_out"] = v
         elif k in ("goal", "objective"):
             spec["goal"] = v
-    spec["approaches"] = parse_swarm_approaches(body, max_explorers=spec["explorers"])
+        else:
+            assignments.append(line)
+    spec["approaches"] = parse_swarm_approaches("\n".join(assignments), max_explorers=spec["explorers"])
     return spec
 
 
@@ -238,6 +247,57 @@ def render_swarm_contract(
         charter = a.get("charter") or name
         lines += [f"### {slot}: {name}", charter, ""]
     return "\n".join(lines).rstrip() + "\n"
+
+
+def _idea_key(text: str) -> str:
+    return re.sub(r"[\W_]+", "", text.casefold())
+
+
+def _idea_pool(fixed: list, batches: list) -> dict:
+    """Stable anonymous IDs. Keep prescribed/seeded assignments first, collapse exact repeats."""
+    ideas = {}
+    names, bodies = set(), set()
+    proposed = sorted((a for batch in batches for a in batch), key=lambda a: (a["name"], a["charter"]))
+    for i, a in enumerate(fixed + proposed):
+        name, body = _idea_key(a["name"]), _idea_key(a["charter"])
+        if not name or not body or name in names or body in bodies:
+            if i < len(fixed):
+                raise ValueError("Repeated or empty required swarm approach")
+            continue
+        names.add(name)
+        bodies.add(body)
+        ideas[f"P{len(ideas) + 1}"] = a
+    return ideas
+
+
+def select_swarm_ideas(text: str, pool: dict, count: int, fixed: int) -> list:
+    """Validate a partition of the submitted ideas and one representative per selected mechanism."""
+    seen, families, picks = set(), set(), []
+    for line in section(text, "Mechanism groups").splitlines():
+        if not line.strip():
+            continue
+        parts = [s.strip().strip("*`") for s in line.strip().lstrip("-* ").split("|", 3)]
+        if len(parts) != 4 or not parts[3] or not _idea_key(parts[1]):
+            raise ValueError("Use one bullet per group: IDs | mechanism | chosen ID or - | reason")
+        ids, family, pick, _ = parts
+        family = _idea_key(family)
+        if family in families:
+            raise ValueError("Combine groups with the same mechanism")
+        families.add(family)
+        group = [s.strip().upper() for s in ids.split(",")]
+        for pid in group:
+            if pid not in pool or pid in seen:
+                raise ValueError(f"Unknown or repeated proposal {pid}. Group each proposal exactly once")
+            seen.add(pid)
+        if pick != "-":
+            if pick.upper() not in group:
+                raise ValueError(f"Choose one ID within its own group or use - to skip it ({pick})")
+            picks.append(pick.upper())
+    if seen != set(pool):
+        raise ValueError(f"Missing proposals: {', '.join(sorted(set(pool) - seen))}")
+    if len(picks) != count or picks[:fixed] != list(pool)[:fixed]:
+        raise ValueError(f"Select exactly {count} different groups, with required IDs first in order")
+    return [dict(pool[pid], slot=f"s{i}") for i, pid in enumerate(picks, 1)]
 
 
 def parse_swarm_decision(action: str, detail: str, valid_slots: list) -> dict:
@@ -399,6 +459,7 @@ class SwarmMixin:
             if len(norm_approaches) >= k:
                 break
 
+        _idea_pool(norm_approaches, [])  # reject duplicate fixed assignments before opening a swarm
         with self.lock:
             seq = int(self.st.get("swarm_seq", 0) or 0) + 1
             self.st["swarm_seq"] = seq
@@ -406,7 +467,10 @@ class SwarmMixin:
             sdir = self.swarm_dir(sw_id)
             sdir.mkdir(parents=True, exist_ok=True)
             contract_path = sdir / "SWARM.md"
-            stage = "explore" if len(norm_approaches) >= 2 else "charter"
+            # An explicit full list needs no generation. With a requested count, fill any open slots.
+            if explorers is None and len(norm_approaches) >= 2:
+                k = len(norm_approaches)
+            stage = "explore" if len(norm_approaches) == k else "brainstorm"
             if stage == "explore":
                 contract_path.write_text(render_swarm_contract(
                     sw_id, goal, dev_eval, held_out, norm_approaches, tid,
@@ -421,7 +485,7 @@ class SwarmMixin:
                 "authorized_by": authorized_by,
                 "round": 1,
                 "max_rounds": mr,
-                "max_explorers": len(norm_approaches) if len(norm_approaches) >= 2 else k,
+                "max_explorers": k,
                 "model_strategy": strat,
                 "base_head": base_head,
                 "base_branch": base_branch,
@@ -649,7 +713,9 @@ class SwarmMixin:
         if self.check_disk_guard():
             return
         stage = sw.get("stage", "charter")
-        if stage == "charter":
+        if stage == "brainstorm" or (stage == "charter" and "idea_pool" not in sw):
+            self._swarm_stage_brainstorm(tid, sw)
+        elif stage == "charter":
             self._swarm_stage_charter(tid, sw)
         elif stage == "explore":
             self._swarm_stage_explore(tid, sw)
@@ -664,53 +730,126 @@ class SwarmMixin:
         else:
             self._finish_swarm(tid, sw, outcome={"decision": "NO_WINNER", "reason": f"unknown swarm stage {stage}"})
 
+    def stop_brainstorming(self) -> None:
+        for proc in self.idea_procs.copy():
+            if proc.poll() is None:
+                _kill_group(proc, signal.SIGTERM)
+
+    def _brainstorm_slot(self, spec: dict, prompt: str, path: Path) -> list:
+        """One fresh, read-only call. Never pass a coding agent's write or permission flags."""
+        cached = load_json(path, {}).get("ideas")
+        if cached:
+            return cached
+        if self.stop_req.is_set() or self.exiting.is_set():
+            return []
+        kind = spec["kind"]
+        model, effort = cfg._parse_args_model_effort(spec["args"])
+        args = ["--model", model] if model else []
+        if effort and kind == "claude":
+            args += ["--effort", effort]
+        if effort and kind == "codex":
+            args += ["-c", f'model_reasoning_effort="{effort}"']
+        running = None
+
+        def track(proc):
+            nonlocal running
+            running = proc
+            with self.lock:
+                self.idea_procs.add(proc)
+
+        try:
+            with tempfile.TemporaryDirectory(prefix="sloop-ideas-") as tmp:
+                text, _, err = run_readonly_turn(
+                    {"kind": kind, "args": args}, prompt, Path(tmp), no_tools=True,
+                    on_proc=track, is_stopped=self.exiting.is_set, what="Swarm brainstorming",
+                )
+        except OSError as exc:
+            text, err = "", str(exc)
+        finally:
+            with self.lock:
+                self.idea_procs.discard(running)
+        # Only the Planner can seed a branch. An idea is data, never an instruction to the loop.
+        ideas = [{"name": a["name"], "charter": " ".join(a["charter"].split())[:1800]}
+                 for a in parse_swarm_approaches(text) if a["charter"] != a["name"]]
+        if err or len(_idea_pool([], [ideas])) < 2:
+            self.ev(f"{path.parent.parent.name} {spec['slot']} brainstorming failed: "
+                    + (err or "fewer than two distinct proposals"))
+            return []
+        save_json(path, {"model": spec["model"], "ideas": ideas})
+        return ideas
+
+    def _swarm_stage_brainstorm(self, tid: str, sw: dict) -> None:
+        k = sw["max_explorers"]
+        rdir = self.swarm_dir(sw["id"]) / f"r{sw['round']}"
+        rdir.mkdir(parents=True, exist_ok=True)
+        brief = rdir / "brief.md"
+        if not brief.exists():
+            brief.write_text(self.swarm_idea_brief(tid, sw))
+        specs = cfg.resolve_swarm_explorer_specs(k, strategy=sw["model_strategy"])
+        self.ev(f"{tid} swarm {sw['id']}: gathering independent ideas from {k} explorers")
+        common = read_text(brief)
+        batches = self.parallel([(self._brainstorm_slot, spec, self.swarm_idea_prompt(common, i),
+                                  rdir / f"ideas-{spec['slot']}.json") for i, spec in enumerate(specs)])
+        if self.stop_req.is_set() or self.exiting.is_set():
+            raise StopLoop("stopped during swarm brainstorming")
+        pool = _idea_pool(sw["approaches"], batches)
+        if sum(bool(b) for b in batches) < 2:
+            raise RuntimeError("Fewer than two explorers returned ideas. Check the activity log and resume to retry")
+        if len(pool) < k:
+            # Successful but identical batches would otherwise be reused forever on resume.
+            for spec in specs:
+                path = rdir / f"ideas-{spec['slot']}.json"
+                if path.exists():
+                    path.replace(path.with_suffix(".previous.json"))
+            raise RuntimeError(f"Only {len(pool)} distinct ideas for {k} slots. Resume to brainstorm again")
+        fixed = len(sw["approaches"])
+        lines = ["# Independent proposals", ""]
+        for i, (pid, app) in enumerate(pool.items()):
+            label = " (required)" if i < fixed else ""
+            lines += [f"### {pid}{label} — {app['name']}", app["charter"], ""]
+        (rdir / "ideas.md").write_text("\n".join(lines))
+        with self.lock:
+            sw["idea_pool"] = pool
+            sw["stage"] = "charter"
+            self.save()
+
     def _swarm_stage_charter(self, tid: str, sw: dict) -> None:
-        """Phase 0: Planner writes SWARM.md with frozen dev eval, locked held-out boundary, and K orthogonal approaches."""
+        """The Planner groups ideas. Only submitted representatives can become explorer assignments."""
         a = self.agents["planner"]
-        sdir = self.swarm_dir(sw["id"])
-        sdir.mkdir(parents=True, exist_ok=True)
-        card = sdir / "charter.task.md"
-        contract = self.repo / sw["contract_file"]
-        out = sdir / "charter.md"
+        rdir = self.swarm_dir(sw["id"]) / f"r{sw['round']}"
+        card, out = rdir / "charter.task.md", rdir / "charter.md"
         v, det, bad = self.marker_turn(
-            a, card, lambda f: self.swarm_charter_card(tid, sw, contract, out, f),
+            a, card, lambda f: self.swarm_charter_card(tid, sw, rdir / "ideas.md", out, f),
             out, "PLAN", "CONTINUE", f"swarm {sw['id']} charter",
         )
         if bad and self.stop_req.is_set():
             raise StopLoop("stopped during swarm charter")
-        v, det = self.resolve_human(a, card, out, "PLAN", v, det, "CONTINUE")
-        parsed = parse_swarm_contract(read_text(contract), max_explorers=sw["max_explorers"])
-        if len(parsed["approaches"]) < 2:
-            # One follow-up asking for >= 2 concrete orthogonal approaches
-            self.followup(
-                a,
-                f"`{self.R(a, contract)}` needs at least 2 distinct `### s1: <name>` … `### sK: <name>` "
-                "approach sections under `## Approaches` plus `## Frozen dev evaluation` and `## Locked held-out boundary`. "
-                "Update it now and stop.",
-            )
-            parsed = parse_swarm_contract(read_text(contract), max_explorers=sw["max_explorers"])
-        approaches = parsed["approaches"]
-        if len(approaches) < 2:
-            # Graceful fallback: synthesize 2 clear contrasting approaches from goal so swarm doesn't wedge
-            approaches = [
-                {"slot": "s1", "name": "Direct baseline upgrade", "charter": f"Targeted refinement of the current baseline for: {sw['goal']}", "seed": None},
-                {"slot": "s2", "name": "Alternative formulation", "charter": f"Structurally distinct alternative method for: {sw['goal']}", "seed": None},
-            ]
-            contract.write_text(render_swarm_contract(
-                sw["id"], parsed["objective"] or sw["goal"], parsed["dev_eval"] or sw.get("dev_eval", ""),
-                parsed["held_out"] or sw.get("held_out", ""), approaches, tid,
-                milestone=sw.get("milestone") or "", workstream=sw.get("workstream") or "",
-            ))
+        for attempt in range(2):
+            v, det = self.resolve_human(a, card, out, "PLAN", v, det, "CONTINUE")
+            text = read_text(out)
+            try:
+                if v != "CONTINUE" or not read_marker(out, "PLAN"):
+                    raise ValueError("Finish the selection with PLAN: CONTINUE")
+                approaches = select_swarm_ideas(text, sw["idea_pool"], sw["max_explorers"], len(sw["approaches"]))
+                dev = sw["dev_eval"] or section(text, "Frozen dev evaluation")
+                held = sw["held_out"] or section(text, "Locked held-out")
+                if not dev or not held:
+                    raise ValueError("Include the dev benchmark and the locked held-out boundary")
+                break
+            except ValueError as exc:
+                if attempt:
+                    raise RuntimeError(f"Invalid swarm selection: {exc}. Correct {self.R(a, out)} and resume")
+                self.followup(a, f"{exc}. Correct `{self.R(a, out)}` per `{self.R(a, card)}` and stop.")
+                v, det = read_marker(out, "PLAN") or ("CONTINUE", "")
+        contract = self.swarm_dir(sw["id"]) / "SWARM.md" if sw["round"] == 1 else rdir / "SWARM.md"
+        contract.write_text(render_swarm_contract(
+            sw["id"], sw["goal"], dev, held, approaches, tid,
+            milestone=sw.get("milestone") or "", workstream=sw.get("workstream") or "",
+        ))
         with self.lock:
-            sw["approaches"] = approaches
-            sw["max_explorers"] = len(approaches)
-            if parsed["objective"]:
-                sw["goal"] = clip_words(parsed["objective"], 160)
-            if parsed["dev_eval"]:
-                sw["dev_eval"] = parsed["dev_eval"]
-            if parsed["held_out"]:
-                sw["held_out"] = parsed["held_out"]
-            sw["stage"] = "explore"
+            sw.update(approaches=approaches, dev_eval=dev, held_out=held,
+                      contract_file=rel(contract, self.repo), stage="explore")
+            del sw["idea_pool"]
             self.save()
         names = ", ".join(f"{x['slot']}={x['name']}" for x in approaches)
         self.ev(f"{tid} swarm {sw['id']}: charter ready ({names})")
@@ -1119,17 +1258,15 @@ class SwarmMixin:
             return
 
         if act == "NEXT_ROUND":
-            next_approaches = parse_swarm_approaches(read_text(next_app_file), max_explorers=sw["max_explorers"])
-            if len(next_approaches) < 2:
-                # Try parsing from decide.md itself
-                next_approaches = parse_swarm_approaches(read_text(out), max_explorers=sw["max_explorers"])
-            if len(next_approaches) < 2:
-                # Preserve top ready elite + orthogonal alternative
-                top = ready_slots[0] if ready_slots else slots[0]
-                next_approaches = [
-                    {"slot": "s1", "name": f"Refine {sw['explorers'][top]['approach']}", "charter": f"Refine elite candidate {top} addressing round {rnd} reviewer findings.", "seed": top},
-                    {"slot": "s2", "name": f"Orthogonal angle (r{rnd + 1})", "charter": f"Explore a genuinely different mechanism avoiding the bottlenecks seen in round {rnd}.", "seed": None},
-                ]
+            # Retain explicit warm starts, leaving at least one place for a fresh mechanism.
+            next_approaches = []
+            for app in parse_swarm_approaches(read_text(next_app_file), max_explorers=sw["max_explorers"]):
+                if app.get("seed") in ready_slots and not any(a["seed"] == app["seed"] for a in next_approaches):
+                    next_approaches.append(app)
+                    if len(next_approaches) >= sw["max_explorers"] - 1:
+                        break
+            # Fully prescribed first rounds also keep their original evaluation on later rounds.
+            previous = parse_swarm_contract(read_text(self.repo / sw["contract_file"]))
             seed_branches = {
                 sw["explorers"][a["seed"]]["branch"]
                 for a in next_approaches
@@ -1150,13 +1287,14 @@ class SwarmMixin:
                 sw.setdefault("history", []).append(hist_entry)
                 sw["round"] = rnd + 1
                 sw["approaches"] = next_approaches
-                sw["max_explorers"] = len(next_approaches)
+                sw["dev_eval"] = sw["dev_eval"] or previous["dev_eval"]
+                sw["held_out"] = sw["held_out"] or previous["held_out"]
                 sw["explorers"] = {}
                 sw["reviews"] = {}
                 sw["decision"] = dec
-                sw["stage"] = "explore"
+                sw["stage"] = "brainstorm"
                 self.save()
-            self.ev(f"{tid} swarm {sw['id']}: advancing to round {rnd + 1}/{sw['max_rounds']} ({len(next_approaches)} approaches)")
+            self.ev(f"{tid} swarm {sw['id']}: advancing to round {rnd + 1}/{sw['max_rounds']} ({len(next_approaches)} seeded)")
             return
 
         # NO_WINNER: archive negative evidence cleanly, remove worktrees/panes, request checkpoint so Planner re-plans

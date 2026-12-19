@@ -243,7 +243,8 @@ function renderDash(s) {
     <span class="act">${pa === "idle" ? "idle" : esc(pa) + ", " + pm + " min"}</span></button>`;
   setHtml($("#planner-queued"), queuedHtml(queued.filter(x => x.agent === "planner"), true));
   const swarmStageLabel = {
-    charter: "Drafting approaches",
+    brainstorm: "Proposing ideas independently",
+    charter: "Choosing distinct approaches",
     explore: "Exploring in parallel",
     review: "Comparative review",
     decide: "Choosing winner",
