@@ -963,6 +963,8 @@ def generate_plain(
             with state_lock:
                 active_stages.pop(cidx, None)
                 now = time.time()
+                if not chunk_err and is_stopped and is_stopped():
+                    chunk_err = "Stopped."
                 if not chunk_err:
                     for k, t in texts.items():
                         items[k] = {"src": _hash(by_key[k][2]), "plain": t, "t": now, "model": writer["name"],
@@ -1013,6 +1015,8 @@ def generate_plain(
             merge_glossary_terms(repo, terms, source="plain")
         except OSError:
             pass
+    if not err and pending_keys and stopped():
+        err = "Stopped."
     keep_for_resume = bool(err and pending_keys and keep_job_on_stop and keep_job_on_stop())
     if keep_for_resume:
         with state_lock:

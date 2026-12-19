@@ -628,8 +628,9 @@ class CardsMixin:
 
     def reporter_card(self, a: Agent, fresh: bool, requests: list, out: Path, rebuild: bool = False,
                       review_feedback: dict = None, critic_feedback: str = "", story_needed: bool = False,
-                      story_reason: str = "", lint_feedback: str = "") -> str:
+                      story_reason: str = "", lint_feedback: str = "", draft: Path = None) -> str:
         R = lambda p: self.R(a, p)
+        deck = draft or self.p.deck
         rd = self.repo / cfg.RECORD_DIR
         story_on = bool(getattr(cfg, "SLIDES_STORY", True))
         head = ("# Revise the slides from reviewer feedback" if review_feedback
@@ -665,7 +666,7 @@ class CardsMixin:
               f"- `{R(self.p.results)}`: the experiment registry, for the numbers behind the evidence",
               f"- `{R(self.p.slides / 'changes.md')}`: what happened since the last version of the deck, as the "
               "agents recorded it (for exact numbers and details, not for wording)",
-              f"- `{R(self.p.deck)}`: the deck so far" + ("" if self.p.deck.exists() else " (it doesn't exist yet)"), ""]
+              f"- `{R(deck)}`: the deck so far" + ("" if deck.exists() else " (it doesn't exist yet)"), ""]
         if critic_feedback:
             L += [critic_feedback, ""]
         if review_feedback:
@@ -680,9 +681,9 @@ class CardsMixin:
             L += ["## The human asked for these changes"] + ["> " + r.replace("\n", "\n> ") + "\n" for r in requests]
         if lint_feedback:
             L += [lint_feedback, ""]
-        elif self.p.deck.exists():
+        elif deck.exists():
             checks = format_lint_feedback(
-                lint_repo_deck(self.repo, read_text(self.p.deck), storyline=load_storyline(self.repo) if story_on else None),
+                lint_repo_deck(self.repo, read_text(deck), storyline=load_storyline(self.repo) if story_on else None),
                 "## Automatic checks on the deck so far",
             )
             if checks:
@@ -699,7 +700,7 @@ class CardsMixin:
             if story_on else []
         )
         L += ["## The deck's format",
-              f"- One HTML file: `{R(self.p.deck)}`. Write it in place. It holds only `<section class=\"slide\" "
+              f"- One HTML file: `{R(deck)}`. Write it in place. It holds only `<section class=\"slide\" "
               "data-section=\"...\" data-slide-id=\"...\">` elements, one per slide, not a whole page: no `<html>`, `<head>` or `<style>`.",
               *story_fmt,
               "- **Required 3-act slide categories (`data-section`):** put `data-section=\"system\"` (Act 1: Conceptual System — "
@@ -735,7 +736,7 @@ class CardsMixin:
               "in the app they open the Explorer. Keep claim links selective (at most 1–2 per slide, never inline "
               "claim-pill spam).",
               "- Change nothing else: not the record, not the code, and don't commit.", ""]
-        if self.p.deck_md.exists() and mtime(self.p.deck_md) > mtime(self.p.deck):
+        if self.p.deck_md.exists() and mtime(self.p.deck_md) > mtime(deck):
             L += [f"**The deck was Markdown until now** (`{R(self.p.deck_md)}`). Build the HTML deck from the record "
                   "and that deck's content, in this format. Leave the Markdown file as it is.", ""]
         L += self.write_block(a, out, "DECK", [

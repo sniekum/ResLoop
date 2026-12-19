@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -14,6 +15,30 @@ from pathlib import Path
 from . import config as cfg
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]")
+
+
+def communicate_generation(proc, timeout, is_stopped):
+    """Poll cancellation even when a parallel CLI or extractor is silent. Each owns its process group."""
+    if not is_stopped:
+        return proc.communicate(timeout=timeout)
+    deadline = time.monotonic() + timeout
+    while True:
+        if is_stopped():
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                try:
+                    os.killpg(proc.pid, sig)
+                except ProcessLookupError:
+                    break
+                try:
+                    return proc.communicate(timeout=0.75)
+                except subprocess.TimeoutExpired:
+                    pass
+            return proc.communicate()
+        try:
+            return proc.communicate(timeout=min(0.3, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            if time.monotonic() >= deadline:
+                raise
 
 
 def strip_ansi(text: str) -> str:

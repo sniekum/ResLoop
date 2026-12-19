@@ -15,7 +15,7 @@ from .glossary import extract_briefing_terms, merge_glossary_terms
 from .prompts import load_rules
 from .record import parse_milestones
 from .slides_feed import briefing_since
-from .util import Paths, clip_words, directive_plain, jsonl_dicts, load_json, read_text, save_json, section
+from .util import Paths, clip_words, communicate_generation, directive_plain, jsonl_dicts, load_json, read_text, save_json, section
 
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 
@@ -247,6 +247,8 @@ def run_readonly_session(
     what: str = "The model",
 ) -> tuple:
     """Run a headless model command in the project, read-only: (reply_text, session_id, error)."""
+    if is_stopped and is_stopped():
+        return "", "", "Stopped."
     text, sid, err = "", "", ""
     proc = subprocess.Popen(
         cmd, cwd=str(repo), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -254,10 +256,8 @@ def run_readonly_session(
     )
     if on_proc:
         on_proc(proc)
-    if is_stopped and is_stopped():
-        _kill_group(proc, signal.SIGTERM)
     try:
-        out, err_out = proc.communicate(timeout=cfg.CHAT_TIMEOUT_SEC)
+        out, err_out = communicate_generation(proc, cfg.CHAT_TIMEOUT_SEC, is_stopped)
     except subprocess.TimeoutExpired:
         _kill_group(proc, signal.SIGKILL)
         proc.communicate()

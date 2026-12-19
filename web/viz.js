@@ -430,7 +430,7 @@ function vizSidebarHtml() {
   const list = items.map(it => {
     const sel = vzMode === "view" && vzSel === it.id;
     const sub = it.busy ? `${it.stage || "Generating…"}${it.pct ? ` (${it.pct}%)` : ""}`
-      : [it.milestone, it.kind === "explainer" ? "Explainer" : "", (it.error && !it.versions) ? "Failed" : "", vzAge(it.updated_t)].filter(Boolean).join(" · ");
+      : [it.milestone, it.kind === "explainer" ? "Explainer" : "", (it.error && !it.versions) ? (it.error === "Generation canceled." ? "Canceled" : "Failed") : "", vzAge(it.updated_t)].filter(Boolean).join(" · ");
     return `<button type="button" class="xi${sel ? " sel" : ""}" data-vz-sel="${esc(it.id)}">
       <span class="xt">${esc(it.title || "Untitled visual")}</span>
       <span class="xs">${esc(sub)}</span>
@@ -559,7 +559,7 @@ function vizViewHtml(d) {
 
   const exportUrl = withT(`/api/viz/export?repo=${encodeURIComponent(SEL)}&id=${encodeURIComponent(d.id)}&v=${encodeURIComponent(d.v || 0)}&theme=${vzDark() ? "dark" : "light"}`);
   const acts = d.busy
-    ? `<button type="button" class="quiet" data-vz-stop="${esc(d.id)}">Stop</button>`
+    ? ""
     : `${verSel}
        <button type="button" class="quiet" id="vz-refine-btn">${vzRefineOpen ? "Close refine" : "Refine"}</button>
        <button type="button" class="quiet" data-ask="viz" data-askid="${esc(d.id)}">Ask Advisor</button>
@@ -574,7 +574,9 @@ function vizViewHtml(d) {
     ${viewModelSel}${viewRevSel}
     <span class="vz-genbar-acts">
       ${!modelOk ? `<span class="busy err">${esc(modelLbl)} isn't installed</span>` : ""}
-      <button type="button" data-vz-regen="${esc(d.id)}" title="Rebuild this visualization from scratch with the selected model and reviewer"${(!modelOk || d.busy) ? " disabled" : ""}>Regenerate</button>
+      ${d.busy
+        ? `<button type="button" class="quiet" data-vz-stop="${esc(d.id)}">Cancel generation</button>`
+        : `<button type="button" data-vz-regen="${esc(d.id)}" title="Rebuild this visualization from scratch with the selected model and reviewer"${!modelOk ? " disabled" : ""}>Regenerate</button>`}
     </span>
   </div>` : "";
   const refineBox = vzRefineOpen && !d.busy ? `<form id="vz-refine-form" class="vz-refine">
@@ -584,6 +586,7 @@ function vizViewHtml(d) {
       <button type="submit" class="primary" id="vz-refine-go"${modelOk ? "" : " disabled"}>Update visual</button></div>
   </form>` : "";
 
+  const canceled = d.error === "Generation canceled.";
   let stageHtml;
   if (d.busy) {
     const prog = typeof progressBarHtml === "function"
@@ -597,9 +600,9 @@ function vizViewHtml(d) {
       : "";
     stageHtml = `<div class="vz-working"><div class="prog-head"><span class="dot working"></span><span class="prog-head-title">${esc(d.stage || "Building visualization…")}</span></div>${prog}</div>`;
   } else if (d.error && !d.has_spec && !d.has_html) {
-    stageHtml = `<div class="vz-failed"><p class="busy err">${esc(d.error)}</p><div class="row"><button type="button" id="vz-retry">Edit prompt &amp; retry</button></div></div>`;
+    stageHtml = `<div class="vz-failed"><p class="${canceled ? "hint" : "busy err"}">${esc(d.error)}</p><div class="row"><button type="button" id="vz-retry">Edit prompt &amp; retry</button></div></div>`;
   } else {
-    stageHtml = `${d.error ? `<div class="hint br-err">Last update issue: ${esc(d.error)}</div>` : ""}<div id="vz-stage" class="vz-stage"><p class="hint">Rendering…</p></div>`;
+    stageHtml = `${d.error && !canceled ? `<div class="hint br-err">Last update issue: ${esc(d.error)}</div>` : ""}<div id="vz-stage" class="vz-stage"><p class="hint">Rendering…</p></div>`;
   }
 
   const explainBox = (!d.busy && (d.caption || d.how_to_read || d.caveats))
@@ -842,7 +845,9 @@ document.addEventListener("click", async (e) => {
   }
   if (b.dataset.vzStop) {
     b.disabled = true;
-    await post("/api/viz", {repo: SEL, op: "stop", id: b.dataset.vzStop});
+    const r = await post("/api/viz", {repo: SEL, op: "stop", id: b.dataset.vzStop});
+    if (r.ok) toast("Canceling visualization…");
+    else { b.disabled = false; tell("Couldn't cancel generation", esc(r.msg || "Try again.")); }
     loadViz(true);
     return;
   }

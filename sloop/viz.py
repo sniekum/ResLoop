@@ -24,7 +24,7 @@ from pathlib import Path
 from . import config as cfg
 from .prompts import load_rules
 from .record import CORRECTION_RE, experiments_view, parse_milestones
-from .util import Paths, clip_words, heading_body, jsonl_dicts, load_json, loop_key, objective_file, read_text, save_json, section, state_dir
+from .util import Paths, clip_words, communicate_generation, heading_body, jsonl_dicts, load_json, loop_key, objective_file, read_text, save_json, section, state_dir
 
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 EXTRACT_TIMEOUT_SEC = 30
@@ -524,6 +524,8 @@ def _kill_group(p, sig) -> None:
 
 
 def _run_model(repo: Path, chosen: dict, prompt: str, session: str, env: dict, on_proc, is_stopped, images=()) -> tuple:
+    if is_stopped and is_stopped():
+        return "", "", "Stopped."
     cmd = _guarded_cli(_cli_command(chosen["kind"], chosen.get("args") or [], prompt, session, repo, images), repo)
     proc = subprocess.Popen(
         cmd, cwd=str(repo), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -531,10 +533,8 @@ def _run_model(repo: Path, chosen: dict, prompt: str, session: str, env: dict, o
     )
     if on_proc:
         on_proc(proc)
-    if is_stopped and is_stopped():
-        _kill_group(proc, signal.SIGTERM)
     try:
-        out, err_out = proc.communicate(timeout=cfg.CHAT_TIMEOUT_SEC)
+        out, err_out = communicate_generation(proc, cfg.CHAT_TIMEOUT_SEC, is_stopped)
     except subprocess.TimeoutExpired:
         _kill_group(proc, signal.SIGKILL)
         proc.communicate()
@@ -969,7 +969,7 @@ finally:
 """
 
 
-def run_extract_script_audited(repo: Path, script: str, allowed_files: list = None) -> tuple:
+def run_extract_script_audited(repo: Path, script: str, allowed_files: list = None, *, is_stopped=None) -> tuple:
     """Run an extraction script read-only (repo writes denied, network denied) with a Python `sys.addaudithook`
     recording every repo data file actually opened and optionally hard-enforcing an allowlist.
     Returns `(parsed_payload_or_None, opened_files, blocked_files, error_message)`."""
@@ -997,7 +997,9 @@ def run_extract_script_audited(repo: Path, script: str, allowed_files: list = No
                 env=env, start_new_session=True,
             )
             try:
-                out_b, err_b = proc.communicate(timeout=EXTRACT_TIMEOUT_SEC)
+                out_b, err_b = communicate_generation(proc, EXTRACT_TIMEOUT_SEC, is_stopped)
+                if is_stopped and is_stopped():
+                    return None, [], [], "Stopped."
             except subprocess.TimeoutExpired:
                 _kill_group(proc, signal.SIGKILL)
                 proc.communicate()
@@ -1787,6 +1789,12 @@ def run_viz_job(repo: Path, vid: str, prompt: str, chosen: dict, is_refine: bool
                 env: dict = None, on_proc=None, is_stopped=None) -> dict:
     """Execute model generation + audited sandboxed extract.py + provenance/plain-language check
     (with 1 automatic same-session repair pass) and save a new version."""
+    def canceled():
+        if is_stopped and is_stopped():
+            _set_item_state(repo, vid, busy=False, stage="", pct=0, steps=[], error="Generation canceled.")
+            return True
+        return False
+
     with VIZ_LOCK:
         idx = _load_index(repo)
         it = _find_item(idx, vid)
@@ -1840,6 +1848,8 @@ def run_viz_job(repo: Path, vid: str, prompt: str, chosen: dict, is_refine: bool
             first_turn=True, scope=scope, catalog=catalog,
         )
         text, sid, err = _run_model(repo, chosen, full_prompt, "", env, on_proc, is_stopped)
+    if canceled():
+        return {"ok": False, "stopped": True}
     if err or not text:
         _set_item_state(repo, vid, busy=False, stage="", pct=0, steps=[], error=err or "No reply from model.")
         return {"ok": False, "error": err or "No reply from model."}
@@ -1858,7 +1868,7 @@ def run_viz_job(repo: Path, vid: str, prompt: str, chosen: dict, is_refine: bool
                    "Running verified data extraction…" if attempt == 0 else "Re-running verified extraction…",
                    repair=(attempt > 0))
             payload, opened_files, blocked_files, extract_err = run_extract_script_audited(
-                repo, parsed["extract_py"], allowed_files=allowed_files,
+                repo, parsed["extract_py"], allowed_files=allowed_files, is_stopped=is_stopped,
             )
             if payload and not extract_err:
                 table_rows = payload.get("table") if isinstance(payload.get("table"), list) else []
@@ -1925,6 +1935,8 @@ def run_viz_job(repo: Path, vid: str, prompt: str, chosen: dict, is_refine: bool
 
     has_html = bool(parsed["html"])
     has_spec = bool(spec_obj)
+    if canceled():
+        return {"ok": False, "stopped": True}
     if not has_spec and not has_html:
         msg = extract_err or "The model didn't return a valid visualization (`viz-extract`, `viz-html`, or `viz-plotly`)."
         _set_item_state(repo, vid, busy=False, stage="", pct=0, steps=[], error=msg)
@@ -1976,7 +1988,7 @@ def run_viz_job(repo: Path, vid: str, prompt: str, chosen: dict, is_refine: bool
             new_payload, new_opened, new_blocked = None, [], []
             if p_rev["extract_py"]:
                 new_payload, new_opened, new_blocked, new_ext_err = run_extract_script_audited(
-                    repo, p_rev["extract_py"], allowed_files=allowed_files,
+                    repo, p_rev["extract_py"], allowed_files=allowed_files, is_stopped=is_stopped,
                 )
                 if new_payload and not new_ext_err:
                     new_table = new_payload.get("table") if isinstance(new_payload.get("table"), list) else []
@@ -2021,6 +2033,8 @@ def run_viz_job(repo: Path, vid: str, prompt: str, chosen: dict, is_refine: bool
     now = time.time()
 
     with VIZ_LOCK:
+        if canceled():
+            return {"ok": False, "stopped": True}
         idx = _load_index(repo)
         it = _find_item(idx, vid)
         if not it:

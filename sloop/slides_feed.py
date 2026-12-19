@@ -796,6 +796,7 @@ def run_slides_pipeline(
     call=None,
     changes_text: str = "",
     write_draft_for_review: bool = False,
+    draft_path: Path = None,
     checkpoint_job: bool = False,
     resume_job: dict = None,
     writer_state: dict = None,
@@ -859,7 +860,7 @@ def run_slides_pipeline(
                 on_stage(name, rev_name, rnd)
 
     stage_order = {"init": 0, "story_done": 1, "html_done": 2, "lint_done": 3, "revise_done": 4}
-    draft_f = p.slides / "draft.html"
+    draft_f = draft_path or p.slides / "draft.html"
     critic = rj.get("critic")
     story_checks = None
     critic_fb = str(rj.get("critic_fb") or "")
@@ -1058,6 +1059,9 @@ def run_slides_pipeline(
                     note = rev_note
                 save_checkpoint("revise_done", rnd + 1)
     finally:
+        # A quit can also land between stages, including during the storyline critique.
+        if checkpoint_job and stopped():
+            keep_for_resume = bool(keep_job_on_stop and keep_job_on_stop())
         if checkpoint_job and keep_for_resume:
             save_checkpoint(stage_done, next_review_rnd, pid_val=0)
         else:

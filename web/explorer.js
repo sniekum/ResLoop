@@ -157,7 +157,7 @@ function plainBar() {
         <span class="dot working"></span>
         <span class="prog-head-title">${esc(who)}</span>
         ${countTxt ? `<span class="prog-head-count">${esc(countTxt)}</span>` : ""}
-        <button type="button" class="quiet" data-plain="stop">Stop</button>
+        <button type="button" class="quiet" data-plain="stop">Cancel generation</button>
       </div>
       ${progressBarHtml({pct, ariaLabel: "Milestones plain-language progress", detail, startedAt: P.busy.started_at || P.busy.t || 0})}
     </div>`;
@@ -537,8 +537,9 @@ document.addEventListener("click", async (e) => {   // write/rewrite summaries n
   const payload = {repo: SEL, op};
   if (milestone) payload.milestone = milestone;
   const r = await post("/api/plain", payload);
-  if (!r.ok) { b.disabled = false; tell("Couldn't rewrite summaries", `<p>${esc(r.msg || "Something went wrong.")}</p>`); }
+  if (!r.ok) { b.disabled = false; tell(op === "stop" ? "Couldn't cancel generation" : "Couldn't rewrite summaries", `<p>${esc(r.msg || "Something went wrong.")}</p>`); }
   else if (r.up_to_date) { b.disabled = false; toast("All summaries are already up to date."); }
+  else if (op === "stop") toast("Canceling milestone summaries…");
   else if (op === "rewrite") toast(milestone ? `Rewriting ${milestone} summaries…` : "Rewriting all milestone summaries from scratch…");
   else if (op === "refresh") toast("Updating changed summaries…");
   loadExplorer(true);

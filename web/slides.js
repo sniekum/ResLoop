@@ -282,11 +282,9 @@ function renderSlides() {
     : loopStage === "reviewing" ? `Reviewing slides${rndTag(loopRnd, loopStage)}${live.reviewer ? ` (${esc(live.reviewer)})` : ""}…`
     : loopStage === "revising" ? `Revising slides${rndTag(loopRnd, loopStage)}…`
     : loopBusy ? "Writing slides…" : "Update queued…";
-  const genActs = saBusy
-    ? `<span class="dot working"></span><span class="hint">${saStageTxt}</span><button type="button" class="quiet" data-slstop>Stop</button>`
-    : (loopBusy || loopQueued)
-      ? `<span class="dot working"></span><span class="hint">${loopStageTxt}</span>`
-      : `<button type="button" data-slregen>${n ? "Regenerate" : "Generate slides"}</button><button type="button" data-slask>Ask for a change…</button>`;
+  const genActs = anyBusy
+    ? `<span class="dot working"></span><span class="hint">${saBusy ? saStageTxt : loopStageTxt}</span><button type="button" class="quiet" data-slstop>Cancel generation</button>`
+    : `<button type="button" data-slregen>${n ? "Regenerate" : "Generate slides"}</button><button type="button" data-slask>Ask for a change…</button>`;
   const slProg = anyBusy && busyObj ? progressBarHtml({
     pct: busyObj.pct != null ? busyObj.pct : (stageFallbackPct[busyObj.stage] || 15),
     ariaLabel: "Overview Slides generation progress",
@@ -477,8 +475,9 @@ document.addEventListener("click", async (e) => {
   }
   if (d.slstop !== undefined) {
     b.disabled = true;
-    await post("/api/slides", {repo: SEL, op: "stop"});
-    toast("Stopping slide regeneration");
+    const r = await post("/api/slides", {repo: SEL, op: "stop"});
+    if (r.ok) { toast("Canceling slide generation…"); refreshProject(); }
+    else { b.disabled = false; tell("Couldn't cancel slide generation", esc(r.msg || "Try again.")); }
     loadSlides(true);
     return;
   }

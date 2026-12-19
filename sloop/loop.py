@@ -108,6 +108,10 @@ from .util import (
 )
 
 
+class _DeckCanceled(Exception):
+    """Leave a canceled reporter turn without retrying a missing marker."""
+
+
 class Loop(CardsMixin, SwarmMixin):
     def __init__(self, paths: Paths, st: dict, args):
         self.p, self.repo, self.st, self.args = paths, paths.repo, st, args
@@ -120,6 +124,9 @@ class Loop(CardsMixin, SwarmMixin):
         self.review_resolutions: dict = {}  # review_error id -> Queue({"action": "retry"|"respawn"|"skip"})
         self.blocked: set = set()           # agents waiting on an approval in their terminal
         self.deck_wake, self.deck_busy = threading.Event(), False
+        self.deck_cancel = threading.Event()
+        self.deck_thread, self.deck_target = None, None
+        self.plain_cancel = threading.Event()
         self.deck_stage, self.deck_reviewer = "", ""
         self.deck_progress: dict = {}
         self.parked: dict = {}
@@ -472,12 +479,17 @@ class Loop(CardsMixin, SwarmMixin):
             self.ensure_team_agents(tid)
 
     # ── talking to agents ──
+    def _check_deck_cancel(self) -> None:
+        if threading.current_thread() is self.deck_thread and self.deck_cancel.is_set():
+            raise _DeckCanceled()
+
     def settle(self, a: Agent) -> None:
         """Return once the agent is idle/done. Notifies (once) if it's blocked or taking very long."""
         started = time.time()
         next_notify = started + cfg.TURN_NOTIFY_MIN * 60
         blocked_told, errors = False, 0
         while True:
+            self._check_deck_cancel()
             try:
                 st = agent_status(herdr("agent", "wait", a.name, "--timeout", str(cfg.CHUNK_MS))) or "idle"
                 errors = 0
@@ -536,6 +548,7 @@ class Loop(CardsMixin, SwarmMixin):
         a.set("held while you type to it")
         self.ev(f"{a.label}: holding its next task while you type in its terminal")
         while self.held(a) and not self.exiting.is_set():
+            self._check_deck_cancel()
             time.sleep(0.5)
         self.ev(f"{a.label}: back with the loop")
         a.set(prev)
@@ -543,7 +556,22 @@ class Loop(CardsMixin, SwarmMixin):
 
     def prompt_and_wait(self, a: Agent, text: str) -> None:
         self.wait_hold(a)
+        reporting = threading.current_thread() is self.deck_thread
+        if reporting:
+            with self.lock:
+                self._check_deck_cancel()
+                self.deck_target = a
+        try:
+            self._send_prompt(a, text)
+        finally:
+            if reporting:
+                with self.lock:
+                    self.deck_target = None
+                self._check_deck_cancel()
+
+    def _send_prompt(self, a: Agent, text: str) -> None:
         for _ in range(20):
+            self._check_deck_cancel()
             try:
                 resp = herdr("agent", "prompt", a.name, text, "--wait", "--timeout", str(cfg.CHUNK_MS))
                 if agent_status(resp) in ("idle", "done"):
@@ -1676,6 +1704,24 @@ class Loop(CardsMixin, SwarmMixin):
         return (not w or r.get("pid") != os.getpid() or self.brief_done_n >= w
                 or time.time() - float(r.get("t") or 0) >= float(getattr(cfg, "SLIDES_PLAIN_WAIT_SEC", 900)))
 
+    def cancel_generation(self, kind: str) -> str:
+        if kind == "plain":
+            self.plain_cancel.set()
+            return "Canceling milestone summaries."
+        if kind != "slides":
+            raise ValueError("Unknown generation type.")
+        with self.lock:
+            self.st["deck_requests"] = []
+            target = None
+            if self.deck_busy:
+                self.deck_cancel.set()
+                target = self.deck_target
+            self.save()
+        if target and not self.held(target):
+            # Only the reporter prompt for this update, never another agent or a held terminal.
+            herdr("agent", "send-keys", target.name, "esc")
+        return "Canceling slide generation."
+
     def deck_worker(self) -> None:
         while not self.exiting.is_set():
             self.deck_wake.wait(5)
@@ -1687,7 +1733,11 @@ class Loop(CardsMixin, SwarmMixin):
             if not any(self.deck_ready(r) for r in reqs_q):   # a checkpoint's update waits for the plain words
                 continue
             with self.lock:
+                if not self.st.get("deck_requests"):
+                    continue  # canceled while checking readiness
                 reqs, self.st["deck_requests"] = self.st["deck_requests"], []
+                self.deck_cancel.clear()
+                self.deck_thread = threading.current_thread()
                 self.deck_busy = True
                 self.deck_stage = "writing"
                 self.deck_reviewer = ""
@@ -1695,12 +1745,15 @@ class Loop(CardsMixin, SwarmMixin):
                 self.save()
             try:
                 self.update_slides(reqs)
+            except _DeckCanceled:
+                self.ev("Slide generation canceled.")
             except Exception as e:
                 cfg.log.error("slides:\n%s", traceback.format_exc())
                 self.alert(f"the reporter couldn't update the slides: {e}", notify=False)
             finally:
                 with self.lock:
                     self.deck_busy = False
+                    self.deck_thread = self.deck_target = None
                     self.deck_stage = ""
                     self.deck_reviewer = ""
                     self.deck_progress = {}
@@ -1786,20 +1839,21 @@ class Loop(CardsMixin, SwarmMixin):
         if self.exiting.is_set() or not read_live_plain_settings() or is_plain_busy(self.repo) \
                 or not self.p.milestones.exists():
             return
+        self.plain_cancel.clear()
         try:
-            res = generate_plain(self.repo, trigger=trigger, on_proc=lambda p: setattr(self, "brief_proc", p),
-                                 is_stopped=lambda: self.exiting.is_set())
+            res = generate_plain(self.repo, trigger=trigger,
+                                 is_stopped=lambda: self.exiting.is_set() or self.plain_cancel.is_set())
             if res.get("written") or res.get("error"):
                 self.ev(f"Plain words for Milestones: {res.get('written', 0)} rewritten"
                         + (f", {res['sent_back']} sent back by the reviewer" if res.get("sent_back") else "")
                         + (f" ({res['error'][:120]})" if res.get("error") else ""))
         except Exception as e:
             self.ev(f"Plain words skipped ({e})")
-        finally:
-            self.brief_proc = None
 
     def update_slides(self, reqs: list) -> None:
+        self._check_deck_cancel()
         a = self.ensure_reporter()
+        self._check_deck_cancel()
         vs = jsonl_dicts(self.p.deck_versions)
         changes_text = self.deck_changes(vs[-1]["t"] if vs else 0)
         with self.lock:
@@ -1838,6 +1892,8 @@ class Loop(CardsMixin, SwarmMixin):
             )
 
         def html_step(ctx: dict) -> tuple:
+            draft = ctx["draft_file"]
+            draft.write_text(ctx["draft"] or ctx["before"])
             rnd = ctx["round"]
             if ctx.get("lint_fix"):
                 card, out = self.p.slides / f"u{n:03d}-lint.task.md", self.p.slides / f"u{n:03d}-lint.report.md"
@@ -1854,11 +1910,11 @@ class Loop(CardsMixin, SwarmMixin):
                     a, f, requests, out, rebuild=ctx["rebuild"],
                     review_feedback=ctx["review"], critic_feedback=ctx["critic_feedback"],
                     story_needed=ctx["story_needed"], story_reason=ctx["story_reason"],
-                    lint_feedback=ctx.get("lint_feedback", ""),
+                    lint_feedback=ctx.get("lint_feedback", ""), draft=draft,
                 ),
                 out, "DECK", "UNCHANGED", lbl,
             )
-            after = read_text(self.p.deck)
+            after = read_text(draft)
             note = strip_markers(section(read_text(out), "For the human"))[:3000]
             return after, note, ""
 
@@ -1873,9 +1929,10 @@ class Loop(CardsMixin, SwarmMixin):
             html_step=html_step,
             on_stage=on_stage,
             on_feed=self.feed_add,
-            is_stopped=lambda: self.exiting.is_set() or self.stop_req.is_set(),
+            is_stopped=lambda: self.exiting.is_set() or self.stop_req.is_set() or self.deck_cancel.is_set(),
             changes_text=changes_text,
-            write_draft_for_review=False,
+            write_draft_for_review=True,
+            draft_path=self.p.slides / f"u{n:03d}.draft.html",
         )
         if not res.get("ok"):
             if res.get("unchanged"):
@@ -3432,6 +3489,8 @@ class Loop(CardsMixin, SwarmMixin):
                     o["acked"] = True
                     self.save()
                 yield ok("OK.")
+            elif cmd == "cancel_generation":
+                yield ok(self.cancel_generation(args[0]))
             elif cmd == "slides":
                 if not self.record_on():
                     raise ValueError("the slides need a project record (research/MILESTONES.md)")

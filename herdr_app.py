@@ -1546,21 +1546,40 @@ def record_payload(repo: Path) -> dict:
     return dict(rv, plain=H.plain_view(repo, rv)) if rv.get("on") else rv
 
 
+def cancel_generation(repo: Path, kind: str) -> dict:
+    """Route an explicit cancellation to the process that owns this generation."""
+    key = H.loop_key(repo)
+    if kind == "slides":
+        lock, runs, clear = SLIDES_LOCK, SLIDES_RUNS, H.clear_slides_job
+    else:
+        lock, runs, clear = PLAIN_LOCK, PLAIN_RUNS, H.clear_plain_job
+    with lock:
+        run = runs.get(key)
+        if run:
+            run["stopped"] = True
+            clear(repo)
+            procs = list(run.get("procs") or ()) if kind == "plain" else [run.get("proc")]
+    if not run:
+        info = live_info(repo)
+        if info:
+            result = ask(Path(info["sock"]), "cancel_generation", [kind])
+            if not result.get("ok") and "unknown command" in str(result.get("msg")):
+                return {"ok": False, "msg": "This loop predates cancellation. Restart the loop to enable it."}
+            return result
+        clear(repo)
+        return {"ok": True}
+    for proc in procs:
+        if proc and proc.poll() is None:
+            kill_group(proc, signal.SIGTERM)
+    return {"ok": True}
+
+
 def plain_post(repo: Path, body: dict) -> dict:
     """Start (incremental 'refresh', scoped/full 'rewrite', or 'resume') or stop writing plain words."""
     op = str(body.get("op") or "")
     key = H.loop_key(repo)
     if op == "stop":
-        H.clear_plain_job(repo)
-        with PLAIN_LOCK:
-            run = PLAIN_RUNS.get(key)
-            if run:
-                run["stopped"] = True
-            procs = list(run.get("procs") or ()) if run else []
-        for p in procs:
-            if p and p.poll() is None:
-                kill_group(p, signal.SIGTERM)
-        return {"ok": True}
+        return cancel_generation(repo, "plain")
     if op not in ("refresh", "rewrite", "resume"):
         return {"ok": False, "msg": "unknown op"}
     is_resume = op == "resume"
@@ -1581,7 +1600,7 @@ def plain_post(repo: Path, body: dict) -> dict:
     with PLAIN_LOCK:
         if key in PLAIN_RUNS or H.is_plain_busy(repo):
             return {"ok": True, "busy": True}
-        PLAIN_RUNS[key] = {"procs": set(), "stopped": False, "thread": None}
+        job_run = PLAIN_RUNS[key] = {"procs": set(), "stopped": False, "thread": None}
     # Write initial busy marker synchronously so immediate Explorer refresh shows progress + Stop with zero race
     init_done = len(job.get("done_keys") or []) if is_resume else 0
     init_total = int(job.get("total") or len(job.get("pending_keys") or [])) if is_resume else 0
@@ -1617,8 +1636,8 @@ def plain_post(repo: Path, body: dict) -> dict:
             H.generate_plain(repo, trigger=op, env=child_env(), force=force,
                              milestone=milestone or None, resume=is_resume,
                              on_proc=on_proc,
-                             is_stopped=lambda: bool(APP_SHUTTING_DOWN.is_set() or PLAIN_RUNS.get(key, {}).get("stopped")),
-                             keep_job_on_stop=APP_SHUTTING_DOWN.is_set)
+                             is_stopped=lambda: APP_SHUTTING_DOWN.is_set() or job_run["stopped"],
+                             keep_job_on_stop=lambda: APP_SHUTTING_DOWN.is_set() and not job_run["stopped"])
         except Exception:
             log_error(traceback.format_exc())
         finally:
@@ -1627,6 +1646,8 @@ def plain_post(repo: Path, body: dict) -> dict:
             except OSError:
                 pass
             with PLAIN_LOCK:
+                if job_run["stopped"]:
+                    H.clear_plain_job(repo)
                 PLAIN_RUNS.pop(key, None)
 
     th = threading.Thread(target=worker, daemon=True, name="plain")
@@ -1646,15 +1667,7 @@ def slides_post(repo: Path, body: dict) -> dict:
     op = str(body.get("op") or "regenerate")
     key = H.loop_key(repo)
     if op == "stop":
-        H.clear_slides_job(repo)
-        with SLIDES_LOCK:
-            run = SLIDES_RUNS.get(key)
-            if run:
-                run["stopped"] = True
-            p = run.get("proc") if run else None
-        if p and p.poll() is None:
-            kill_group(p, signal.SIGTERM)
-        return {"ok": True}
+        return cancel_generation(repo, "slides")
     if op not in ("regenerate", "update", "change", "resume"):
         return {"ok": False, "msg": "unknown slides op"}
     if not (repo / H.RECORD_DIR / "MILESTONES.md").exists():
@@ -1703,7 +1716,7 @@ def slides_post(repo: Path, body: dict) -> dict:
     with SLIDES_LOCK:
         if key in SLIDES_RUNS or H.is_slides_busy(repo):
             return {"ok": True, "busy": True, "model": eff_name, "via": "standalone"}
-        SLIDES_RUNS[key] = {"proc": None, "stopped": False, "model": chosen["name"],
+        job_run = SLIDES_RUNS[key] = {"proc": None, "stopped": False, "model": chosen["name"],
                             "reviewer": (rev_chosen or {}).get("name", ""), "trigger": trigger,
                             "stage": init_stage, "progress": init_prog, "thread": None}
     try:
@@ -1733,8 +1746,8 @@ def slides_post(repo: Path, body: dict) -> dict:
             H.generate_slides(
                 repo, request=req_text, rebuild=rebuild, model_override=model_override, env=child_env(),
                 resume=is_resume, on_proc=on_proc,
-                is_stopped=lambda: bool(APP_SHUTTING_DOWN.is_set() or SLIDES_RUNS.get(key, {}).get("stopped")),
-                keep_job_on_stop=APP_SHUTTING_DOWN.is_set,
+                is_stopped=lambda: APP_SHUTTING_DOWN.is_set() or job_run["stopped"],
+                keep_job_on_stop=lambda: APP_SHUTTING_DOWN.is_set() and not job_run["stopped"],
             )
         except Exception:
             log_error(traceback.format_exc())
@@ -1744,6 +1757,8 @@ def slides_post(repo: Path, body: dict) -> dict:
             except OSError:
                 pass
             with SLIDES_LOCK:
+                if job_run["stopped"]:
+                    H.clear_slides_job(repo)
                 SLIDES_RUNS.pop(key, None)
 
     th = threading.Thread(target=worker, daemon=True, name="slides")
@@ -1759,8 +1774,8 @@ def resume_interrupted_jobs() -> dict:
     resumed = {"plain": [], "slides": []}
     if APP_SHUTTING_DOWN.is_set():
         return resumed
-    for raw in load_projects():
-        repo = Path(raw)
+    for project in load_projects():
+        repo = Path(project["path"])
         if not repo.is_dir():
             continue
         try:
@@ -1793,6 +1808,12 @@ def shutdown_background_jobs() -> None:
                 threads.append(run["thread"])
     with SLIDES_LOCK:
         for run in SLIDES_RUNS.values():
+            if run.get("proc"):
+                procs.append(run["proc"])
+            if run.get("thread"):
+                threads.append(run["thread"])
+    with VIZ_RUNS_LOCK:
+        for run in VIZ_RUNS.values():
             if run.get("proc"):
                 procs.append(run["proc"])
             if run.get("thread"):
@@ -1892,23 +1913,26 @@ def viz_post(repo: Path, body: dict) -> dict:
             return {"ok": False, "msg": err or "Couldn't start visualization."}
         run_prompt = prompt if op != "regenerate" else str(item.get("prompt") or prompt)
         rkey = key_prefix + item["id"]
-        with VIZ_RUNS_LOCK:
-            VIZ_RUNS[rkey] = {"proc": None, "stopped": False}
+        run = {"proc": None, "stopped": False}
 
         def worker() -> None:
             try:
                 H.run_viz_job(
                     repo, item["id"], run_prompt, chosen, is_refine=(op == "refine"), env=child_env(),
-                    on_proc=lambda p: VIZ_RUNS.get(rkey, {}).update(proc=p),
-                    is_stopped=lambda: bool(VIZ_RUNS.get(rkey, {}).get("stopped")),
+                    on_proc=lambda p: run.update(proc=p),
+                    is_stopped=lambda: run["stopped"] or APP_SHUTTING_DOWN.is_set(),
                 )
             except Exception:
                 log_error(traceback.format_exc())
             finally:
                 with VIZ_RUNS_LOCK:
-                    VIZ_RUNS.pop(rkey, None)
+                    if VIZ_RUNS.get(rkey) is run:
+                        VIZ_RUNS.pop(rkey, None)
 
-        threading.Thread(target=worker, daemon=True, name="dataviz").start()
+        run["thread"] = threading.Thread(target=worker, daemon=True, name="dataviz")
+        with VIZ_RUNS_LOCK:
+            VIZ_RUNS[rkey] = run
+        run["thread"].start()
         return {"ok": True, "id": item["id"], "model": chosen["name"]}
     return {"ok": False, "msg": f"unknown viz op: {op}"}
 
@@ -2503,6 +2527,14 @@ def run_window(url: str) -> bool:
 
 
 def main(argv: list) -> int:
+    try:
+        return _run_app(argv)
+    finally:
+        # Python joins thread-pool workers before atexit. Signal cancellation before those joins.
+        shutdown_background_jobs()
+
+
+def _run_app(argv: list) -> int:
     augment_path()
     def _on_term(_signum, _frame):
         shutdown_background_jobs()
